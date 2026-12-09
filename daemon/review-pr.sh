@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# Resolved before anything else, so a bad harness or a codex run without a codex
+# Resolved before anything else, so a bad harness or a codex or agy run without a
 # model fails here rather than after the status comment announces a review.
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
@@ -23,11 +23,10 @@ for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
     exit 1
   fi
 done
-if [[ "$REVIEW_HARNESS" == claude ]]; then
-  require_claude_version || exit 1
-else
-  require_real_codex || exit 1
-fi
+case "$REVIEW_HARNESS" in
+  claude) require_claude_version || exit 1 ;;
+  codex) require_real_codex || exit 1 ;;
+esac
 # App identity (ADR 0036): a machine with no `gh auth login` is a valid
 # deployment; what must exist is the App private key. The App id is checked when
 # it is resolved below, once the base repo is known.
@@ -185,7 +184,7 @@ INTENT_FILE=""
 log_total_review_cost() {
   [[ -n "${SCRATCH:-}" ]] || return 0
   # Empty until a sidecar is found: no sidecar means no agent reported a cost
-  # (codex never does), which the ledger records as unknown rather than $0.
+  # (codex and agy never do), which the ledger records as unknown rather than $0.
   local total_cost="" cost_file
   while IFS= read -r cost_file; do
     total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
@@ -859,6 +858,7 @@ role_count="${#LENS_LABELS[@]}"
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
 code_council="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" "$CODE_FINDER_MODELS" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+code_member_count=0
 merge_harness="$REVIEW_HARNESS"
 role_args=()
 for role_i in "${!LENS_LABELS[@]}"; do
@@ -875,6 +875,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   member=0
   while IFS=: read -r member_harness member_model; do
     member=$((member + 1))
+    code_member_count="$member"
     phase=code
     member_raw="$role_raw"
     if ((member > 1)); then
@@ -882,12 +883,18 @@ for role_i in "${!LENS_LABELS[@]}"; do
       member_raw="${role_raw%/*}/.pr-review-raw-$phase.txt"
       LENS_RAW_FILES+=("$member_raw")
     fi
-    if [[ "$member_harness" == codex ]]; then
-      [[ "$merge_harness" == codex ]] || require_real_codex
-      merge_harness=codex
-    elif [[ "$REVIEW_HARNESS" != claude ]]; then
-      require_claude_version
+    if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
+      case "$member_harness" in
+        claude) require_claude_version ;;
+        codex) require_real_codex ;;
+        agy)
+          command -v agy >/dev/null 2>&1 || {
+            log_err "Code Finder council requires 'agy' on PATH"; exit 1
+          }
+          ;;
+      esac
     fi
+    [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
     log_info "Code Finder ($phase): $member_harness:$member_model"
     role_args+=("$phase" "$role_prompt" "$member_raw" review-agent-code "$member_harness" "$member_model")
   done <<<"$code_council"
@@ -936,7 +943,7 @@ log_step "merging role findings"
 # resume time rather than the default promise of a retry next cycle.
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
-if ((CODE_FINDER_MODELS > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   merge_args+=(--defer-cap)
 fi
 merge_role_payloads "$merge_harness" "$AUTHOR_FILE" "$EXTRACT_ERR" \
@@ -967,7 +974,7 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then
 # posts the merged, gated draft directly.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
-if ((${CODE_FINDER_MODELS:-1} > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   EDIT_ARGS+=(--cap-findings)
 fi
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then

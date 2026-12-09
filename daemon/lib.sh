@@ -500,6 +500,7 @@ resolve_tunable() {
 # ""` is a broken flag), so this one defaults in the shell rather than downstream.
 # Under the codex harness an unset or Claude model fails instead, at startup,
 # because Codex rejects a Claude model ID and every review would fail on it.
+# Under agy an unset model fails too, because the default is a Claude model ID.
 resolve_review_model() {
   local model
   model="$(resolve_tunable REVIEW_MODEL "$1")"
@@ -507,47 +508,54 @@ resolve_review_model() {
     log_err "REVIEW_HARNESS=codex needs REVIEW_MODEL (env or .env) set to a model the codex CLI accepts; '${model:-the default}' is a Claude model"
     return 1
   fi
+  if [[ "${2:-}" == agy && -z "$model" ]]; then
+    log_err "REVIEW_HARNESS=agy needs REVIEW_MODEL (env or .env) set to a model agy models lists, without its effort suffix"
+    return 1
+  fi
   printf '%s' "${model:-claude-opus-5-5}"
 }
 
 # resolve_code_finder_council <dotenv-path> <count> <harness> <model>
 resolve_code_finder_council() {
-  local count="$2" harness="$3" model="$4" configured alternate spec selected_harness selected_model i
-  local entries=() selected=()
+  local count="$2" harness="$3" model="$4" configured parsed
   configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"
-  if [[ -n "$configured" ]]; then
-    IFS=, read -r -a entries <<<"$configured"
-  else
-    entries=("$harness:$model")
-    if [[ "$harness" == claude ]]; then
-      alternate=claude-sonnet-4-6
-      if [[ "$model" == sonnet || "$model" == "$alternate" ]]; then
-        alternate=claude-opus-5-5
-      fi
-      entries+=("claude:$alternate")
+  if [[ -z "$configured" ]]; then
+    if ((count > 1)); then
+      log_info "CODE_FINDER_COUNCIL_MODELS is unset; running one Code Finder ($harness:$model). Run bash bin/setup-model.sh to configure the council."
     fi
+    printf '%s:%s\n' "$harness" "$model"
+    return
   fi
-  if ((${#entries[@]} < count)); then
-    log_err "CODE_FINDER_COUNCIL_MODELS must provide $count distinct models for this PR kind"
+  parsed="$(parse_code_finder_models "$configured" "$harness")" || return 1
+  head -n "$count" <<<"$parsed"
+}
+
+# parse_code_finder_models <list> <default-harness>
+parse_code_finder_models() {
+  local spec selected_harness selected_model i entries=() selected=()
+  if [[ "$1" == *$'\n'* || "$1" == *, ]]; then
+    log_err "CODE_FINDER_COUNCIL_MODELS must be a comma-separated list of models"
     return 1
   fi
-  for ((i = 0; i < count; i++)); do
+  IFS=, read -r -a entries <<<"$1"
+  for ((i = 0; i < ${#entries[@]}; i++)); do
     spec="${entries[$i]}"
     spec="${spec#"${spec%%[![:space:]]*}"}"
     spec="${spec%"${spec##*[![:space:]]}"}"
-    selected_harness="$harness"
+    selected_harness="$2"
     selected_model="$spec"
     if [[ "$spec" == *:* ]]; then
       selected_harness="${spec%%:*}"
       selected_model="${spec#*:}"
     fi
-    if [[ "$selected_harness" != claude && "$selected_harness" != codex ]] ||
-      [[ -z "$selected_model" || "$selected_model" == [-:]* || "$selected_model" == *[[:space:]:]* ]]; then
+    if [[ "$selected_harness" != claude && "$selected_harness" != codex && "$selected_harness" != agy ]] ||
+      [[ -z "$selected_model" || "$selected_model" == -* || "$selected_model" == *:* || ! "$selected_model" =~ $DOTENV_VALUE_RE ]] ||
+      [[ "$selected_harness" == codex && "$selected_model" == claude-* ]]; then
       log_err "CODE_FINDER_COUNCIL_MODELS entry $((i + 1)) must be a model or harness:model"
       return 1
     fi
     if ((i > 0)) && [[ " ${selected[*]} " == *" $selected_harness:$selected_model "* ]]; then
-      log_err "CODE_FINDER_COUNCIL_MODELS must provide $count distinct models for this PR kind"
+      log_err "CODE_FINDER_COUNCIL_MODELS must list distinct models"
       return 1
     fi
     selected+=("$selected_harness:$selected_model")
@@ -577,16 +585,16 @@ resolve_review_effort() {
 REVIEW_EFFORT_LEVELS="low medium high xhigh max"
 
 # resolve_review_harness <dotenv-path>
-# Resolve which agent CLI run_agent drives, printing it: claude (the default) or
-# codex. An unknown value fails instead of falling back, because reviewing on a
+# Resolve which agent CLI run_agent drives, printing it: claude (the default),
+# codex, or agy. An unknown value fails instead of falling back, because reviewing on a
 # CLI the operator did not pick is worse than not reviewing.
 resolve_review_harness() {
   local harness
   harness="$(resolve_tunable REVIEW_HARNESS "$1")"
   case "${harness:-claude}" in
-    claude | codex) printf '%s' "${harness:-claude}" ;;
+    claude | codex | agy) printf '%s' "${harness:-claude}" ;;
     *)
-      log_err "REVIEW_HARNESS='${harness}' is not claude or codex"
+      log_err "REVIEW_HARNESS='${harness}' is not claude, codex, or agy"
       return 1
       ;;
   esac
@@ -609,7 +617,9 @@ set_dotenv_keys() (
   dotenv="$1"
   shift
   for pair in "$@"; do
-    if [[ "$pair" != *=* || ! "${pair%%=*}" =~ ^[A-Z_][A-Z0-9_]*$ || ! "${pair#*=}" =~ $DOTENV_VALUE_RE ]]; then
+    value="${pair#*=}"
+    [[ "${pair%%=*}" != CODE_FINDER_COUNCIL_MODELS ]] || value="${value//,/}"
+    if [[ "$pair" != *=* || ! "${pair%%=*}" =~ ^[A-Z_][A-Z0-9_]*$ || ! "$value" =~ $DOTENV_VALUE_RE ]]; then
       log_err "not writing ${pair%%=*}: the value has a character other than letters, digits, and . _ : / @ [ ] -"
       exit 1
     fi
@@ -936,7 +946,7 @@ agent_system_prompt() {
 # its activity lines to the terminal under the PR and <phase>, and leaves the
 # agent's final text in <raw-out> (empty on timeout), its token count in
 # <raw-out>.tokens, its cost in <raw-out>.cost when the CLI reports one (codex
-# does not), and its own stderr in <raw-out>.stderr. Drives the CLI
+# and agy do not), and its own stderr in <raw-out>.stderr. Drives the CLI
 # $REVIEW_HARNESS names (claude when unset) and pins $REVIEW_MODEL and
 # $REVIEW_EFFORT, all three resolved by the caller. Returns the agent's exit
 # status, $TIMEOUT_EXIT past the cap, or the formatter's status, under the
@@ -972,6 +982,7 @@ run_agent() (
   case "${REVIEW_HARNESS:-claude}" in
     claude) run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
     codex) run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
+    agy) run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
     *)
       log_err "run_agent: unknown harness '${REVIEW_HARNESS}'"
       return 1
@@ -1099,6 +1110,90 @@ run_agent_codex() {
     --prefix "$(log_agent_prefix "$phase")" --tokens-out "$raw.tokens" || format_rc=$?
   wait "$pid" || rc=$?
   # The formatter's status first, as pipefail would report it.
+  ((format_rc == 0)) || return "$format_rc"
+  return "$rc"
+}
+
+# The --settings every agy call runs under. The terminal sandbox holds shell
+# commands to reading the clone and writing agy's private TMPDIR, with no
+# network; denying every write makes the clone read-only, and the system temp
+# roots it would otherwise grant are denied. A tool that would ask is denied in
+# headless mode, so nothing runs outside the sandbox; the URL and MCP tools are
+# denied outright.
+AGY_SETTINGS='{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","agentMode":"","permissions":{"allow":[],"ask":[],"deny":["write_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)","read_file(/tmp)","read_file(/private/tmp)","read_file(/var/tmp)","read_file(/private/var/tmp)"]}}'
+
+# strip_agy_customizations <clone>
+# agy loads rules, skills, agents, plugins, hooks, and MCP servers from these
+# names at the workspace root, with no switch to stop it, and runs the hooks
+# outside its sandbox, so the PR's copies go before every call. It reads no
+# subfolder and no parent past the repository root, which the clone root is.
+# Roles share the clone and race here, so success is judged by a second look.
+strip_agy_customizations() {
+  local names=(\( -iname .agents -o -iname .agent -o -iname _agents -o -iname _agent
+    -o -iname AGENTS.md -o -iname GEMINI.md \))
+  find "$1" -mindepth 1 -maxdepth 1 "${names[@]}" -exec rm -rf {} + 2>/dev/null || true
+  if [[ -n "$(find "$1" -mindepth 1 -maxdepth 1 "${names[@]}" -print -quit)" ]]; then
+    log_err "run_agent: could not remove the clone's agy customizations; refusing to run agy"
+    return 1
+  fi
+}
+
+# Same contract as run_agent_codex. agy takes its prompt only as an argument and
+# writes the final response only to its event stream, which agy_exec.py follows.
+# Each call gets a private HOME holding only a link to the login keychain, so
+# none of the operator's agy settings, permission rules, or customizations load,
+# and a private TMPDIR, which is the one temp directory the sandbox grants.
+run_agent_agy() {
+  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
+  local here workdir text run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
+  rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost"
+  if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
+    log_err "run_agent: cannot write ${raw}"
+    return 1
+  fi
+  if [[ "$(uname -s)" != Darwin ]]; then
+    log_err "run_agent: the agy harness is tested on macOS only, where its login lives in the keychain"
+    return 1
+  fi
+  workdir="$(pwd -P)"
+  case "$workdir/" in
+    /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
+      log_err "run_agent: refusing to run agy in ${workdir}: its sandbox is set to deny the system temp directories, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
+      return 1
+      ;;
+  esac
+  strip_agy_customizations "$workdir" || return 1
+  text="$(cat "$prompt")"
+  if [[ -n "$agent" ]]; then
+    agent_system_prompt "$agent" "$raw.system.md" || return 1
+    text="$(cat "$raw.system.md")"$'\n\n'"$text"
+  fi
+  if [[ "$agent" == review-agent-code || "$agent" == review-agent-editor ]]; then
+    settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
+  fi
+  run="$(make_temp_dir pr-review-agy)" || return 1
+  if ! { mkdir -p "$run/home/Library" "$run/tmp" &&
+    ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains"; }; then
+    rm -rf "$run"
+    return 1
+  fi
+  traps="$(trap -p INT TERM)"
+  trap 'rm -rf "$run"; exit 130' INT
+  trap 'rm -rf "$run"; exit 143' TERM
+  here="$(dirname "${BASH_SOURCE[0]}")"
+  # Events go to a file the formatter follows, not a pipe, for the reason
+  # run_agent_codex gives; the group kill reaches commands in their own groups.
+  TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
+    TMPDIR="$run/tmp/" agy --print="$text" --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+    --sandbox --settings "$settings" --disable-slash-commands --output-format stream-json \
+    </dev/null >"$raw.events" 2>"$raw.stderr" &
+  pid=$!
+  python3 "$here/agy_exec.py" format --events "$raw.events" --while-pid "$pid" \
+    --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" || format_rc=$?
+  wait "$pid" || rc=$?
+  rm -rf "$run"
+  trap - INT TERM
+  eval "$traps"
   ((format_rc == 0)) || return "$format_rc"
   return "$rc"
 }

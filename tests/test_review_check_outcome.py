@@ -88,8 +88,13 @@ GUIDANCE_BASENAME=""
 INTENT_DIR="" INTENT_FILE=""
 LENS_LABELS=(code)
 LENS_RAW_FILES=("$SCRATCH/code.raw")
-if [[ "$scenario" == council* ]]; then
+if [[ "$scenario" == unset-council ]]; then
+  CODE_FINDER_MODELS=2
+elif [[ "$scenario" == council* ]]; then
   CODE_FINDER_MODELS=2 CODE_FINDER_COUNCIL_MODELS=model-one,codex:model-two
+  if [[ "$REVIEW_HARNESS" == agy ]]; then
+    CODE_FINDER_COUNCIL_MODELS=claude:model-one,agy:model-two
+  fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
 elif [[ "$scenario" != code-only ]]; then
@@ -115,6 +120,7 @@ resolve_tunable() {
 }
 resolve_review_effort() { printf low; }
 require_real_codex() { :; }
+require_claude_version() { :; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
 edit_status_comment() { :; }
@@ -134,7 +140,10 @@ run_agent() {
       printf '0.01\n' >"$4.cost"
       ;;
     code-2:council)
-      [[ "$REVIEW_HARNESS:$REVIEW_MODEL" == codex:model-two ]] || return 1
+      case "$REVIEW_HARNESS:$REVIEW_MODEL" in
+        codex:model-two|agy:model-two) ;;
+        *) return 1 ;;
+      esac
       cp code-2 "$4"
       printf 'second finder diagnostic\n' >"$4.stderr"
       printf '100\n' >"$4.tokens"
@@ -148,7 +157,7 @@ run_agent() {
     intent:finder-invalid|editor:editor-invalid) printf 'no JSON here\n' >"$4" ;;
     editor:editor-timeout) return "$TIMEOUT_EXIT" ;;
     editor:editor-partial-output) cp editor "$4"; return 1 ;;
-    code:code-only) cp intent "$4" ;;
+    code:code-only|code:unset-council) cp intent "$4" ;;
     code:council-empty|code-2:council-empty) cp intent "$4" ;;
     code-2:council-failed) return 1 ;;
     editor:council)
@@ -213,7 +222,7 @@ def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, 
         assert check["output"]["title"] == "No findings open on this commit"
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
 def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_capping(
     tmp_path, harness
 ):
@@ -256,3 +265,10 @@ def test_code_council_only_verifies_when_all_members_return_and_findings_exist(t
     else:
         assert result.returncode == 0, result.stderr
         assert json.loads((tmp_path / "payload").read_text())["comments"] == []
+
+
+def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_path):
+    result = _run_review(tmp_path, "codex", "unset-council")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == ["code"]
+    assert "running one Code Finder (codex:test)" in result.stderr

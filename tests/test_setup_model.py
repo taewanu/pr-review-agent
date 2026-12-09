@@ -164,7 +164,7 @@ def _wizard(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(SETUP), str(dotenv)],
-        input="".join(f"{a}\n" for a in answers),
+        input="".join(f"{a}\n" for a in [*answers, "done"]),
         capture_output=True,
         text=True,
         env=env or _env(base),
@@ -523,7 +523,7 @@ def test_cli_menu_takes_a_number_or_a_name_and_lists_each_cli_by_its_product_nam
 def test_cli_menu_asks_again_after_an_out_of_range_number_or_an_unknown_name(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_CATALOG=_catalog(base))
-    result = _wizard(base, ["3", "0", "example-cli", *["codex", *REST["codex"]]], dotenv, env)
+    result = _wizard(base, ["4", "0", "example-cli", *["codex", *REST["codex"]]], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("Choose a number or a name from the list.") == 3
     assert _resolve("REVIEW_HARNESS", dotenv) == "codex"
@@ -666,7 +666,7 @@ def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_question(base
     _temp_root_at(base)
     result = _wizard(base, ["codex", "1", "high", "send"], dotenv, env)
     assert result.returncode == 1
-    assert "Codex refuses to run in" in result.stderr
+    assert "Codex CLI refuses to run in" in result.stderr
     assert 'export TMPDIR="$HOME/.pr-review-agent/tmp"' in result.stderr
     assert "Model" not in result.stderr
     assert "debug models" not in calls.read_text()
@@ -867,7 +867,7 @@ def test_offer_outside_a_fresh_setup_prints_and_reads_nothing(base, case, termin
 
 def test_offer_yes_runs_the_wizard_on_the_terminal(base):
     dotenv = _fresh(base)
-    result = _offer(dotenv, _env(base), "y\nclaude\n\n\nskip\n")
+    result = _offer(dotenv, _env(base), "y\nclaude\n\n\nskip\ndone\n")
     assert result.returncode == 0, result.stderr
     assert "Agent CLI, a number or a name" in result.stderr
     assert dotenv.read_text() == FRESH_BODY.replace(
@@ -974,6 +974,51 @@ def _calls(calls: Path) -> list[str]:
 
 def _model_calls(calls: Path) -> list[str]:
     return [c for c in _calls(calls) if c.startswith(("claude -p", "codex exec"))]
+
+
+def test_wizard_selects_council_models_from_the_installed_catalog(base):
+    dotenv = _dotenv(base)
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls))
+    result = _wizard(
+        base,
+        ["claude", "default-model", "high", "send", "codex:example-first", "custom", "alternate"],
+        dotenv,
+        env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CODE_FINDER_COUNCIL_MODELS=codex:example-first,claude:alternate" in result.stdout
+    assert len(_model_calls(calls)) == 3
+    for model in ("default-model", "example-first", "alternate"):
+        assert any(
+            re.search(rf"(?:--model|-m) {model}(?: |$)", call) for call in _model_calls(calls)
+        )
+
+
+def test_flags_can_write_and_clear_a_council_without_test_calls(base):
+    dotenv = _dotenv(base)
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls))
+    for models, normalized in (("first,agy:example", "claude:first,agy:example"), ("", "")):
+        result = _run(base, ["--council-models", models, "--no-test-call"], dotenv, env)
+        assert result.returncode == 0, result.stderr
+        assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == normalized
+    assert _model_calls(calls) == []
+
+
+def test_flags_and_check_reject_invalid_council_before_a_model_call(base):
+    dotenv = _dotenv(base)
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls))
+    invalid = "first,claude:first"
+    result = _run(base, ["--council-models", invalid], dotenv, env)
+    assert result.returncode == 1
+    assert "must list distinct models" in result.stderr
+    assert dotenv.read_bytes() == ENV_BODY.encode()
+    result, _ = _check(base, f"CODE_FINDER_COUNCIL_MODELS={invalid}\n", env, "--test-call")
+    assert result.returncode == 1
+    assert "council model list: failed" in result.stdout
+    assert _model_calls(calls) == []
 
 
 def test_flag_form_ignores_answers_waiting_on_a_pipe(base):
@@ -1314,7 +1359,7 @@ CHECK_FAILURES = {
         _env,
         "per-PR clones outside the system temp directories: failed",
     ),
-    "harness unknown": ("REVIEW_HARNESS=other\n", _env, "harness is claude or codex: failed"),
+    "harness unknown": ("REVIEW_HARNESS=other\n", _env, "harness is claude, codex, or agy: failed"),
     "codex effort the model does not list": (
         "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=low\n",
         lambda b: _env(b, FAKE_CATALOG=_catalog(b)),
