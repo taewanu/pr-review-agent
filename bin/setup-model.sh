@@ -15,27 +15,29 @@ usage() {
   cat <<EOF
 Usage:
   bash bin/setup-model.sh [ENV_FILE]
-  bash bin/setup-model.sh [--harness claude|codex] [--model NAME] [--effort LEVEL]
+  bash bin/setup-model.sh [--harness claude|codex|agy] [--model NAME] [--effort LEVEL]
                           [--no-test-call] [ENV_FILE]
   bash bin/setup-model.sh --check [--test-call] [ENV_FILE]
-  bash bin/setup-model.sh --list-models [--harness claude|codex] [ENV_FILE]
+  bash bin/setup-model.sh --list-models [--harness claude|codex|agy] [ENV_FILE]
 
 Sets REVIEW_HARNESS, REVIEW_MODEL, and REVIEW_EFFORT in ENV_FILE, by default
 .env in this checkout. With no flags it asks for each value on the terminal.
 With --harness, --model, --effort, or --no-test-call it asks nothing and
 reads no input.
 
-  --harness NAME   the agent CLI, claude or codex; default: the current setting
-  --model NAME     the model; required with codex; with claude, omitted means
-                   the daemon default, written as an empty REVIEW_MODEL
-  --effort LEVEL   one of: ${REVIEW_EFFORT_LEVELS}; with codex, one the model
-                   lists; default: the daemon default
+  --harness NAME   the agent CLI, claude, codex, or agy; default: the current
+                   setting
+  --model NAME     the model; required with codex and agy (for agy, the name
+                   without its effort suffix); with claude, omitted means the
+                   daemon default, written as an empty REVIEW_MODEL
+  --effort LEVEL   one of: ${REVIEW_EFFORT_LEVELS}; with codex or agy, one the
+                   model lists; default: the daemon default
   --no-test-call   skip the one test call, the prompt "Reply with OK"
   --check          check the current setting (environment, then ENV_FILE, then
                    defaults) and write nothing
   --test-call      with --check, also make the test call
-  --list-models    print the models the CLI lists, one per line; for codex,
-                   each name, a tab, and the effort levels it takes
+  --list-models    print the models the CLI lists, one per line; for codex
+                   and agy, each name, a tab, and the effort levels it takes
   -h, --help       print this help
 
 Standard output carries only the result: the three lines written, the --check
@@ -200,6 +202,7 @@ cli_label() {
   case "$1" in
     claude) printf 'Claude Code' ;;
     codex) printf 'Codex CLI' ;;
+    agy) printf 'Antigravity CLI' ;;
   esac
 }
 
@@ -237,6 +240,19 @@ check_codex_login() {
   return 1
 }
 
+# find_real_agy: sets agy_bin to the agy every agent call runs, because the
+# daemon runs it with a private HOME, where a version-manager shim cannot find
+# its config; setup must validate that same installation.
+find_real_agy() {
+  agy_bin="$(real_agy)"
+}
+
+check_agy_login() {
+  "$agy_bin" usage >/dev/null 2>&1 && return
+  log_err "Antigravity CLI is not signed in; run agy once to sign in"
+  return 1
+}
+
 # The test call runs in a directory made as the daemon makes each per-PR clone.
 make_work_dirs() {
   WORK="$(make_clone_dir pr-review-setup)"
@@ -248,14 +264,14 @@ check_temp_root() {
   temp_root="$(cd "$WORK/../.." && pwd -P)"
   case "$temp_root/" in
     /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "Codex refuses to run in ${temp_root}, where each per-PR clone would land, because its sandbox denies the system temp directories; run export TMPDIR=\"\$HOME/.pr-review-agent/tmp\" && mkdir -p \"\$TMPDIR\" in the shell that starts the daemon, then re-run bash bin/setup-model.sh there; nothing was written"
+      log_err "$(cli_label "$cli") refuses to run in ${temp_root}, where each per-PR clone would land, because its sandbox denies the system temp directories; run export TMPDIR=\"\$HOME/.pr-review-agent/tmp\" && mkdir -p \"\$TMPDIR\" in the shell that starts the daemon, then re-run bash bin/setup-model.sh there; nothing was written"
       return 1
       ;;
   esac
 }
 
-check_codex_model() {
-  resolve_review_model "$DOTENV" codex >/dev/null
+check_model() {
+  resolve_review_model "$DOTENV" "$cli" >/dev/null
 }
 
 # refuse_bad_harness [suffix]: exits 1 naming the invalid REVIEW_HARNESS and
@@ -263,18 +279,49 @@ check_codex_model() {
 refuse_bad_harness() {
   local source="${DOTENV}"
   [[ -z "${REVIEW_HARNESS:-}" ]] || source="the environment"
-  fail "REVIEW_HARNESS is set to $(resolve_tunable REVIEW_HARNESS "$DOTENV") in ${source}, which is not claude or codex; pass --harness claude or --harness codex, or fix it there${1:-}"
+  fail "REVIEW_HARNESS is set to $(resolve_tunable REVIEW_HARNESS "$DOTENV") in ${source}, which is not claude, codex, or agy; pass --harness with one of them, or fix it there${1:-}"
 }
 
-# load_catalog: reads the account's codex models into catalog, and the ones it
-# lists for choosing into slugs and descriptions, by priority; fails when the
-# command does.
+# catalog_command: the command that lists the account's models, for messages.
+catalog_command() {
+  case "$cli" in
+    codex) printf 'codex debug models' ;;
+    agy) printf 'agy models' ;;
+  esac
+}
+
+# catalog_json: the account's models as codex debug models prints them. agy
+# lists one slug per model and effort, such as name-high, so its slugs are
+# folded into one entry per name holding the levels its suffixes name.
+catalog_json() {
+  if [[ "$cli" == codex ]]; then
+    # Without --bundled the catalog is the account's own list, not the binary's.
+    "$codex_bin" debug models 2>/dev/null
+    return
+  fi
+  local listing
+  listing="$("$agy_bin" models 2>/dev/null)" || return 1
+  jq -R -s --arg levels "$REVIEW_EFFORT_LEVELS" '
+    ($levels | split(" ")) as $lv
+    | [split("\n")[] | select(contains("\t")) | split("\t")[0] | . as $s
+        | ($lv | map(. as $x | select($s | endswith("-" + $x))) | first) as $l
+        | {base: (if $l then $s[0:($s | length) - ($l | length) - 1] else $s end), level: $l}]
+    | reduce .[] as $e ([];
+        if any(.[]; .slug == $e.base)
+        then map(if .slug == $e.base then .supported_reasoning_levels += [$e.level | values] else . end)
+        else . + [{slug: $e.base, visibility: "list", priority: length, description: "",
+                   supported_reasoning_levels: [$e.level | values]}] end)
+    | {models: .}' <<<"$listing"
+}
+
+# load_catalog: reads the account's models into catalog, and the ones it lists
+# for choosing into slugs and descriptions, by priority; fails when the command
+# does.
 load_catalog() {
   local slug description
   slugs=()
   descriptions=()
-  # Without --bundled the catalog is the account's own list, not the binary's.
-  catalog="$("$codex_bin" debug models 2>/dev/null)" || {
+  catalog="$(catalog_json)" || {
     catalog=""
     return 1
   }
@@ -289,7 +336,7 @@ load_catalog() {
   ((${#slugs[@]} > 0)) || catalog=""
 }
 
-# usable_levels <model>: the daemon's effort levels the codex catalog lists for
+# usable_levels <model>: the daemon's effort levels the catalog lists for
 # the model, space-separated, or all of them when the catalog lists none.
 usable_levels() {
   local supported="" level out=""
@@ -309,11 +356,11 @@ usable_levels() {
   printf '%s' "$out"
 }
 
-check_codex_effort() {
+check_effort() {
   local levels
   levels="$(usable_levels "$model")"
   [[ " $levels " != *" $effort "* ]] || return 0
-  log_err "$model on codex takes effort ${levels// /, }, not ${effort}; set REVIEW_EFFORT to one of them"
+  log_err "$model on $cli takes effort ${levels// /, }, not ${effort}; set REVIEW_EFFORT to one of them"
   return 1
 }
 
@@ -340,8 +387,8 @@ for cmd in jq python3; do
 done
 
 case "$harness_arg" in
-  "" | claude | codex) ;;
-  *) fail "--harness takes claude or codex, not ${harness_arg}; nothing was written" ;;
+  "" | claude | codex | agy) ;;
+  *) fail "--harness takes claude, codex, or agy, not ${harness_arg}; nothing was written" ;;
 esac
 
 if [[ "$mode" == --list-models ]]; then
@@ -357,9 +404,14 @@ if [[ "$mode" == --list-models ]]; then
     exit 0
   fi
   check_on_path || exit 1
-  find_real_codex || exit 1
-  load_catalog || fail "codex debug models failed, so there is no model list; check the sign-in with codex login status, then re-run"
-  ((${#slugs[@]} > 0)) || fail "codex debug models listed no models; pass a model name the codex CLI accepts to --model"
+  if [[ "$cli" == codex ]]; then
+    find_real_codex || exit 1
+  else
+    find_real_agy || exit 1
+    check_agy_login || exit 1
+  fi
+  load_catalog || fail "$(catalog_command) failed, so there is no model list; check the sign-in, then re-run"
+  ((${#slugs[@]} > 0)) || fail "$(catalog_command) listed no models; pass a model name the $cli CLI accepts to --model"
   for slug in "${slugs[@]}"; do
     levels="$(usable_levels "$slug")"
     # A model with none of the daemon's levels would be refused on write.
@@ -386,16 +438,17 @@ if [[ "$mode" == --check ]]; then
   skip() { printf '%s: not checked\n' "$1"; }
   if ! current="$(resolve_review_harness "$DOTENV" 2>/dev/null)"; then
     printf 'harness: %s\n' "$(resolve_tunable REVIEW_HARNESS "$DOTENV")"
-    printf 'harness is claude or codex: failed\n'
-    fail "REVIEW_HARNESS is not claude or codex; set it to one of them, or run bash bin/setup-model.sh --harness claude"
+    printf 'harness is claude, codex, or agy: failed\n'
+    fail "REVIEW_HARNESS is not claude, codex, or agy; set it to one of them, or run bash bin/setup-model.sh --harness claude"
   fi
   set_cli "$current"
   model="$(resolve_tunable REVIEW_MODEL "$DOTENV")"
-  [[ "$cli" == codex ]] || model="$(resolve_review_model "$DOTENV")"
+  [[ "$cli" != claude ]] || model="$(resolve_review_model "$DOTENV")"
   effort="$(resolve_review_effort "$DOTENV")"
   printf 'harness: %s\nmodel: %s\neffort: %s\n' "$cli" "${model:-(not set)}" "$effort"
   make_work_dirs
   codex_bin=""
+  agy_bin=""
   if [[ "$cli" == claude ]]; then
     if check "claude on PATH" check_on_path; then
       check "claude version" require_claude_version || true
@@ -405,8 +458,22 @@ if [[ "$mode" == --check ]]; then
       skip "claude logged in"
     fi
   else
-    if check "codex on PATH" check_on_path; then
+    cli_ok=0
+    if [[ "$cli" == agy ]]; then
+      if check "agy on PATH" check_on_path; then
+        if check "agy is the real binary" find_real_agy; then
+          cli_ok=1
+          check "agy signed in" check_agy_login || true
+        else
+          skip "agy signed in"
+        fi
+      else
+        skip "agy is the real binary"
+        skip "agy signed in"
+      fi
+    elif check "codex on PATH" check_on_path; then
       if check "codex is the real binary" find_real_codex; then
+        cli_ok=1
         check "codex logged in" check_codex_login || true
       else
         skip "codex logged in"
@@ -416,13 +483,13 @@ if [[ "$mode" == --check ]]; then
       skip "codex logged in"
     fi
     model_ok=0
-    check "model set for codex" check_codex_model && model_ok=1
-    if [[ -z "$codex_bin" || "$model_ok" == 0 ]]; then
+    check "model set for $cli" check_model && model_ok=1
+    if [[ "$cli_ok" == 0 || "$model_ok" == 0 ]]; then
       skip "effort listed for the model"
     elif load_catalog && [[ -n "$catalog" ]]; then
-      check "effort listed for the model" check_codex_effort || true
+      check "effort listed for the model" check_effort || true
     else
-      printf 'codex debug models returned no model list, so the effort was not checked.\n' >&2
+      printf '%s returned no model list, so the effort was not checked.\n' "$(catalog_command)" >&2
       skip "effort listed for the model"
     fi
     check "per-PR clones outside the system temp directories" check_temp_root || true
@@ -446,7 +513,7 @@ if ! current_harness="$(resolve_review_harness "$DOTENV" 2>/dev/null)"; then
 fi
 if [[ "$mode" == wizard ]]; then
   cli="$(menu "Agent CLI:" "Agent CLI" "$current_harness" \
-    claude "$(cli_label claude)" codex "$(cli_label codex)")"
+    claude "$(cli_label claude)" codex "$(cli_label codex)" agy "$(cli_label agy)")"
   set_cli "$cli"
 else
   set_cli "${harness_arg:-$current_harness}"
@@ -455,10 +522,10 @@ else
     fail "a model name holds only letters, digits, and . _ : / @ [ ] -; nothing was written"
   [[ -z "$effort_arg" || " $REVIEW_EFFORT_LEVELS " == *" $effort_arg "* ]] ||
     fail "--effort takes one of: ${REVIEW_EFFORT_LEVELS}; nothing was written"
-  if [[ "$cli" == codex ]]; then
+  if [[ "$cli" != claude ]]; then
     [[ -n "$model_arg" ]] ||
-      usage_error "--model is required with codex, which has no default model; bash bin/setup-model.sh --list-models --harness codex lists the names"
-    REVIEW_MODEL="$model_arg" resolve_review_model "$DOTENV" codex >/dev/null || exit 1
+      usage_error "--model is required with $cli, which has no default model; bash bin/setup-model.sh --list-models --harness $cli lists the names"
+    REVIEW_MODEL="$model_arg" resolve_review_model "$DOTENV" "$cli" >/dev/null || exit 1
   fi
 fi
 
@@ -467,24 +534,28 @@ make_work_dirs
 if [[ "$cli" == claude ]]; then
   require_claude_version || exit 1
   check_claude_login || exit 1
-else
+elif [[ "$cli" == codex ]]; then
   find_real_codex || exit 1
   check_codex_login || exit 1
+  check_temp_root || exit 1
+else
+  find_real_agy || exit 1
+  check_agy_login || exit 1
   check_temp_root || exit 1
 fi
 
 current_model=""
 [[ "$current_harness" != "$cli" ]] || current_model="$(resolve_tunable REVIEW_MODEL "$DOTENV")"
 catalog=""
-if [[ "$cli" == codex ]]; then
+if [[ "$cli" != claude ]]; then
   load_catalog || true
   if [[ "$mode" == flags ]]; then
     model="$model_arg"
   elif ((${#slugs[@]} == 0)); then
-    printf '\ncodex debug models listed no models, so type a model name the codex CLI accepts.\n' >&2
+    printf '\n%s listed no models, so type a model name the %s CLI accepts.\n' "$(catalog_command)" "$cli" >&2
     model="$(ask_model "Model" "$current_model")"
   else
-    printf '\nModels your codex account lists:\n' >&2
+    printf '\nModels your %s account lists:\n' "$cli" >&2
     model_options=()
     for i in "${!slugs[@]}"; do
       model_options+=("${slugs[$i]}" "${descriptions[$i]}")
@@ -505,7 +576,7 @@ if [[ "$cli" == codex ]]; then
       printf 'Choose a number or a name from the list.\n' >&2
     done
   fi
-  REVIEW_MODEL="$model" resolve_review_model "$DOTENV" codex >/dev/null || exit 1
+  REVIEW_MODEL="$model" resolve_review_model "$DOTENV" "$cli" >/dev/null || exit 1
   model_out="$model"
 else
   daemon_model="$(REVIEW_MODEL='' resolve_review_model /dev/null)"
@@ -533,8 +604,8 @@ if [[ "$mode" == flags ]]; then
   effort="${effort_arg:-$daemon_effort}"
   if [[ " $levels " != *" $effort "* ]]; then
     [[ -z "$effort_arg" ]] ||
-      fail "$model on codex takes effort ${levels// /, }, not ${effort}; nothing was written"
-    fail "$model on codex takes effort ${levels// /, }, not the default ${effort}; pass --effort with one of them; nothing was written"
+      fail "$model on $cli takes effort ${levels// /, }, not ${effort}; nothing was written"
+    fail "$model on $cli takes effort ${levels// /, }, not the default ${effort}; pass --effort with one of them; nothing was written"
   fi
 else
   default_effort="$(resolve_review_effort "$DOTENV" 2>/dev/null)"
@@ -552,15 +623,17 @@ else
   effort="$(menu "Effort levels $model takes:" "Effort" "$default_effort" "${effort_options[@]}")"
 fi
 effort_out="$effort"
-# Under codex the effort stays written, because a later default might be a level
-# the pinned model does not support.
+# Under codex and agy the effort stays written, because a later default might
+# be a level the pinned model does not support.
 if [[ "$cli" == claude && "$effort" == "$daemon_effort" ]]; then
   effort_out=""
   printf 'REVIEW_EFFORT stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_effort" >&2
 fi
 
 printf '\n' >&2
-if [[ "$cli" == codex ]]; then
+if [[ "$cli" == agy ]]; then
+  printf '%s\n' 'Under the Antigravity terms, Google records and stores your interactions with the service, including code from each per-PR clone; check the terms and your account'"'"'s data settings before reviewing private repositories.' >&2
+elif [[ "$cli" == codex ]]; then
   printf '%s\n' 'On a personal ChatGPT plan, content sent through Codex, including code from each per-PR clone, can be used for training by default. Check ChatGPT Settings, Data controls, "Improve the model for everyone" and Codex'"'"'s "Include environments" before reviewing private repositories.' >&2
 else
   printf '%s\n' 'On a Claude consumer plan, whether your sessions can be used for training is set at claude.ai/settings/data-privacy-controls; check it before reviewing private repositories.' >&2

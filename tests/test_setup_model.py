@@ -523,7 +523,7 @@ def test_cli_menu_takes_a_number_or_a_name_and_lists_each_cli_by_its_product_nam
 def test_cli_menu_asks_again_after_an_out_of_range_number_or_an_unknown_name(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_CATALOG=_catalog(base))
-    result = _wizard(base, ["3", "0", "example-cli", *["codex", *REST["codex"]]], dotenv, env)
+    result = _wizard(base, ["4", "0", "example-cli", *["codex", *REST["codex"]]], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("Choose a number or a name from the list.") == 3
     assert _resolve("REVIEW_HARNESS", dotenv) == "codex"
@@ -666,7 +666,7 @@ def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_question(base
     _temp_root_at(base)
     result = _wizard(base, ["codex", "1", "high", "send"], dotenv, env)
     assert result.returncode == 1
-    assert "Codex refuses to run in" in result.stderr
+    assert "Codex CLI refuses to run in" in result.stderr
     assert 'export TMPDIR="$HOME/.pr-review-agent/tmp"' in result.stderr
     assert "Model" not in result.stderr
     assert "debug models" not in calls.read_text()
@@ -1314,7 +1314,7 @@ CHECK_FAILURES = {
         _env,
         "per-PR clones outside the system temp directories: failed",
     ),
-    "harness unknown": ("REVIEW_HARNESS=other\n", _env, "harness is claude or codex: failed"),
+    "harness unknown": ("REVIEW_HARNESS=other\n", _env, "harness is claude, codex, or agy: failed"),
     "codex effort the model does not list": (
         "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=low\n",
         lambda b: _env(b, FAKE_CATALOG=_catalog(b)),

@@ -648,9 +648,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_judge:
         return 0 if check_judge() else 1
 
-    if args.max_cost is not None and resolved_harness() == "codex":
+    harness = resolved_harness()
+    if args.max_cost is not None and harness in ("codex", "agy"):
         print(
-            "--max-cost needs a per-review dollar cost, which REVIEW_HARNESS=codex never "
+            f"--max-cost needs a per-review dollar cost, which REVIEW_HARNESS={harness} never "
             "reports, so the cap could never stop the run; drop --max-cost and bound the "
             "spend with --repeats and --filter instead",
             file=sys.stderr,

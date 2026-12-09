@@ -1,6 +1,6 @@
 # pr-review-agent
 
-Automated PR review tool that posts as a self-hosted GitHub App (ADR 0036). Daemon written in bash + Python, run as a foreground polling loop and optionally installed as a background `launchd` job (ADR 0011). Submits reviews via the `gh` CLI under the App's `[bot]` identity. Built on `claude -p`: one orchestrator session spawns the generator roles as parallel subagents, and the editor, judge-fix, and reply passes run as directly-prompted processes (ADR 0038 as amended). With `REVIEW_HARNESS=codex` every call runs on `codex exec` instead, each role as its own process (`run_agent_codex` and `daemon/codex_exec.py`).
+Automated PR review tool that posts as a self-hosted GitHub App (ADR 0036). Daemon written in bash + Python, run as a foreground polling loop and optionally installed as a background `launchd` job (ADR 0011). Submits reviews via the `gh` CLI under the App's `[bot]` identity. Built on `claude -p`: one orchestrator session spawns the generator roles as parallel subagents, and the editor, judge-fix, and reply passes run as directly-prompted processes (ADR 0038 as amended). With `REVIEW_HARNESS=codex` every call runs on `codex exec` instead, each role as its own process (`run_agent_codex` and `daemon/codex_exec.py`); `REVIEW_HARNESS=agy` does the same on the Antigravity CLI (`run_agent_agy` and `daemon/agy_exec.py`).
 
 ## Run commands
 
@@ -22,16 +22,16 @@ The daemon is the `daemon/run.sh` polling loop (ADR 0009): each cycle drives `da
 
 **Manual one-shot** (debugging or single-PR runs): `bash daemon/review-pr.sh <pr-url>` runs the review pipeline once without polling. `bash daemon/reply-pr.sh <pr-url>` runs the operator-reply ack pass once without polling. Reviews submit immediately under the App identity (ADR 0036), so there is no separate submit step.
 
-Prereqs: a registered GitHub App the daemon authenticates as (its id in `GITHUB_APP_ID`, its private key at `~/.pr-review-agent/app.pem`), so no `gh auth login` (ADR 0036); `gh`, `claude` (or `codex` under `REVIEW_HARNESS=codex`), `openssl`, `curl` on PATH; `jq`; `python3` 3.13+. Scripts preflight and bail with an actionable hint if any are missing. `docs/github-app.md` is the registration walkthrough: permissions (`contents: write` buys thread resolution alone), webhook off, key at mode 0600, install per watched repo.
+Prereqs: a registered GitHub App the daemon authenticates as (its id in `GITHUB_APP_ID`, its private key at `~/.pr-review-agent/app.pem`), so no `gh auth login` (ADR 0036); `gh`, `claude` (or `codex` or `agy` under the matching `REVIEW_HARNESS`), `openssl`, `curl` on PATH; `jq`; `python3` 3.13+. Scripts preflight and bail with an actionable hint if any are missing. `docs/github-app.md` is the registration walkthrough: permissions (`contents: write` buys thread resolution alone), webhook off, key at mode 0600, install per watched repo.
 
 The daemon supplies every agent definition from its own `.claude/agents/` (ADR 0007), so target repos carry nothing and cannot override a role, and nothing in the per-PR clone configures the agent; `run_agent` in `daemon/lib.sh` is where that is enforced.
 
 ## Set the review CLI and model
 
-`bin/setup-model.sh` writes `REVIEW_HARNESS` (`claude` or `codex`), `REVIEW_MODEL`, and `REVIEW_EFFORT` to `.env`. From an agent, always pass flags: without them the script asks questions on the terminal and waits for answers.
+`bin/setup-model.sh` writes `REVIEW_HARNESS` (`claude`, `codex`, or `agy`), `REVIEW_MODEL`, and `REVIEW_EFFORT` to `.env`. From an agent, always pass flags: without them the script asks questions on the terminal and waits for answers.
 
-- **Choose:** ask the operator which CLI and model to use. `bash bin/setup-model.sh --list-models --harness codex` prints each Codex model with the effort levels it takes; Claude Code has no model list.
-- **Write:** `bash bin/setup-model.sh --harness <claude|codex> --model <model> [--effort <level>]`. It makes one test call unless `--no-test-call` is given. Standard output is the three lines written; exit 1 means a check failed and nothing was written.
+- **Choose:** ask the operator which CLI and model to use. `bash bin/setup-model.sh --list-models --harness <codex|agy>` prints each model with the effort levels it takes; Claude Code has no model list.
+- **Write:** `bash bin/setup-model.sh --harness <claude|codex|agy> --model <model> [--effort <level>]`. It makes one test call unless `--no-test-call` is given. Standard output is the three lines written; exit 1 means a check failed and nothing was written.
 - **Diagnose:** `bash bin/setup-model.sh --check` checks the current setting and writes nothing. `--help` lists every flag and exit status.
 
 ## Forking

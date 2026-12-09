@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# Resolved before anything else, so a bad harness or a codex run without a codex
+# Resolved before anything else, so a bad harness or a codex or agy run without a
 # model fails here rather than after the status comment announces a review.
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
@@ -23,11 +23,11 @@ for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
     exit 1
   fi
 done
-if [[ "$REVIEW_HARNESS" == claude ]]; then
-  require_claude_version || exit 1
-else
-  require_real_codex || exit 1
-fi
+case "$REVIEW_HARNESS" in
+  claude) require_claude_version || exit 1 ;;
+  codex) require_real_codex || exit 1 ;;
+  agy) real_agy >/dev/null || exit 1 ;;
+esac
 # App identity (ADR 0036): a machine with no `gh auth login` is a valid
 # deployment; what must exist is the App private key. The App id is checked when
 # it is resolved below, once the base repo is known.
@@ -182,7 +182,7 @@ LOCK_FILE=""
 log_total_review_cost() {
   [[ -n "${SCRATCH:-}" ]] || return 0
   # Empty until a sidecar is found: no sidecar means no agent reported a cost
-  # (codex never does), which the ledger records as unknown rather than $0.
+  # (codex and agy never do), which the ledger records as unknown rather than $0.
   local total_cost="" cost_file
   while IFS= read -r cost_file; do
     total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
@@ -881,19 +881,18 @@ ORCH_RAW="$SCRATCH/.pr-review-orchestrator.txt"
 orch_rc=0
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
-if [[ "$REVIEW_HARNESS" == codex ]]; then
+if [[ "$REVIEW_HARNESS" != claude ]]; then
   orch_stage="review roles"
-  # Codex's subagents are disabled, because a spawned session would hold no
-  # slot, so each role runs as its own read-only process (run_role_agents), the
-  # shape this stage had before the orchestrator. Its
-  # sandbox cannot write, so the role's final message, which codex lands in the
-  # role's raw file, is the payload.
+  # Codex's and agy's subagents would hold no slot, so each role runs as its own
+  # read-only process (run_role_agents), the shape this stage had before the
+  # orchestrator. Their sandboxes cannot write, so the role's final message,
+  # which run_agent lands in the role's raw file, is the payload.
   role_args=()
   role_i=0
   while [[ "$role_i" -lt "$role_count" ]]; do
     role_label="${LENS_LABELS[$role_i]}"
     role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
-    print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
+    print_role_task "$role_label" "$REVIEW_HARNESS" "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
       "$(basename "${LENS_RAW_FILES[$role_i]}")" >"$role_prompt"
     role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
     role_i=$((role_i + 1))
@@ -1041,21 +1040,8 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     # step needs them, and because a tools-free editor could not reliably emit
     # its decisions JSON on a complex draft.
     editor_prompt="$SCRATCH/.pr-review-single-editor-prompt.txt"
-    {
-      printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
-      printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
-      cat "$AUTHOR_INDEXED_BASENAME"
-      printf '\n\n=== DIFF (line-numbered) ===\n'
-      cat "$NUMBERED_BASENAME"
-      # ADR 0035: an intent finding is verified against the change's stated
-      # intent, not against the code, so the editor needs that side too. The
-      # file exists only when the role ran, and only that role emits a finding
-      # needing it, so an empty test covers both.
-      if [[ -s "$INTENT_FILE" ]]; then
-        printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
-        cat "$INTENT_BASENAME"
-      fi
-    } >"$editor_prompt"
+    print_editor_task "$REVIEW_HARNESS" "$AUTHOR_INDEXED_BASENAME" "$NUMBERED_BASENAME" \
+      "$INTENT_BASENAME" >"$editor_prompt"
     run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$editor_prompt" "$EDIT_RAW_FILE" \
       editor review-agent-editor ||
       rc=$?

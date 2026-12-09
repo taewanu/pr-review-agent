@@ -1,11 +1,11 @@
 # Running the daemon
 
-This page covers what the daemon needs, choosing the agent CLI and model, how a review runs, running on Codex, foreground and background operation, one-shot commands, replies to findings, and forking.
+This page covers what the daemon needs, choosing the agent CLI and model, how a review runs, running on Codex or the Antigravity CLI, foreground and background operation, one-shot commands, replies to findings, and forking.
 
 ## Requirements
 
 - **A machine that stays on.** macOS is the tested platform. CI runs the test suite on Linux. The foreground loop runs without `launchd`. Only background mode needs it.
-- **Claude Code v2.1.281 or later**, as `claude` on your `PATH`, signed in. The daemon passes role definitions to `--agents` as a file, which v2.1.281 added. The daemon checks the version before each review. To review with the Codex CLI instead, see [Codex](#codex).
+- **Claude Code v2.1.281 or later**, as `claude` on your `PATH`, signed in. The daemon passes role definitions to `--agents` as a file, which v2.1.281 added. The daemon checks the version before each review. To review with the Codex CLI or the Antigravity CLI instead, see [Codex](#codex) or [Antigravity CLI](#antigravity-cli).
 - **On Linux, `bubblewrap` and `socat`.** Claude Code's sandbox needs both there. On Ubuntu 26.04, Ubuntu's default AppArmor profile for `bwrap` stops agent shell commands from running in the sandbox, and the AppArmor fixes in Claude Code's sandboxing docs did not lift it in testing.
 - **`gh`** ([GitHub CLI](https://cli.github.com/)), **`git`**, **`jq`**, **`openssl`**, and **`curl`** on your `PATH`. You do not need `gh auth login`. The daemon signs in as the App.
 - **Python 3.13 or later**, with the dependencies in `pyproject.toml` installed in a virtual environment.
@@ -25,7 +25,7 @@ If you use mise, `mise install` provides the Python 3.13 pinned in `mise.toml` i
 
 ## Choosing the agent CLI and model
 
-`bin/setup-model.sh` sets `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` in `.env`. It checks that the CLI is installed and signed in. For Claude Code it also checks the version; for Codex it checks that the `codex` it runs is the real binary, not a version-manager shim, and that it accepts every flag and config key the daemon sends. It prints how the provider may use what the review agent sends, and can make one test call with the prompt "Reply with OK". It writes nothing unless every step passes. `bash bin/setup-model.sh --help` lists every flag and exit status.
+`bin/setup-model.sh` sets `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` in `.env`. It checks that the CLI is installed and signed in. For Claude Code it also checks the version; for Codex it checks that the `codex` it runs is the real binary, not a version-manager shim, and that it accepts every flag and config key the daemon sends; for the Antigravity CLI it checks the effort against the models `agy models` lists. It prints how the provider may use what the review agent sends, and can make one test call with the prompt "Reply with OK". It writes nothing unless every step passes. `bash bin/setup-model.sh --help` lists every flag and exit status.
 
 On a fresh `.env`, `run.sh` offers it at the first start in a terminal. To run it yourself:
 
@@ -35,7 +35,7 @@ bash bin/setup-model.sh
 
 It asks for each value. Enter keeps the value shown in brackets.
 
-To set the values without questions, pass flags. With `codex`, list the models first; each line is a model name, a tab, and the effort levels the model takes:
+To set the values without questions, pass flags. With `codex` or `agy`, list the models first; each line is a model name, a tab, and the effort levels the model takes:
 
 ```bash
 bash bin/setup-model.sh --list-models --harness codex
@@ -59,7 +59,7 @@ Each polling cycle, the daemon lists open PRs on each watched repository. It ski
 For each remaining PR, the daemon:
 
 1. Makes a per-PR clone.
-2. Runs the `code` and `intent` roles through `claude -p`, or `codex exec` under [Codex](#codex) ([ADR 0038](adr/0038-review-roles-from-contamination-isolation.md)).
+2. Runs the `code` and `intent` roles through `claude -p`, `codex exec` under [Codex](#codex), or `agy` under [Antigravity CLI](#antigravity-cli) ([ADR 0038](adr/0038-review-roles-from-contamination-isolation.md)).
 3. Drops findings below the confidence threshold ([ADR 0022](adr/0022-confidence-scored-generate-verify.md)), then runs the editor pass ([ADR 0016](adr/0016-editorial-pass-over-review-content.md)).
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
@@ -78,6 +78,18 @@ With `REVIEW_HARNESS=codex` in `.env`, every agent call runs on the Codex CLI in
 - **Sandbox:** each role's shell commands can read the per-PR clone, the Codex install, and system paths, write nothing, and reach no network. The clone's skills, rules, and hooks do not load. The sandbox is tested with Codex 0.154.0 on macOS and on Ubuntu 26.04, where Codex runs the system's bubblewrap 0.11.1.
 - **Your repo's `AGENTS.md`:** the review agent does not load it as instructions, because it comes from the PR's own head. The `code` role reads it, with `CLAUDE.md`, as your repo's conventions and judges the change against it.
 - **Temp directories:** the sandbox denies `/tmp` and `/var/tmp` to every command, so the daemon refuses a per-PR clone under them. Where `mktemp` uses `/tmp`, as on Linux, set `TMPDIR` to a private directory outside the system directories and the Codex install, which the sandbox lets every command read.
+
+## Antigravity CLI
+
+With `REVIEW_HARNESS=agy` in `.env`, every agent call runs on the Antigravity CLI (`agy`) instead of Claude Code. It is tested with agy 1.5.23 on macOS, and refuses to run elsewhere.
+
+- **Requirements:** `agy` on your `PATH`, signed in by running `agy` once, and `REVIEW_MODEL` set to a name from `bash bin/setup-model.sh --list-models --harness agy`. `agy models` lists one slug per model and effort, such as `gemini-4-hydrogen-high`; `REVIEW_MODEL` takes the name without the suffix, and `REVIEW_EFFORT` the level. An unset model fails at startup.
+- **Cost:** agy reports no dollar cost, so it shows as unknown, as under Codex.
+- **Roles:** each role runs as its own `agy` process, holding one slot of `CLAUDE_SLOT_POOL_SIZE`.
+- **Your agy settings:** each call runs with a private `HOME` that holds only a link to your login keychain and the daemon's agent definition, so none of your agy settings, permission rules, skills, hooks, or MCP servers load. The daemon runs the real `agy` binary on your `PATH`, so a version-manager shim, which needs your `HOME`, is refused.
+- **Sandbox:** each role's shell commands can read the per-PR clone and system paths, write only a private temp directory, and reach no network; `/tmp` and `/var/tmp` are denied. The agent gets only the shell and agy's file viewer, which cannot write or read outside the clone; web search, URL reading, MCP, subagents, and the browser are not available to it.
+- **Your repo's `AGENTS.md` and `GEMINI.md`:** agy loads them as instructions, along with the `.agents/` folder, whose hooks run outside its sandbox, and has no setting to stop it. Before each call the daemon therefore deletes every `AGENTS.md`, `GEMINI.md`, `.agents/`, `.agent/`, `_agents/`, and `_agent/` in the clone, at any depth, so under agy the `code` role judges the change against `CLAUDE.md` and the ADRs only.
+- **Temp directories:** as under Codex, the daemon refuses a per-PR clone under `/tmp` or `/var/tmp`.
 
 ## The `review` check
 

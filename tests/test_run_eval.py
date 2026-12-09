@@ -84,10 +84,13 @@ def _put_claude_on_path(monkeypatch, bindir: Path) -> None:
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
 
-def test_max_cost_refuses_to_run_when_the_harness_reports_no_cost(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("harness", ["codex", "agy"])
+def test_max_cost_refuses_to_run_when_the_harness_reports_no_cost(
+    monkeypatch, capsys, tmp_path, harness
+):
     # The cap could never trigger, so running would spend without the bound asked for.
     _put_claude_on_path(monkeypatch, tmp_path / "bin")
-    monkeypatch.setenv("REVIEW_HARNESS", "codex")
+    monkeypatch.setenv("REVIEW_HARNESS", harness)
 
     def no_review(_fixture):
         raise AssertionError("a review ran despite an unenforceable cap")
