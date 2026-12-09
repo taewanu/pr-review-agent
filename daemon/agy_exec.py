@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""The agy side of lib.sh's run_agent: renders `agy --output-format stream-json`
+events as the activity lines stream_format.py prints for claude, and lands the
+final response in the raw file, since agy writes it only to its event stream.
+
+`format` follows the events file agy writes until agy's process is gone.
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from codex_exec import follow
+from stream_format import clone_roots, closing_line, describe_tool, emit, text_columns
+
+
+def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = None) -> str | None:
+    """Map one event to a progress line, or None to skip it. Only finished tool
+    steps render; the response streams as fragments and lands in the raw file."""
+    step = event.get("step_update") or {}
+    if step.get("step_type") != "tool" or step.get("state") not in ("DONE", "ERROR"):
+        return None
+    name = str(step.get("tool_name") or "tool")
+    params = (step.get("tool_info") or {}).get("parameters") or {}
+    arg = params.get("CommandLine")
+    if arg is not None:
+        name = "Shell"
+    else:
+        arg = next((v for v in params.values() if isinstance(v, str)), "")
+    line = describe_tool(name, str(arg), roots, width=width and width - 2)
+    return f"→ {line}" + (" · denied" if step.get("state") == "ERROR" else "")
+
+
+def format_stream(lines, prefix: str, raw_out: Path, tokens_out: Path, clock=time.monotonic) -> int:
+    """Exits 1 when the run ends in any status but SUCCESS, so a failure surfaces
+    even if agy exits 0; on a timeout there is no result and run_agent returns
+    agy's own status."""
+    start = clock()
+    roots = clone_roots()
+    result = None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("event") == "result":
+            result = event.get("result") or {}
+            continue
+        width = text_columns(prefix)
+        rendered = render_event(event, roots, width)
+        if rendered is not None:
+            emit(rendered, prefix, width)
+    if result is None:
+        return 0
+    if result.get("status") != "SUCCESS":
+        emit(f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}", prefix)
+        return 1
+    raw_out.write_text(str(result.get("response") or ""))
+    usage = result.get("usage") or {}
+    tokens = sum(
+        int(v) for k in ("input_tokens", "output_tokens") if isinstance(v := usage.get(k), int)
+    )
+    tokens_out.write_text(str(tokens))
+    emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    fmt_p = sub.add_parser("format")
+    fmt_p.add_argument("--events", type=Path, required=True)
+    fmt_p.add_argument("--while-pid", type=int, required=True)
+    fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
+    fmt_p.add_argument("--raw-out", type=Path, required=True)
+    fmt_p.add_argument("--tokens-out", type=Path, required=True)
+    args = parser.parse_args()
+    return format_stream(
+        follow(args.events, args.while_pid), args.prefix, args.raw_out, args.tokens_out
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

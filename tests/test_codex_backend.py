@@ -689,11 +689,12 @@ def test_each_harness_tells_the_role_where_its_payload_goes(role):
         )
         return result.stdout
 
-    claude, codex = prompt("claude"), prompt("codex")
+    claude, codex, agy = prompt("claude"), prompt("codex"), prompt("agy")
     # A read-only sandbox cannot write the file the orchestrated role writes.
-    assert "payload.txt" in claude and "payload.txt" not in codex
-    assert "Your final message is your payload" in codex
-    for text in (claude, codex):
+    assert "payload.txt" in claude
+    for text in (codex, agy):
+        assert "payload.txt" not in text and "Your final message is your payload" in text
+    for text in (claude, codex, agy):
         assert "diff.txt" in text
         assert ("intent.md" in text) == (role == "intent")
 

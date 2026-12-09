@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# Resolved before anything else, so a bad harness or a codex run without a codex
+# Resolved before anything else, so a bad harness or a codex or agy run without a
 # model fails here rather than after the status comment announces a review.
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
@@ -23,11 +23,10 @@ for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
     exit 1
   fi
 done
-if [[ "$REVIEW_HARNESS" == claude ]]; then
-  require_claude_version || exit 1
-else
-  require_real_codex || exit 1
-fi
+case "$REVIEW_HARNESS" in
+  claude) require_claude_version || exit 1 ;;
+  codex) require_real_codex || exit 1 ;;
+esac
 # App identity (ADR 0036): a machine with no `gh auth login` is a valid
 # deployment; what must exist is the App private key. The App id is checked when
 # it is resolved below, once the base repo is known.
@@ -182,7 +181,7 @@ LOCK_FILE=""
 log_total_review_cost() {
   [[ -n "${SCRATCH:-}" ]] || return 0
   # Empty until a sidecar is found: no sidecar means no agent reported a cost
-  # (codex never does), which the ledger records as unknown rather than $0.
+  # (codex and agy never do), which the ledger records as unknown rather than $0.
   local total_cost="" cost_file
   while IFS= read -r cost_file; do
     total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
@@ -881,19 +880,18 @@ ORCH_RAW="$SCRATCH/.pr-review-orchestrator.txt"
 orch_rc=0
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
-if [[ "$REVIEW_HARNESS" == codex ]]; then
+if [[ "$REVIEW_HARNESS" != claude ]]; then
   orch_stage="review roles"
-  # Codex's subagents are disabled, because a spawned session would hold no
-  # slot, so each role runs as its own read-only process (run_role_agents), the
-  # shape this stage had before the orchestrator. Its
-  # sandbox cannot write, so the role's final message, which codex lands in the
-  # role's raw file, is the payload.
+  # Codex's and agy's subagents would hold no slot, so each role runs as its own
+  # read-only process (run_role_agents), the shape this stage had before the
+  # orchestrator. Their sandboxes cannot write, so the role's final message,
+  # which run_agent lands in the role's raw file, is the payload.
   role_args=()
   role_i=0
   while [[ "$role_i" -lt "$role_count" ]]; do
     role_label="${LENS_LABELS[$role_i]}"
     role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
-    print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
+    print_role_task "$role_label" "$REVIEW_HARNESS" "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
       "$(basename "${LENS_RAW_FILES[$role_i]}")" >"$role_prompt"
     role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
     role_i=$((role_i + 1))
