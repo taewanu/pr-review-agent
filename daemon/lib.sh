@@ -1071,28 +1071,55 @@ AGY_SETTINGS='{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox
 
 # strip_agy_customizations <clone>
 # agy loads rules, skills, agents, plugins, hooks, and MCP servers from these
-# names at the workspace root, with no switch to stop it, and runs the hooks
-# outside its sandbox, so the PR's copies go before every call. It reads no
-# subfolder and no parent past the repository root, which the clone root is.
-# Roles share the clone and race here, so success is judged by a second look.
+# names, with no switch to stop it, and runs the hooks outside its sandbox, so
+# the PR's copies go before every call, at every depth: agy documents reading
+# only the workspace root, but a later release that reads deeper must not
+# reopen the hole. Roles share the clone and race here, so success is judged by
+# a second look.
 strip_agy_customizations() {
   local names=(\( -iname .agents -o -iname .agent -o -iname _agents -o -iname _agent
     -o -iname AGENTS.md -o -iname GEMINI.md \))
-  find "$1" -mindepth 1 -maxdepth 1 "${names[@]}" -exec rm -rf {} + 2>/dev/null || true
-  if [[ -n "$(find "$1" -mindepth 1 -maxdepth 1 "${names[@]}" -print -quit)" ]]; then
+  find "$1" -mindepth 1 "${names[@]}" -prune -exec rm -rf {} + 2>/dev/null || true
+  if [[ -n "$(find "$1" -mindepth 1 "${names[@]}" -print -quit)" ]]; then
     log_err "run_agent: could not remove the clone's agy customizations; refusing to run agy"
     return 1
   fi
 }
 
-# Same contract as run_agent_codex. agy takes its prompt only as an argument and
-# writes the final response only to its event stream, which agy_exec.py follows.
-# Each call gets a private HOME holding only a link to the login keychain, so
-# none of the operator's agy settings, permission rules, or customizations load,
-# and a private TMPDIR, which is the one temp directory the sandbox grants.
+# real_agy
+# Prints the real path of the agy on PATH, because each call runs it with a
+# private HOME, where a version-manager shim cannot find its config. A relative
+# PATH entry would resolve inside the clone, which the PR author controls.
+real_agy() {
+  local found real
+  found="$(command -v agy)" || {
+    log_err "agy is not on PATH"
+    return 1
+  }
+  real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$found")" || return 1
+  if [[ "$found" != /* || "$(basename "$real")" != agy* ]]; then
+    log_err "agy on PATH (${found}) resolves to ${real}, which is not an agy binary on an absolute path (a version-manager shim?); put the directory holding the real agy on PATH ahead of it"
+    return 1
+  fi
+  printf '%s' "$real"
+}
+
+# The agent every agy call runs as, written into the call's private HOME. Its
+# tools list leaves agy only the shell and the file viewer, so web search,
+# subagents, and the browser are gone rather than merely denied; agy documents
+# that a tool name it does not map can hang the run, so the list holds only
+# names seen running.
+AGY_AGENT="pr-review-agent"
+
+# Same contract as run_agent_codex. agy takes its prompt only as an argument, so
+# it is visible to other local users in the process list, and writes the final
+# response only to its event stream, which agy_exec.py follows. Each call gets a
+# private HOME holding only a link to the login keychain and the agent above,
+# so none of the operator's agy settings, permission rules, or customizations
+# load, and a private TMPDIR, which is the one temp directory the sandbox grants.
 run_agent_agy() {
   local mode="$1" secs="$2" prompt="$3" raw="$4" phase="$5" agent="${6:-}"
-  local here workdir text run pid rc=0 format_rc=0 traps
+  local here workdir text body="" agy_bin run pid rc=0 format_rc=0 traps
   rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost"
   if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
     log_err "run_agent: cannot write ${raw}"
@@ -1113,15 +1140,18 @@ run_agent_agy() {
       return 1
       ;;
   esac
+  agy_bin="$(real_agy)" || return 1
   strip_agy_customizations "$workdir" || return 1
-  text="$(cat "$prompt")"
+  text="$(cat "$prompt")" || return 1
   if [[ -n "$agent" ]]; then
     agent_system_prompt "$agent" "$raw.system.md" || return 1
-    text="$(cat "$raw.system.md")"$'\n\n'"$text"
+    body="$(cat "$raw.system.md")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
-  if ! { mkdir -p "$run/home/Library" "$run/tmp" &&
-    ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains"; }; then
+  if ! { mkdir -p "$run/home/Library" "$run/home/.gemini/config/agents" "$run/tmp" &&
+    ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains" &&
+    printf -- '---\nname: %s\ndescription: Reviews a pull request in a read-only clone.\ntools:\n  - run_command\n  - view_file\nmainAgent: true\nsubagent: false\ncommandExecutionPolicy: sandbox\n---\n%s\n' \
+      "$AGY_AGENT" "$body" >"$run/home/.gemini/config/agents/$AGY_AGENT.md"; }; then
     rm -rf "$run"
     return 1
   fi
@@ -1132,7 +1162,8 @@ run_agent_agy() {
   # Events go to a file the formatter follows, not a pipe, for the reason
   # run_agent_codex gives; the group kill reaches commands in their own groups.
   TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
-    TMPDIR="$run/tmp/" agy --print="$text" --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+    TMPDIR="$run/tmp/" "$agy_bin" --print="$text" --agent "$AGY_AGENT" \
+    --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
     --sandbox --settings "$AGY_SETTINGS" --disable-slash-commands --output-format stream-json \
     </dev/null >"$raw.events" 2>"$raw.stderr" &
   pid=$!

@@ -30,7 +30,7 @@ def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = N
     else:
         arg = next((v for v in params.values() if isinstance(v, str)), "")
     line = describe_tool(name, str(arg), roots, width=width and width - 2)
-    return f"→ {line}" + (" · denied" if step.get("state") == "ERROR" else "")
+    return f"→ {line}" + (" · failed" if step.get("state") == "ERROR" else "")
 
 
 def format_stream(lines, prefix: str, raw_out: Path, tokens_out: Path, clock=time.monotonic) -> int:

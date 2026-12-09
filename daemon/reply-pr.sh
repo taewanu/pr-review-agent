@@ -35,6 +35,7 @@ done
 case "$REVIEW_HARNESS" in
   claude) require_claude_version || exit 1 ;;
   codex) require_real_codex || exit 1 ;;
+  agy) real_agy >/dev/null || exit 1 ;;
 esac
 # App identity (ADR 0036): the App key must be readable; no `gh auth login` is
 # required. The reply path renders no footer, so it needs no App-owner probe.

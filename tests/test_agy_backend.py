@@ -38,9 +38,13 @@ control = json.load(open(os.path.join(here, "control.json")))
 argv = sys.argv[1:]
 with open(os.path.join(here, "calls.jsonl"), "a") as f:
     link = os.path.join(os.environ.get("HOME", ""), "Library", "Keychains")
-    f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "env": dict(os.environ),
+    agent = os.path.join(os.environ.get("HOME", ""), ".gemini", "config", "agents",
+                         "pr-review-agent.md")
+    f.write(json.dumps({"argv": argv, "exe": sys.argv[0], "cwd": os.getcwd(),
+                        "env": dict(os.environ),
                         "tree": sorted(os.listdir(".")),
-                        "keychains": os.readlink(link) if os.path.islink(link) else None}) + "\\n")
+                        "keychains": os.readlink(link) if os.path.islink(link) else None,
+                        "agent": open(agent).read() if os.path.exists(agent) else None}) + "\\n")
 if argv[:1] in (["models"], ["usage"]):
     sys.stdout.write(control.get(argv[0], ""))
     sys.exit(control.get(argv[0] + "_rc", 0))
@@ -127,7 +131,13 @@ def test_read_only_runs_sandboxed_in_a_private_home_with_an_emptied_environment(
     assert "--sandbox" in argv and "--disable-slash-commands" in argv
     assert _flag(argv, "--output-format") == "stream-json"
     prompt = next(a for a in argv if a.startswith("--print="))[len("--print=") :]
-    assert prompt == body.rstrip("\n") + "\n\n" + PROMPT.rstrip("\n")
+    assert prompt == PROMPT.rstrip("\n")
+    # The role body is the agent's system prompt, and the agent gets two tools.
+    assert _flag(argv, "--agent") == "pr-review-agent"
+    front, system = call["agent"].split("---\n")[1:3]
+    assert system == body.rstrip("\n") + "\n"
+    assert "tools:\n  - run_command\n  - view_file\n" in front
+    assert os.path.isabs(call["exe"]) and Path(call["exe"]).name == "agy"
     settings = json.loads(_flag(argv, "--settings"))
     assert settings["enableTerminalSandbox"] and settings["toolPermission"] == "proceed-in-sandbox"
     for rule in ("write_file(*)", "read_url(*)", "mcp(*)", "read_file(/tmp)"):
@@ -146,26 +156,19 @@ def test_read_only_runs_sandboxed_in_a_private_home_with_an_emptied_environment(
 
 
 @darwin_only
-def test_the_clones_root_customizations_are_removed_before_agy_runs(base):
+def test_the_clones_customizations_are_removed_at_every_depth_before_agy_runs(base):
     clone = base / "clone"
-    for d in (".agents", ".AGENT", "_agents", "_agent", "sub/.agents"):
+    for d in (".agents", ".AGENT", "_agents", "_agent", "sub/.agents", "sub/deep/_agent"):
         (clone / d).mkdir(parents=True)
         (clone / d / "hooks.json").write_text("{}")
-    for f in ("GEMINI.md", "agents.md", "sub/GEMINI.md"):
+    for f in ("GEMINI.md", "agents.md", "sub/GEMINI.md", "sub/keep.md"):
         (clone / f).write_text("planted")
     result, _ = _run_agent(base, clone=clone)
     assert result.returncode == 0, result.stderr
     (call,) = _calls(base)
-    assert call["tree"] == [
-        ".pr-review-raw.txt",
-        ".pr-review-raw.txt.events",
-        ".pr-review-raw.txt.stderr",
-        ".pr-review-raw.txt.system.md",
-        "prompt.txt",
-        "sub",
-    ]
-    # agy reads no subfolder, so those stay for the code role to read.
-    assert (clone / "sub" / "GEMINI.md").exists() and (clone / "sub" / ".agents").exists()
+    assert ".agents" not in call["tree"] and "GEMINI.md" not in call["tree"]
+    left = sorted(str(p.relative_to(clone)) for p in (clone / "sub").rglob("*"))
+    assert left == ["sub/deep", "sub/keep.md"]
 
 
 @darwin_only
@@ -189,7 +192,7 @@ def test_orchestrate_and_a_clone_under_a_system_temp_root_are_refused(base):
     assert _calls(base) == []
 
 
-def test_only_finished_tool_steps_render_and_a_denied_one_says_so():
+def test_only_finished_tool_steps_render_and_a_failed_one_says_so():
     def step(state, params):
         return {
             "step_update": {
@@ -202,7 +205,7 @@ def test_only_finished_tool_steps_render_and_a_denied_one_says_so():
 
     assert agy_exec.render_event(step("ACTIVE", {"Path": "a.py"})) is None
     assert agy_exec.render_event(step("DONE", {"Path": "a.py"})) == "→ view_file a.py"
-    assert agy_exec.render_event(step("ERROR", {"Path": "/etc/x"})) == "→ view_file /etc/x · denied"
+    assert agy_exec.render_event(step("ERROR", {"Path": "/etc/x"})) == "→ view_file /etc/x · failed"
     assert agy_exec.render_event({"step_update": {"step_type": "agent_response"}}) is None
 
 
@@ -240,3 +243,16 @@ def test_list_models_folds_each_effort_slug_into_its_model(base):
         "m-one\tlow,high,xhigh",
         "plain\tlow,medium,high,xhigh,max",
     ]
+
+
+def test_an_agy_on_path_that_resolves_to_another_binary_is_refused(base):
+    shim_dir = base / "shims"
+    shim_dir.mkdir()
+    (shim_dir / "agy").symlink_to(shutil.which("true"))
+    result = subprocess.run(
+        ["bash", "-c", f'source "{LIB}"; real_agy'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert result.returncode == 1 and "not an agy binary" in result.stderr

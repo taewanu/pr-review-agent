@@ -26,6 +26,7 @@ done
 case "$REVIEW_HARNESS" in
   claude) require_claude_version || exit 1 ;;
   codex) require_real_codex || exit 1 ;;
+  agy) real_agy >/dev/null || exit 1 ;;
 esac
 # App identity (ADR 0036): a machine with no `gh auth login` is a valid
 # deployment; what must exist is the App private key. The App id is checked when
