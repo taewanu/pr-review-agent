@@ -1239,6 +1239,36 @@ print_role_task() {
   fi
 }
 
+# print_editor_task <harness> <draft-basename> <diff-basename> <intent-basename>
+# The task prompt the editor receives. Under claude the inputs are inlined
+# under section markers; agy takes its prompt only as a command-line argument,
+# so there they go by path, as the roles' inputs do, because an inlined diff
+# past the operating system's argument limit would keep the editor from ever
+# starting. ADR 0035: an intent finding is verified against the change's stated
+# intent, not against the code, so the editor needs that side too; it appears
+# only when its file is non-empty, which is when the intent role ran. Run it
+# from the directory holding the inputs.
+print_editor_task() {
+  if [[ "$1" == agy ]]; then
+    printf 'Edit this draft review and emit your decisions JSON per your instructions.\n'
+    printf 'The draft payload is at: %s\n' "$2"
+    printf 'The line-numbered diff is at: %s\n' "$3"
+    if [[ -s "$4" ]]; then
+      printf 'What the change says it does is at: %s\n' "$4"
+    fi
+    return
+  fi
+  printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
+  printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
+  cat "$2"
+  printf '\n\n=== DIFF (line-numbered) ===\n'
+  cat "$3"
+  if [[ -s "$4" ]]; then
+    printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
+    cat "$4"
+  fi
+}
+
 # make_temp_dir <name>
 # Creates and prints a fresh directory <name>.XXXXXX where `mktemp -t` puts its
 # files, with a full template because BSD mktemp keeps a -t argument's XXXXXX

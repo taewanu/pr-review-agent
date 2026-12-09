@@ -256,3 +256,62 @@ def test_an_agy_on_path_that_resolves_to_another_binary_is_refused(base):
         env={**os.environ, "PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}"},
     )
     assert result.returncode == 1 and "not an agy binary" in result.stderr
+
+
+def _print_editor_task(harness: str, clone: Path) -> str:
+    script = (
+        f'set -euo pipefail; source "{LIB}"; cd "$1"; '
+        'print_editor_task "$2" draft.json diff.txt intent.md'
+    )
+    result = subprocess.run(
+        ["bash", "-c", script, "_", str(clone), harness],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_the_editor_prompt_inlines_inputs_only_where_they_stay_off_argv(tmp_path):
+    # agy takes its prompt only as a command-line argument, so a diff inlined
+    # there would hit the operating system's argument limit on a large PR and
+    # the editor would never start; claude reads its prompt from stdin.
+    diff = "1│+" + "x" * 300_000 + "\n"
+    (tmp_path / "draft.json").write_text('{"summary": "s", "comments": []}')
+    (tmp_path / "diff.txt").write_text(diff)
+    (tmp_path / "intent.md").write_text("what it says\n")
+
+    agy = _print_editor_task("agy", tmp_path)
+    assert "The draft payload is at: draft.json" in agy
+    assert "The line-numbered diff is at: diff.txt" in agy
+    assert "What the change says it does is at: intent.md" in agy
+    assert diff not in agy and len(agy) < 500
+
+    claude = _print_editor_task("claude", tmp_path)
+    assert "=== DIFF (line-numbered) ===" in claude
+    assert diff in claude
+    assert "=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===" in claude
+
+
+def test_the_editor_prompt_drops_the_intent_input_when_its_file_is_empty(tmp_path):
+    (tmp_path / "draft.json").write_text("{}")
+    (tmp_path / "diff.txt").write_text("diff\n")
+    (tmp_path / "intent.md").write_text("")
+    for harness in ("agy", "claude"):
+        assert "intent" not in _print_editor_task(harness, tmp_path)
+
+
+def test_list_models_refuses_an_agy_that_resolves_to_another_binary(base):
+    shim_dir = base / "shims"
+    shim_dir.mkdir()
+    (shim_dir / "agy").symlink_to(shutil.which("true"))
+    result = subprocess.run(
+        ["bash", str(SETUP), "--list-models", "--harness", "agy", str(base / ".env")],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}"},
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "not an agy binary" in result.stderr

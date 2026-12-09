@@ -1040,21 +1040,8 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     # step needs them, and because a tools-free editor could not reliably emit
     # its decisions JSON on a complex draft.
     editor_prompt="$SCRATCH/.pr-review-single-editor-prompt.txt"
-    {
-      printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
-      printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
-      cat "$AUTHOR_INDEXED_BASENAME"
-      printf '\n\n=== DIFF (line-numbered) ===\n'
-      cat "$NUMBERED_BASENAME"
-      # ADR 0035: an intent finding is verified against the change's stated
-      # intent, not against the code, so the editor needs that side too. The
-      # file exists only when the role ran, and only that role emits a finding
-      # needing it, so an empty test covers both.
-      if [[ -s "$INTENT_FILE" ]]; then
-        printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
-        cat "$INTENT_BASENAME"
-      fi
-    } >"$editor_prompt"
+    print_editor_task "$REVIEW_HARNESS" "$AUTHOR_INDEXED_BASENAME" "$NUMBERED_BASENAME" \
+      "$INTENT_BASENAME" >"$editor_prompt"
     run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$editor_prompt" "$EDIT_RAW_FILE" \
       editor review-agent-editor ||
       rc=$?

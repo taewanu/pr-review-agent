@@ -240,8 +240,15 @@ check_codex_login() {
   return 1
 }
 
+# find_real_agy: sets agy_bin to the agy every agent call runs, because the
+# daemon runs it with a private HOME, where a version-manager shim cannot find
+# its config; setup must validate that same installation.
+find_real_agy() {
+  agy_bin="$(real_agy)"
+}
+
 check_agy_login() {
-  agy usage >/dev/null 2>&1 && return
+  "$agy_bin" usage >/dev/null 2>&1 && return
   log_err "Antigravity CLI is not signed in; run agy once to sign in"
   return 1
 }
@@ -293,7 +300,7 @@ catalog_json() {
     return
   fi
   local listing
-  listing="$(agy models 2>/dev/null)" || return 1
+  listing="$("$agy_bin" models 2>/dev/null)" || return 1
   jq -R -s --arg levels "$REVIEW_EFFORT_LEVELS" '
     ($levels | split(" ")) as $lv
     | [split("\n")[] | select(contains("\t")) | split("\t")[0] | . as $s
@@ -400,6 +407,7 @@ if [[ "$mode" == --list-models ]]; then
   if [[ "$cli" == codex ]]; then
     find_real_codex || exit 1
   else
+    find_real_agy || exit 1
     check_agy_login || exit 1
   fi
   load_catalog || fail "$(catalog_command) failed, so there is no model list; check the sign-in, then re-run"
@@ -440,6 +448,7 @@ if [[ "$mode" == --check ]]; then
   printf 'harness: %s\nmodel: %s\neffort: %s\n' "$cli" "${model:-(not set)}" "$effort"
   make_work_dirs
   codex_bin=""
+  agy_bin=""
   if [[ "$cli" == claude ]]; then
     if check "claude on PATH" check_on_path; then
       check "claude version" require_claude_version || true
@@ -452,8 +461,14 @@ if [[ "$mode" == --check ]]; then
     cli_ok=0
     if [[ "$cli" == agy ]]; then
       if check "agy on PATH" check_on_path; then
-        check "agy signed in" check_agy_login && cli_ok=1
+        if check "agy is the real binary" find_real_agy; then
+          cli_ok=1
+          check "agy signed in" check_agy_login || true
+        else
+          skip "agy signed in"
+        fi
       else
+        skip "agy is the real binary"
         skip "agy signed in"
       fi
     elif check "codex on PATH" check_on_path; then
@@ -524,6 +539,7 @@ elif [[ "$cli" == codex ]]; then
   check_codex_login || exit 1
   check_temp_root || exit 1
 else
+  find_real_agy || exit 1
   check_agy_login || exit 1
   check_temp_root || exit 1
 fi
