@@ -639,25 +639,6 @@ build_intent_file() {
     "\(.number) \(.repository.owner.login) \(.repository.name)"' <<<"$meta")
 }
 
-# The intent role is skipped when the change states nothing to contradict
-# (ADR 0035), leaving the code role to run alone. Title alone does not count: it
-# is too short to contradict a diff, and counting it would run the role on every
-# PR, which is the cost this branch exists to avoid. Commit messages do not count
-# either: they exist on every PR, so counting them would defeat the skip, and a
-# refactor-claim check with no description to cross-reference rarely beats its
-# cost. HTML comments are stripped first so a PR template's boilerplate does not
-# read as a description the author wrote.
-intent_body_len="$(jq -r '.body // ""' <<<"$meta" |
-  python3 -c 'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))')"
-intent_issue_count="$(jq '.closingIssuesReferences | length' <<<"$meta")"
-if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
-  build_intent_file
-else
-  LENS_LABELS=(code)
-  LENS_RAW_FILES=("$RAW_FILE")
-  log_info "intent role skipped: no description and no linked issue"
-fi
-
 # The editor agent reads the draft from cwd by basename (like the diff), so the
 # author payload lives in the scratch under a bare name (#133).
 AUTHOR_BASENAME=".pr-review-author.json"
@@ -733,18 +714,29 @@ if [[ -z "$AT_SHA" && $diff_scoped -eq 0 ]]; then
   fi
 fi
 
-# Observation only, no behaviour change (#219). Whether routing the code role
-# away from prose-only diffs is worth building is undecided: the roles run in
-# parallel inside one orchestrator, so dropping one saves tokens but almost no
-# wall-clock, and on the eval corpus only one of five deliberately-trivial PRs
-# even qualifies. Recording the classification against real PRs is what decides
-# it, and it costs nothing to record. Read the count of these lines against the
-# per-review cost logged below before acting on them.
-if python3 "$SCRIPT_DIR/route_diff.py" "$DIFF_FILE"; then
-  ROUTE_VERDICT="behaviour"
+# ADR 0035: strip template comments and do not count the title or commit
+# messages as eligibility. Only the resulting boolean enters the plan.
+intent_body_len="$(jq -r '.body // ""' <<<"$meta" |
+  python3 -c 'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))')"
+intent_issue_count="$(jq '.closingIssuesReferences | length' <<<"$meta")"
+review_scope=full
+[[ "$diff_scoped" -eq 0 ]] || review_scope=increment
+plan_args=(--scope "$review_scope")
+if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
+  plan_args+=(--has-claims)
+fi
+[[ -z "$LAST_SHA" ]] || plan_args+=(--prior-review)
+[[ "$DRY_RUN" -eq 0 ]] || plan_args+=(--dry-run)
+review_plan="$(python3 "$SCRIPT_DIR/review_plan.py" "$DIFF_FILE" "${plan_args[@]}")"
+log_info "orchestration plan: $review_plan"
+ROUTE_VERDICT="$(jq -r '.diff.classification' <<<"$review_plan")"
+review_depth="$(jq -r '.review.depth' <<<"$review_plan")"
+if jq -e '.review.roles | index("intent") != null' >/dev/null <<<"$review_plan"; then
+  build_intent_file
 else
-  ROUTE_VERDICT="prose-only"
-  log_info "prose-only diff: the code role would be skippable here (#219, not skipped)"
+  LENS_LABELS=(code)
+  LENS_RAW_FILES=("$RAW_FILE")
+  log_info "intent role skipped: no description and no linked issue"
 fi
 
 # Line-numbered diff for the agents (ADR 0018, layer A).
@@ -894,7 +886,7 @@ if [[ "$REVIEW_HARNESS" == codex ]]; then
     role_label="${LENS_LABELS[$role_i]}"
     role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
     print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
-      "$(basename "${LENS_RAW_FILES[$role_i]}")" >"$role_prompt"
+      "$(basename "${LENS_RAW_FILES[$role_i]}")" "$review_depth" "$review_scope" >"$role_prompt"
     role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
     role_i=$((role_i + 1))
   done
@@ -915,7 +907,8 @@ else
       # shellcheck disable=SC2016  # the backticks are a markdown code span in the prompt, not a command substitution
       printf -- '--- Role %d: agent type `review-agent-%s` ---\n' "$((role_i + 1))" "$role_label"
       printf 'BEGIN TASK PROMPT\n'
-      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" "$role_raw_basename"
+      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
+        "$role_raw_basename" "$review_depth" "$review_scope"
       printf 'END TASK PROMPT\n\n'
       role_i=$((role_i + 1))
     done

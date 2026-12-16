@@ -13,6 +13,7 @@ other's raw file.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -58,35 +59,33 @@ def test_intent_is_the_only_role_given_the_intent_file():
 
 
 def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
-    """Run review-pr.sh's substantive-intent test against a PR body.
-
-    The condition is inline in the script rather than in a function, so it is
-    lifted here by the same shape it has there. A drift between the two shows up
-    as this test passing while the daemon behaves differently, which is why the
-    assertions below pin the observable consequence (skip or run) rather than the
-    expression itself.
-
-    The body goes through a file, not through the script text. Interpolating it
-    would put Python's escapes inside bash single quotes, where a `\\n` stays two
-    literal characters and a whitespace-only body measures as non-empty.
-    """
-    body_file = tmp_path / "pr-body.txt"
-    body_file.write_text(body)
-    strip_comments = (
-        'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))'
+    """Run the actual plan and role-selection block with stubbed metadata."""
+    diff = tmp_path / "diff"
+    diff.write_text("")
+    dispatch = (
+        REVIEW_PR.read_text().split('intent_body_len="', 1)[1].split("# Line-numbered diff", 1)[0]
     )
-    script = f"""
-    intent_body_len="$(python3 -c '{strip_comments}' <{body_file})"
-    intent_issue_count={issue_count}
-    if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
-      echo run
-    else
-      echo skip
-    fi
+    script = (
+        """
+    set -euo pipefail
+    SCRIPT_DIR="$1" DIFF_FILE="$2" meta="$3"
+    LAST_SHA="" DRY_RUN=0 diff_scoped=0 RAW_FILE=code.txt
+    log_info() { printf '%s\n' "$*" >&2; }
+    build_intent_file() { echo run; }
     """
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+        + 'intent_body_len="'
+        + dispatch
+    )
+    meta = json.dumps({"body": body, "closingIssuesReferences": [None] * issue_count})
+    result = subprocess.run(
+        ["bash", "-c", script, "_", str(REVIEW_PR.parent), str(diff), meta],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+    assert not body.strip() or body.strip() not in result.stderr
+    return result.stdout.strip() or "skip"
 
 
 def test_a_described_pr_runs_the_role(tmp_path):

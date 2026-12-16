@@ -1092,7 +1092,7 @@ run_role_agents() {
   return "$status"
 }
 
-# print_role_task <role> <harness> <diff-basename> <intent-basename> <payload-basename>
+# print_role_task <role> <harness> <diff> <intent-file> <payload> [depth] [scope]
 # The task prompt one review role receives. Under claude the role writes its
 # payload to <payload-basename>; codex's sandbox cannot write, so there the
 # role's final message is the payload.
@@ -1103,6 +1103,21 @@ print_role_task() {
   # code role has only the diff, which is the quarantine ADR 0038 names.
   if [[ "$1" == "intent" ]]; then
     printf 'What the change says it does is at: %s\n' "$4"
+    if [[ "${7:-}" == increment ]]; then
+      printf 'This diff covers only the latest increment. Check the current HEAD before treating a claimed change as missing, and report only contradictions introduced or exposed by this increment.\n'
+    fi
+  elif [[ "$1" == "code" ]]; then
+    case "${6:-}" in
+      prose)
+        printf 'Emphasize whether changed documentation accurately reflects code, commands, and contracts. Still review the complete diff.\n'
+        ;;
+      standard)
+        printf 'Use the full code checklist and follow affected callers and tests.\n'
+        ;;
+      deep)
+        printf 'Map the complete diff before investigating, then trace interactions across changed files, callers, and state transitions. Do not assume an unfamiliar change is prose.\n'
+        ;;
+    esac
   fi
   # The diff goes by path, not inlined: inlining it and saying "reason over
   # this" made the model treat the context as complete and skip opening the

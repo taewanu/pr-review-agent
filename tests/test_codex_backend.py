@@ -639,6 +639,40 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
     assert not list((base / "state").glob("claude-slot-*.lock"))
 
 
+def test_codex_dispatch_keeps_claim_text_and_increment_cue_out_of_code(base):
+    clone = base / "clone"
+    clone.mkdir()
+    claim = "PRIVATE_CLAIM_TEXT"
+    (clone / "intent.md").write_text(claim)
+    dispatch = (
+        REVIEW_PR.read_text().split('  orch_stage="review roles"\n', 1)[1].split("\nelse\n", 1)[0]
+    )
+    script = f"""
+    REVIEW_HARNESS=codex REVIEW_MODEL={MODEL} REVIEW_EFFORT={EFFORT}
+    SCRATCH="$1" NUMBERED_BASENAME=diff.txt INTENT_BASENAME=intent.md
+    REVIEW_AGENT_TIMEOUT=30 review_scope=increment review_depth=prose role_count=2
+    LENS_LABELS=(code intent)
+    LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt")
+    orch_rc=0
+    {dispatch}
+    exit "$orch_rc"
+    """
+    result = _bash(base, script, [str(clone)])
+    assert result.returncode == 0, result.stderr
+    prompts = {
+        role: c["stdin"]
+        for c in _calls(base)
+        for role in ("code", "intent")
+        if _config(c["argv"])["developer_instructions"].strip()
+        == _body(f"review-agent-{role}").strip()
+    }
+    code, intent = prompts["code"], prompts["intent"]
+    assert "Emphasize whether changed documentation" in code
+    assert "latest increment" in intent and "latest increment" not in code
+    assert "intent.md" in intent and "intent.md" not in code
+    assert claim not in code and claim not in intent
+
+
 def test_interleaved_role_lines_name_their_role_and_align(base):
     clone = base / "clone"
     clone.mkdir()
@@ -696,6 +730,16 @@ def test_each_harness_tells_the_role_where_its_payload_goes(role):
     for text in (claude, codex):
         assert "diff.txt" in text
         assert ("intent.md" in text) == (role == "intent")
+
+
+def test_unknown_depth_cannot_inject_text_into_a_code_task(base):
+    result = _bash(
+        base,
+        'print_role_task code codex diff.txt intent.md output.txt "$1" full',
+        ["PRIVATE_CLAIM_TEXT"],
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PRIVATE_CLAIM_TEXT" not in result.stdout
 
 
 @pytest.mark.parametrize("where", ["role payloads", "orchestrator transcript"])

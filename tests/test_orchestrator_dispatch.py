@@ -88,6 +88,32 @@ def test_task_prompt_tells_each_role_to_write_its_payload_file():
     )
 
 
+def test_claude_dispatch_sends_depth_only_to_code_and_increment_cue_only_to_intent(tmp_path):
+    dispatch = (
+        REVIEW_PR.read_text().split('  ORCH_PROMPT="', 1)[1].split('  } >"$ORCH_PROMPT"', 1)[0]
+    )
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRATCH="$1" NUMBERED_BASENAME=diff.txt INTENT_BASENAME=intent.md
+    review_scope=increment review_depth=deep role_count=2
+    LENS_LABELS=(code intent)
+    LENS_RAW_FILES=(code.txt intent.txt)
+    printf '%s' 'PRIVATE_CLAIM_TEXT' >"$SCRATCH/$INTENT_BASENAME"
+    ORCH_PROMPT="{dispatch}
+    }} >"$ORCH_PROMPT"
+    cat "$ORCH_PROMPT"
+    """
+    result = subprocess.run(
+        ["bash", "-c", script, "_", str(tmp_path)], capture_output=True, text=True, check=True
+    )
+    code, intent = re.findall(r"BEGIN TASK PROMPT\n(.*?)END TASK PROMPT", result.stdout, re.S)
+    assert "Map the complete diff" in code and "Map the complete diff" not in intent
+    assert "latest increment" in intent and "latest increment" not in code
+    assert "intent.md" in intent and "intent.md" not in code
+    assert "PRIVATE_CLAIM_TEXT" not in result.stdout
+
+
 def test_orchestrator_charges_one_slot_per_role():
     body = REVIEW_PR.read_text()
     assert re.search(r'acquire_claude_slots "\$role_count"', body), (

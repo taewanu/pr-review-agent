@@ -1,8 +1,7 @@
 """Classify a diff as prose-only or behaviour-bearing (#219).
 
-Observation only for now: `review-pr.sh` logs the verdict and changes nothing.
-Whether routing the `code` role away from prose-only diffs is worth building is
-undecided, and the log against real PRs is what decides it.
+`review_plan.py` uses this classification to guide the code role's attention,
+not to skip that role.
 
 Written in Python rather than in `lib.sh` so it reads paths through
 `diff_paths.paths_in_diff`, the one parser that handles a quoted or
