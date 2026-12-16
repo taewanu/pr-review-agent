@@ -99,6 +99,29 @@ def test_repeat_union_counts_distinct_runs_and_requires_a_diff_anchor(capsys):
     )
 
 
+def test_repeated_findings_dedup_after_quote_corrects_both_ranges(capsys):
+    labels = ["code", "code-repeat-2"]
+    plan = {
+        "patterns": {"best-of-n": ""},
+        "review": {"jobs": [{"id": label, "agent": "code"} for label in labels]},
+    }
+    diff = merge_findings.Diff.parse(
+        "diff --git a/src/main.py b/src/main.py\n--- a/src/main.py\n+++ b/src/main.py\n"
+        "@@ -10,1 +10,2 @@\n-old\n+one\n+two\n"
+    )
+    merged = merge_findings.merge(
+        [
+            _lens(_finding(line=9, end_line=10, quote="one", confidence=70)),
+            _lens(_finding(line=20, end_line=21, quote="one", confidence=90)),
+        ],
+        labels=labels,
+        plan=plan,
+        diff=diff,
+    )
+    assert [(f.line, f.end_line, f.confidence) for f in merged.comments] == [(10, 11, 90)]
+    assert "1 candidate(s) from multiple code runs" in capsys.readouterr().err
+
+
 def test_advanced_merge_rejects_partial_payloads():
     with pytest.raises(ExtractError) as error:
         merge_findings.merge([_lens(), ""], plan={"patterns": {}, "review": {"jobs": []}})

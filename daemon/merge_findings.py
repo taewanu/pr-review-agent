@@ -285,11 +285,18 @@ def merge(
         if "paths" in job:
             allowed = set(job["paths"])
             payload.comments = [f for f in payload.comments if f.path in allowed]
-        if best_of_n and job.get("agent") == "code" and diff is not None:
-            payload.comments = [
-                f for f in payload.comments if resolve_finding(f.model_dump(), diff)[0] != BODY
-            ]
-            sources.update((id(f), label) for f in payload.comments)
+        if best_of_n and diff is not None:
+            is_code = job.get("agent") == "code"
+            anchored = []
+            for finding in payload.comments:
+                surface, resolved = resolve_finding(finding.model_dump(), diff)
+                if surface == BODY and is_code:
+                    continue
+                normalized = Finding.model_validate(resolved)
+                anchored.append(normalized)
+                if is_code:
+                    sources[id(normalized)] = label
+            payload.comments = anchored
         payloads.append(payload)
     if not payloads:
         # Every lens limited is a quota pause, not a pipeline defect (#231). The
