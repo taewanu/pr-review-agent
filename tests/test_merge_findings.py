@@ -20,6 +20,8 @@ assert _spec is not None and _spec.loader is not None
 merge_findings = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(merge_findings)
 
+from anchor_findings import split_findings  # noqa: E402
+
 ExtractError = merge_findings.ExtractError
 
 
@@ -120,6 +122,32 @@ def test_repeated_findings_dedup_after_quote_corrects_both_ranges(capsys):
     )
     assert [(f.line, f.end_line, f.confidence) for f in merged.comments] == [(10, 11, 90)]
     assert "1 candidate(s) from multiple code runs" in capsys.readouterr().err
+
+
+def test_file_level_nominal_line_cannot_displace_corrected_inline_anchor(capsys):
+    labels = ["code", "code-repeat-2"]
+    plan = {
+        "patterns": {"best-of-n": ""},
+        "review": {"jobs": [{"id": label, "agent": "code"} for label in labels]},
+    }
+    diff = merge_findings.Diff.parse(
+        "diff --git a/src/main.py b/src/main.py\n--- a/src/main.py\n+++ b/src/main.py\n"
+        "@@ -10,1 +10,2 @@\n-old\n+one\n+two\n"
+    )
+    merged = merge_findings.merge(
+        [
+            _lens(_finding(line=9, quote="one", confidence=70)),
+            _lens(_finding(line=10, quote="not in diff", confidence=90)),
+        ],
+        labels=labels,
+        plan=plan,
+        diff=diff,
+    )
+    inline, file_level, advisory = split_findings([f.model_dump() for f in merged.comments], diff)
+    assert [(f["line"], f["confidence"]) for f in inline] == [(10, 70)]
+    assert [f["confidence"] for f in file_level] == [90]
+    assert not advisory
+    assert "0 candidate(s) from multiple code runs" in capsys.readouterr().err
 
 
 def test_advanced_merge_rejects_partial_payloads():

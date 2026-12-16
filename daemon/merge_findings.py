@@ -229,16 +229,20 @@ def _dedup(
     findings: list[Finding],
     sources: dict[int, str] | None = None,
     agreement: dict[int, int] | None = None,
+    surfaces: dict[int, str] | None = None,
 ) -> list[Finding]:
     """Group unioned findings by (path, line), then dedup each group by
     same-defect similarity. A group can yield more than one surviving Finding
-    if it contains genuinely distinct defects sharing a line.
+    if it contains genuinely distinct defects sharing a line. With resolved
+    anchors, also keep surfaces separate: a file-level finding's nominal line
+    isn't evidence that it points at the same code as an inline finding.
 
     Insertion order is preserved (dict keeps first-seen key order), so the
     merged output is deterministic across runs given a fixed lens order."""
-    groups: dict[tuple[str, int], list[Finding]] = {}
+    groups: dict[tuple[str, int, str | None], list[Finding]] = {}
     for f in findings:
-        groups.setdefault((f.path, f.line), []).append(f)
+        surface = surfaces[id(f)] if surfaces is not None else None
+        groups.setdefault((f.path, f.line, surface), []).append(f)
     result: list[Finding] = []
     for group in groups.values():
         result.extend(_combine(group, sources, agreement))
@@ -275,6 +279,7 @@ def merge(
     jobs = {job["id"]: job for job in plan["review"]["jobs"]} if plan else {}
     best_of_n = plan and "best-of-n" in plan["patterns"]
     sources: dict[int, str] = {}
+    surfaces: dict[int, str] | None = {} if best_of_n and diff is not None else None
     for label, raw in zip(labels, raws, strict=True):
         try:
             payload = extract_json.parse_payload(raw, validate_style=validate_style)
@@ -285,7 +290,7 @@ def merge(
         if "paths" in job:
             allowed = set(job["paths"])
             payload.comments = [f for f in payload.comments if f.path in allowed]
-        if best_of_n and diff is not None:
+        if surfaces is not None and diff is not None:
             is_code = job.get("agent") == "code"
             anchored = []
             for finding in payload.comments:
@@ -294,6 +299,7 @@ def merge(
                     continue
                 normalized = Finding.model_validate(resolved)
                 anchored.append(normalized)
+                surfaces[id(normalized)] = surface
                 if is_code:
                     sources[id(normalized)] = label
             payload.comments = anchored
@@ -336,7 +342,7 @@ def merge(
             if plan and "council" in plan["patterns"]
             else _merge_summaries([p.summary for p in payloads])
         ),
-        comments=_dedup([c for p in payloads for c in p.comments], sources, agreement),
+        comments=_dedup([c for p in payloads for c in p.comments], sources, agreement, surfaces),
     )
     if best_of_n:
         corroborated = sum(n > 1 for n in agreement.values())
