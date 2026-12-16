@@ -172,6 +172,47 @@ def extract_payload(raw: str) -> dict:
     return data
 
 
+def disputed_withdrawals(data: dict, threads: list[dict]) -> list[dict]:
+    """Select disputed findings that the first judge would close."""
+    withdrawals = {
+        reply_key(r)
+        for r in data["replies"]
+        if r["bucket"] == "question" and r.get("mode") == "withdrawn"
+    }
+    return [
+        t
+        for t in threads
+        if t.get("thread_id")
+        and (str(t["parent_finding"]["comment_id"]), str(t["operator_reply"]["comment_id"]))
+        in withdrawals
+    ]
+
+
+def reply_key(reply: dict) -> tuple[str, str]:
+    return str(reply["in_reply_to_id"]), str(reply["addressed_comment_id"])
+
+
+def gate_withdrawals(data: dict, verifier: dict, thread_ids: dict[str, str]) -> None:
+    verdicts: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
+    for reply in verifier["replies"]:
+        verdicts.setdefault(reply_key(reply), []).append((reply["bucket"], reply.get("mode")))
+    for reply in data["replies"]:
+        if (
+            reply["bucket"] != "question"
+            or reply.get("mode") != "withdrawn"
+            or str(reply["in_reply_to_id"]) not in thread_ids
+        ):
+            continue
+        if verdicts.get(reply_key(reply)) != [("question", "withdrawn")]:
+            reply["mode"] = "stands"
+            reply["body"] = (
+                "*Leaving this finding open.* The independent checks did not both confirm "
+                "that it should be withdrawn."
+            )
+            for field in ("verified_path", "verified_line", "verified_end_line"):
+                reply.pop(field, None)
+
+
 def link_for(args: argparse.Namespace, reply: dict) -> str | None:
     """The blob-at-HEAD link for one body-bearing reply, from its `verified_*`
     fields plus the head repo and head sha. None when nothing to anchor. The link
@@ -268,6 +309,14 @@ def patch_finding(owner: str, repo: str, finding_id: str, body: str) -> tuple[in
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--disputed-withdrawals"]:
+        try:
+            data = extract_payload(Path(sys.argv[2]).read_text())
+            threads = json.loads(Path(sys.argv[3]).read_text())
+        except PayloadError:
+            return 1  # The posting invocation reports the original payload error.
+        print(json.dumps(disputed_withdrawals(data, threads)))
+        return 0
     parser = argparse.ArgumentParser(description="Post threaded reply acks for reply-pr.sh (#36).")
     parser.add_argument("--owner", required=True)
     parser.add_argument("--repo", required=True)
@@ -292,6 +341,10 @@ def main() -> int:
         "--threads",
         help="threads JSON the reply agent consumed; supplies parent Finding "
         "bodies for the non-claim Reply-sentinel PATCH",
+    )
+    parser.add_argument(
+        "--withdrawal-verifier",
+        help="independent reply judgment; empty or malformed output cannot authorize withdrawal",
     )
     parser.add_argument(
         "--dry-run",
@@ -328,6 +381,13 @@ def main() -> int:
                     thread_ids[str(cid)] = t["thread_id"]
                 if pf.get("comment_node_id"):
                     finding_node_ids[str(cid)] = pf["comment_node_id"]
+
+    if args.withdrawal_verifier is not None:
+        try:
+            verifier = extract_payload(Path(args.withdrawal_verifier).read_text())
+        except (OSError, PayloadError):
+            verifier = {"replies": []}
+        gate_withdrawals(data, verifier, thread_ids)
 
     replies = data["replies"]
     fix = sum(1 for r in replies if r["bucket"] == "fix_claim")

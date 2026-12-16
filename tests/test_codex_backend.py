@@ -644,15 +644,17 @@ def test_codex_dispatch_keeps_claim_text_and_increment_cue_out_of_code(base):
     clone.mkdir()
     claim = "PRIVATE_CLAIM_TEXT"
     (clone / "intent.md").write_text(claim)
-    dispatch = (
-        REVIEW_PR.read_text().split('  orch_stage="review roles"\n', 1)[1].split("\nelse\n", 1)[0]
-    )
+    dispatch = re.split(
+        r"\n\s*else\n",
+        REVIEW_PR.read_text().split('orch_stage="review roles"\n', 1)[1],
+        maxsplit=1,
+    )[0]
     script = f"""
     REVIEW_HARNESS=codex REVIEW_MODEL={MODEL} REVIEW_EFFORT={EFFORT}
     SCRATCH="$1" NUMBERED_BASENAME=diff.txt INTENT_BASENAME=intent.md
-    REVIEW_AGENT_TIMEOUT=30 review_scope=increment review_depth=prose role_count=2
-    LENS_LABELS=(code intent)
-    LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt")
+    REVIEW_AGENT_TIMEOUT=30 review_scope=increment review_depth=prose role_count=3
+    LENS_LABELS=(code-lane-1 intent contract)
+    LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt" "$SCRATCH/contract.txt")
     orch_rc=0
     {dispatch}
     exit "$orch_rc"
@@ -662,7 +664,7 @@ def test_codex_dispatch_keeps_claim_text_and_increment_cue_out_of_code(base):
     prompts = {
         role: c["stdin"]
         for c in _calls(base)
-        for role in ("code", "intent")
+        for role in ("code", "intent", "contract")
         if _config(c["argv"])["developer_instructions"].strip()
         == _body(f"review-agent-{role}").strip()
     }
@@ -671,6 +673,9 @@ def test_codex_dispatch_keeps_claim_text_and_increment_cue_out_of_code(base):
     assert "latest increment" in intent and "latest increment" not in code
     assert "intent.md" in intent and "intent.md" not in code
     assert claim not in code and claim not in intent
+    assert ".pr-review-paths-code-lane-1.json" in code and "entire diff" in code
+    assert "diff.txt" in prompts["contract"] and "intent.md" not in prompts["contract"]
+    assert claim not in prompts["contract"]
 
 
 def test_interleaved_role_lines_name_their_role_and_align(base):

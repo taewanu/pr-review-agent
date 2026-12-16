@@ -72,7 +72,7 @@ log_degradation_warnings() {
   [[ -r "$stderr_file" ]] || return 0
   while IFS= read -r line; do
     log_info "$line"
-  done < <(grep -E '^(merge-skip|finding-skip|confidence-gate|voice-warning|editor-drop)' "$stderr_file" || true)
+  done < <(grep -E '^(merge-skip|merge-agreement|finding-skip|confidence-gate|voice-warning|editor-drop)' "$stderr_file" || true)
 }
 
 # Failure categories: the one home for ADR 0005's failure table (#141). A
@@ -1092,7 +1092,15 @@ run_role_agents() {
   return "$status"
 }
 
-# print_role_task <role> <harness> <diff> <intent-file> <payload> [depth] [scope]
+review_job_agent() {
+  case "$1" in
+    code | code-lane-* | code-repeat-*) printf 'code' ;;
+    intent | contract) printf '%s' "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+# print_role_task <role> <harness> <diff> <intent-file> <payload> [depth] [scope] [lane-file]
 # The task prompt one review role receives. Under claude the role writes its
 # payload to <payload-basename>; codex's sandbox cannot write, so there the
 # role's final message is the payload.
@@ -1118,7 +1126,11 @@ print_role_task() {
         printf 'Map the complete diff before investigating, then trace interactions across changed files, callers, and state transitions. Do not assume an unfamiliar change is prose.\n'
         ;;
     esac
+    if [[ -n "${8:-}" ]]; then
+      printf 'Your finding paths are limited to the JSON list at %s. Use the entire diff and other files as context, but emit findings only on assigned paths.\n' "$8"
+    fi
   fi
+  printf 'Do not identify your role or run in the payload or inspect other roles\047 output.\n'
   # The diff goes by path, not inlined: inlining it and saying "reason over
   # this" made the model treat the context as complete and skip opening the
   # callers, which is the verify step's whole substance (ADR 0022).
@@ -1130,6 +1142,11 @@ print_role_task() {
     printf 'Write your complete output, the ```json fenced payload your instructions require, to a new file named %s. ' "$5"
     printf 'Your final reply must not restate the payload; one line confirming the write is enough.\n'
   fi
+}
+
+# Force the original review and reply shape when diagnosing routing or comparing evals.
+review_baseline_requested() {
+  [[ "$(resolve_tunable REVIEW_BASELINE "$1")" == 1 ]]
 }
 
 # make_temp_dir <name>

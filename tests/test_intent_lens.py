@@ -69,6 +69,8 @@ def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
         """
     set -euo pipefail
     SCRIPT_DIR="$1" DIFF_FILE="$2" meta="$3"
+    source "$SCRIPT_DIR/lib.sh"
+    REVIEW_HARNESS=codex
     LAST_SHA="" DRY_RUN=0 diff_scoped=0 RAW_FILE=code.txt
     log_info() { printf '%s\n' "$*" >&2; }
     build_intent_file() { echo run; }

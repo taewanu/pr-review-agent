@@ -97,16 +97,17 @@ def sum_tokens(scratch_dir: Path) -> int:
     return total
 
 
-# The dials that select which review config runs. The role set is fixed (ADR
-# 0038: code + intent, no REVIEW_MODE or REVIEW_LENSES), so what remains
-# recordable is the agent CLI, the model, its effort, the editor skip, and the
-# gates. Recording the resolved dials makes each results JSON self-describing.
+# Recording the configured dials makes each results JSON self-describing.
 REVIEW_CONFIG_VARS = (
     "REVIEW_FANOUT",
     "REVIEW_HARNESS",
     "REVIEW_MODEL",
     "REVIEW_EFFORT",
     "SKIP_EDITOR",
+    "REVIEW_BASELINE",
+    "REVIEW_GENERATOR_CAP",
+    "REVIEW_BEST_OF_N",
+    "CLAUDE_SLOT_POOL_SIZE",
     # The confidence gate decides which findings survive to be scored at all, so
     # two runs at different thresholds are not comparable. Recorded because a mode
     # once set it silently, and the resulting recall gap read as a property of the
@@ -161,6 +162,10 @@ DOTENV_DIALS = (
     "REVIEW_HARNESS",
     "REVIEW_MODEL",
     "REVIEW_EFFORT",
+    "REVIEW_BASELINE",
+    "REVIEW_GENERATOR_CAP",
+    "REVIEW_BEST_OF_N",
+    "CLAUDE_SLOT_POOL_SIZE",
     "CONFIDENCE_THRESHOLD",
     "MAX_FINDINGS",
 )

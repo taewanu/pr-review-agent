@@ -98,7 +98,7 @@ Use "Report a vulnerability" on this repository's Security tab, not a public iss
 - [Configuration](docs/configuration.md): settings and defaults.
 - [Running](docs/running.md): requirements, the agent CLI and model, the `review` check, replies, background mode, one-shot commands, forking.
 - [Troubleshooting](docs/troubleshooting.md): errors and fixes.
-- [Review orchestration](docs/adr/0041-deterministic-review-plan.md): how the daemon selects a review plan.
+- [Review orchestration](docs/adr/0041-deterministic-review-plan.md): per-PR pattern selection, budgets, and the `REVIEW_BASELINE=1` kill switch.
 - [ADRs](docs/adr/): design decisions.
 
 ## License

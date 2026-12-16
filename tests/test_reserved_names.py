@@ -79,7 +79,7 @@ def test_a_committed_role_payload_is_not_merged(tmp_path):
     clone = clone_dir(tmp_path)
     clone.mkdir(parents=True)
     (clone / ".pr-review-raw-intent.txt").write_text(_lens_payload("PLANTED finding.", 7))
-    ensure_payloads = _lift(r"^role_i=0\nwhile .*?^done$")
+    ensure_payloads = _lift(r"^  role_i=0\n  while .*?^  done$")
     # The code role lands its payload and the intent role writes nothing.
     script = f"""
     clear_reserved_names "$1"

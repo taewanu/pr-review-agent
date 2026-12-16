@@ -571,14 +571,9 @@ DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
 RAW_FILE="$SCRATCH/.pr-review-raw.txt"
-# ADR 0038: two fixed generator roles, each unaware of the other. `code` reads
-# the diff, the surrounding code, and the repo's conventions, quarantined from
-# every author claim; `intent` confronts the claims (description, linked issues,
-# commit messages) with the diff. Their raw outputs are unioned and deduped
-# before the confidence gate (daemon/merge_findings.py). The set is fixed: the
-# REVIEW_LENSES dial died with the lens taxonomy, and only the intent skip below
-# changes what runs. Parallel arrays, not an associative array, so this stays
-# bash-3.2-safe (ADR 0013's runtime constraint).
+# ADR 0038 isolation: code never sees PR claims and intent compares them to
+# the diff. ADR 0041 adds optional jobs to this baseline. Parallel arrays keep
+# each job aligned with its payload on bash 3.2 (ADR 0013).
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=(
   "$RAW_FILE"
@@ -722,13 +717,29 @@ intent_issue_count="$(jq '.closingIssuesReferences | length' <<<"$meta")"
 review_scope=full
 [[ "$diff_scoped" -eq 0 ]] || review_scope=increment
 plan_args=(--scope "$review_scope")
+CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
+[[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
+generator_cap="$(resolve_tunable REVIEW_GENERATOR_CAP "$SCRIPT_DIR/../.env")"
+best_of_n="$(resolve_tunable REVIEW_BEST_OF_N "$SCRIPT_DIR/../.env")"
+if [[ "$generator_cap" =~ ^([2-9]|1[0-9]|20)$ ]]; then
+  plan_args+=(--generator-cap "$generator_cap")
+fi
+if [[ "$best_of_n" == 2 || "$best_of_n" == 3 ]]; then
+  plan_args+=(--best-of-n "$best_of_n")
+fi
+if [[ "$REVIEW_HARNESS" == claude ]]; then
+  plan_args+=(--slot-cap "$(_slot_pool_size)")
+fi
+if review_baseline_requested "$SCRIPT_DIR/../.env" || [[ "${SKIP_EDITOR:-0}" == 1 ]]; then
+  plan_args+=(--baseline)
+fi
 if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
   plan_args+=(--has-claims)
 fi
 [[ -z "$LAST_SHA" ]] || plan_args+=(--prior-review)
 [[ "$DRY_RUN" -eq 0 ]] || plan_args+=(--dry-run)
 review_plan="$(python3 "$SCRIPT_DIR/review_plan.py" "$DIFF_FILE" "${plan_args[@]}")"
-log_info "orchestration plan: $review_plan"
+log_info "orchestration plan: $(jq -c 'del(.review.jobs[].paths)' <<<"$review_plan")"
 ROUTE_VERDICT="$(jq -r '.diff.classification' <<<"$review_plan")"
 review_depth="$(jq -r '.review.depth' <<<"$review_plan")"
 if jq -e '.review.roles | index("intent") != null' >/dev/null <<<"$review_plan"; then
@@ -737,6 +748,26 @@ else
   LENS_LABELS=(code)
   LENS_RAW_FILES=("$RAW_FILE")
   log_info "intent role skipped: no description and no linked issue"
+fi
+BASE_LABELS=("${LENS_LABELS[@]}")
+BASE_RAW_FILES=("${LENS_RAW_FILES[@]}")
+ADVANCED_PLAN=""
+if jq -e '.review.advanced' >/dev/null <<<"$review_plan"; then
+  ADVANCED_PLAN="$review_plan"
+  LENS_LABELS=()
+  LENS_RAW_FILES=()
+  while IFS= read -r job; do
+    label="$(jq -r '.id' <<<"$job")"
+    LENS_LABELS+=("$label")
+    if [[ "$label" == code ]]; then
+      LENS_RAW_FILES+=("$RAW_FILE")
+    else
+      LENS_RAW_FILES+=("$SCRATCH/.pr-review-raw-$label.txt")
+    fi
+    if jq -e 'has("paths")' >/dev/null <<<"$job"; then
+      jq '.paths' <<<"$job" >"$SCRATCH/.pr-review-paths-$label.json"
+    fi
+  done < <(jq -c '.review.jobs[]' <<<"$review_plan")
 fi
 
 # Line-numbered diff for the agents (ADR 0018, layer A).
@@ -824,15 +855,6 @@ fi
 # handling below).
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
-# Global claude_slot pool size (ADR 0023 revision): resolve from env, then
-# .env, same pattern as CONFIDENCE_THRESHOLD below. acquire_claude_slot (in
-# lib.sh, which every background lens subshell also sources) reads
-# CLAUDE_SLOT_POOL_SIZE as `${CLAUDE_SLOT_POOL_SIZE:-3}`, which only sees a
-# value set in .env if this shell exports it first (the daemon never sources
-# .env wholesale).
-CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
-[[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
-
 # Review reasoning model (#209). Every claude -p below pins this instead of
 # inheriting the operator's global ~/.claude/settings.json model, which silently
 # reviewed on whatever their shell happened to prefer. Resolved once here so the
@@ -867,211 +889,269 @@ log_info "effort: ${REVIEW_EFFORT}"
 # all-or-nothing to avoid hold-and-wait deadlock between concurrent
 # orchestrators, clamped to the pool size). MAX_PARALLEL still only bounds
 # review-pr.sh *processes*; the slot pool keeps bounding concurrent sessions.
-role_count="${#LENS_LABELS[@]}"
-
-ORCH_RAW="$SCRATCH/.pr-review-orchestrator.txt"
-orch_rc=0
-roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
-log_step "review: running roles ${roles_list%, }"
-if [[ "$REVIEW_HARNESS" == codex ]]; then
-  orch_stage="review roles"
-  # Codex's subagents are disabled, because a spawned session would hold no
-  # slot, so each role runs as its own read-only process (run_role_agents), the
-  # shape this stage had before the orchestrator. Its
-  # sandbox cannot write, so the role's final message, which codex lands in the
-  # role's raw file, is the payload.
-  role_args=()
-  role_i=0
-  while [[ "$role_i" -lt "$role_count" ]]; do
-    role_label="${LENS_LABELS[$role_i]}"
-    role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
-    print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
-      "$(basename "${LENS_RAW_FILES[$role_i]}")" "$review_depth" "$review_scope" >"$role_prompt"
-    role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
-    role_i=$((role_i + 1))
+activate_baseline() {
+  log_info "orchestration fallback: $1; using whole-diff code and eligible intent"
+  local f metric
+  for f in "${LENS_RAW_FILES[@]}" "$ORCH_RAW" "$EDIT_RAW_FILE"; do
+    for metric in cost tokens; do
+      if [[ -f "$f.$metric" ]]; then
+        mv -- "$f.$metric" "$f.advanced.$metric"
+      fi
+    done
+    rm -f -- "$f" "$f.events" "$f.stderr" "$f.system.md"
   done
-  (
-    cd "$SCRATCH" || exit 1
-    run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
-  ) || orch_rc=$?
-else
-  orch_stage="review orchestrator"
-  ORCH_PROMPT="$SCRATCH/.pr-review-orchestrator-prompt.txt"
-  {
-    printf 'You are a dispatch orchestrator. Spawn one subagent per role listed below with the Agent tool, issuing ALL the Agent calls in a single message so the roles run in parallel. Pass each role its task prompt verbatim, exactly as written between the BEGIN/END markers.\n\n'
-    printf 'Do not review the PR yourself, do not read the diff, and never read, summarize, or write any payload file a role owns.\n\n'
+  rm -f -- "$SCRATCH"/.pr-review-role-prompt-*.txt "$SCRATCH"/.pr-review-paths-*.json
+  LENS_LABELS=("${BASE_LABELS[@]}")
+  LENS_RAW_FILES=("${BASE_RAW_FILES[@]}")
+  ADVANCED_PLAN=""
+}
+
+while :; do
+  role_count="${#LENS_LABELS[@]}"
+  ORCH_RAW="$SCRATCH/.pr-review-orchestrator.txt"
+  orch_rc=0
+  roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
+  log_step "review: running roles ${roles_list%, }"
+  if [[ "$REVIEW_HARNESS" == codex ]]; then
+    orch_stage="review roles"
+    # Codex's subagents are disabled, because a spawned session would hold no
+    # slot, so each role runs as its own read-only process (run_role_agents), the
+    # shape this stage had before the orchestrator. Its
+    # sandbox cannot write, so the role's final message, which codex lands in the
+    # role's raw file, is the payload.
+    role_args=()
     role_i=0
     while [[ "$role_i" -lt "$role_count" ]]; do
       role_label="${LENS_LABELS[$role_i]}"
-      role_raw_basename="$(basename "${LENS_RAW_FILES[$role_i]}")"
-      # shellcheck disable=SC2016  # the backticks are a markdown code span in the prompt, not a command substitution
-      printf -- '--- Role %d: agent type `review-agent-%s` ---\n' "$((role_i + 1))" "$role_label"
-      printf 'BEGIN TASK PROMPT\n'
-      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
-        "$role_raw_basename" "$review_depth" "$review_scope"
-      printf 'END TASK PROMPT\n\n'
+      role_agent="$(review_job_agent "$role_label")"
+      role_scope_file=""
+      [[ "$role_label" != code-lane-* ]] || role_scope_file=".pr-review-paths-$role_label.json"
+      role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
+      print_role_task "$role_agent" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
+        "$(basename "${LENS_RAW_FILES[$role_i]}")" "$review_depth" "$review_scope" "$role_scope_file" >"$role_prompt"
+      role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_agent")
       role_i=$((role_i + 1))
     done
-    printf 'Wait for every role to complete. A role that errors or writes nothing is tolerated: never retry it, never write its file yourself, and let its siblings finish. When all roles are done, reply with one line per role: <label>: ok or failed.\n'
-  } >"$ORCH_PROMPT"
-
-  (
-    # One slot per hidden role session; released together after the stage.
-    slots="$(acquire_claude_slots "$role_count" review)"
-    # Explicit exit: the `( ... ) || orch_rc=$?` wrapper suppresses errexit inside
-    # this subshell, so an unguarded failed cd would run claude in the daemon's
-    # own repo and the roles would write payloads there.
-    cd "$SCRATCH" || {
-      release_claude_slots "$slots"
-      exit 1
-    }
-    rc=0
-    # The payload files are deliberately NOT pre-created: Write refuses to
-    # overwrite an existing file it has not Read.
-    # No agent name: the roles' system prompts come from the definitions
-    # run_agent hands to orchestrate, and the prompt file above is the
-    # orchestrator's whole instruction.
-    run_agent orchestrate "$REVIEW_AGENT_TIMEOUT" "$ORCH_PROMPT" "$ORCH_RAW" \
-      review ||
-      rc=$?
-    release_claude_slots "$slots"
-    exit "$rc"
-  ) || orch_rc=$?
-fi
-
-# A bad orchestrator exit is not fatal by itself: a role that finished writing
-# its payload before a timeout still counts, exactly as a surviving lens did
-# under the process fan-out. The per-role check logs what is missing, and
-# merge_findings.py rolls a total loss up to all-lenses-failed (ADR 0023).
-if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" ]]; then
-  log_info "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s; continuing with whatever payloads landed"
-elif [[ "$orch_rc" -ne 0 ]]; then
-  log_info "${orch_stage} exited ${orch_rc}; continuing with whatever payloads landed"
-fi
-role_i=0
-while [[ "$role_i" -lt "$role_count" ]]; do
-  # Ensure the file exists before merge reads it: a role that never landed its
-  # payload (timeout, subagent failure) leaves nothing, and merge_findings.py
-  # crashes on a missing path where it tolerates an empty one (ADR 0023).
-  [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
-  if [[ ! -s "${LENS_RAW_FILES[$role_i]}" ]]; then
-    log_info "${LENS_LABELS[$role_i]} role produced no payload; continuing without it"
-  fi
-  role_i=$((role_i + 1))
-done
-
-# Confidence gate threshold (ADR 0022): resolve from env, then .env, and export
-# so merge_findings.py's os.environ read sees it. The daemon never sources .env
-# wholesale, so without this the operator's .env dial would silently no-op and
-# the gate would sit at extract_json.py's default. An unset value stays unexported
-# so Python keeps its default.
-CONFIDENCE_THRESHOLD="$(resolve_tunable CONFIDENCE_THRESHOLD "$SCRIPT_DIR/../.env")"
-[[ -n "$CONFIDENCE_THRESHOLD" ]] && export CONFIDENCE_THRESHOLD
-
-# Findings cap (#199): same resolve-and-export shape as the gate above. This
-# replaces the .pr-review.yaml max_findings key, which was parsed but never
-# read while the enforced cap sat hard-coded in extract_json.py.
-MAX_FINDINGS="$(resolve_tunable MAX_FINDINGS "$SCRIPT_DIR/../.env")"
-[[ -n "$MAX_FINDINGS" ]] && export MAX_FINDINGS
-
-log_step "merging role findings"
-# --no-style: the voice gate moved behind the editor (ADR 0016). This union
-# only schema-validates each lens's draft, dedupes, and shapes the result to
-# hand to the editor; the final gate runs in apply_edits.py, on what is posted.
-# On a quota hit the roles' payload files stay empty and the sentinel lands in
-# the orchestrator transcript, so merge probes it; a pause it writes reaches the
-# failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
-# resume time rather than the default promise of a retry next cycle.
-if ! merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-  "${LENS_RAW_FILES[@]}"; then
-  log_failure "$MERGE_CATEGORY" "$PR_URL" "$HEAD_OID" "merge_findings.py exited non-zero"
-  exit 1
-fi
-# The merge succeeded, but its stderr may still carry quality-degradation
-# warnings (a lens skipped, findings dropped); forward them before cleanup
-# deletes the scratch dir, or a broken lens stays invisible forever (#196).
-log_degradation_warnings "$EXTRACT_ERR"
-# Surfaced in the posted summary (ADR 0023), not just this stderr log: a
-# healthy multi-lens union clearing the cap is not an error, so the count
-# still needs a visible trace an operator can actually see.
-TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
-
-# Editorial pass (#133, ADR 0016): a fresh editor agent re-reads the PR at HEAD
-# and refines the draft (drop weak findings, sharpen survivors, reconcile the
-# summary) before posting. Skipped on a zero-finding draft, where there is
-# nothing to refine; apply_edits.py still runs the moved voice gate either way.
-# SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then posts
-# the merged, gated draft directly, testing whether the editor's precision cleanup
-# earns its separate claude -p or the gated lens output already suffices.
-# --on-editor-error post-author: an unusable editor result (a miscount, corrupted
-# body, or unparseable output) posts the merged author draft with a bypass note
-# instead of discarding a review that already passed generation (#258). The
-# author draft is independently valid and gets its own gate; apply_edits keeps
-# --author on the clean file, so the fallback never applies a partial edit.
-EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT" --on-editor-error post-author)
-if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
-  # Stamp an explicit index onto each finding so the editor reads it rather than
-  # counting array positions, a fragile cue it miscounted (#258). apply_edits
-  # still reads the clean $AUTHOR_FILE, so the extra key never reaches a post.
-  AUTHOR_INDEXED_BASENAME=".pr-review-author-indexed.json"
-  AUTHOR_INDEXED_FILE="$SCRATCH/$AUTHOR_INDEXED_BASENAME"
-  python3 "$SCRIPT_DIR/index_findings.py" <"$AUTHOR_FILE" >"$AUTHOR_INDEXED_FILE"
-  log_step "editor: running"
-  # Same unbounded `claude -p` shape and backstop as the review agent, raised
-  # to 600s for the same dogfood-observed reason. Not backgrounded (nothing to
-  # fan out to; it's the one call after the lenses), but still draws from the
-  # shared claude_slot pool (ADR 0023 revision), since other PRs' lenses/
-  # editors may be running concurrently.
-  EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"
-  edit_rc=0
-  (
-    slot="$(acquire_claude_slot editor)"
-    cd "$SCRATCH"
-    rc=0
-    # The editor runs in the same directly-prompted shape as the roles, for the
-    # same reason (ADR 0034's measurement: its slash command only dispatched the
-    # editor subagent). It keeps its tools because ADR 0016's verify-at-HEAD
-    # step needs them, and because a tools-free editor could not reliably emit
-    # its decisions JSON on a complex draft.
-    editor_prompt="$SCRATCH/.pr-review-single-editor-prompt.txt"
+    (
+      cd "$SCRATCH" || exit 1
+      run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
+    ) || orch_rc=$?
+  else
+    orch_stage="review orchestrator"
+    ORCH_PROMPT="$SCRATCH/.pr-review-orchestrator-prompt.txt"
     {
-      printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
-      printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
-      cat "$AUTHOR_INDEXED_BASENAME"
-      printf '\n\n=== DIFF (line-numbered) ===\n'
-      cat "$NUMBERED_BASENAME"
-      # ADR 0035: an intent finding is verified against the change's stated
-      # intent, not against the code, so the editor needs that side too. The
-      # file exists only when the role ran, and only that role emits a finding
-      # needing it, so an empty test covers both.
-      if [[ -s "$INTENT_FILE" ]]; then
-        printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
-        cat "$INTENT_BASENAME"
-      fi
-    } >"$editor_prompt"
-    run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$editor_prompt" "$EDIT_RAW_FILE" \
-      editor review-agent-editor ||
-      rc=$?
-    release_claude_slot "$slot"
-    exit "$rc"
-  ) || edit_rc=$?
-  if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
-    log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "editor agent exceeded ${EDITOR_AGENT_TIMEOUT}s"
-    exit 1
-  fi
-  if [[ ! -s "$EDIT_RAW_FILE" ]]; then
-    log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "editor produced no output"
-    exit 1
-  fi
-  EDIT_ARGS+=(--edits "$EDIT_RAW_FILE")
-fi
+      printf 'You are a dispatch orchestrator. Spawn one subagent per role listed below with the Agent tool, issuing ALL the Agent calls in a single message so the roles run in parallel. Pass each role its task prompt verbatim, exactly as written between the BEGIN/END markers.\n\n'
+      printf 'Do not review the PR yourself, do not read the diff, and never read, summarize, or write any payload file a role owns.\n\n'
+      role_i=0
+      while [[ "$role_i" -lt "$role_count" ]]; do
+        role_label="${LENS_LABELS[$role_i]}"
+        role_agent="$(review_job_agent "$role_label")"
+        role_scope_file=""
+        [[ "$role_label" != code-lane-* ]] || role_scope_file=".pr-review-paths-$role_label.json"
+        role_raw_basename="$(basename "${LENS_RAW_FILES[$role_i]}")"
+        # shellcheck disable=SC2016  # the backticks are a markdown code span in the prompt, not a command substitution
+        printf -- '--- Role %d: agent type `review-agent-%s` ---\n' "$((role_i + 1))" "$role_agent"
+        printf 'BEGIN TASK PROMPT\n'
+        print_role_task "$role_agent" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
+          "$role_raw_basename" "$review_depth" "$review_scope" "$role_scope_file"
+        printf 'END TASK PROMPT\n\n'
+        role_i=$((role_i + 1))
+      done
+      printf 'Wait for every role to complete. A role that errors or writes nothing is tolerated: never retry it, never write its file yourself, and let its siblings finish. When all roles are done, reply with one line per role: <label>: ok or failed.\n'
+    } >"$ORCH_PROMPT"
 
-log_step "applying edits"
-if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$PAYLOAD_FILE" 2>"$EDIT_ERR"; then
-  cat "$EDIT_ERR" >&2
-  log_failure "$(extract_category "$EDIT_ERR")" "$PR_URL" "$HEAD_OID" "apply_edits.py exited non-zero"
-  exit 1
-fi
+    (
+      # One slot per hidden role session; released together after the stage.
+      slots="$(acquire_claude_slots "$role_count" review)"
+      # Explicit exit: the `( ... ) || orch_rc=$?` wrapper suppresses errexit inside
+      # this subshell, so an unguarded failed cd would run claude in the daemon's
+      # own repo and the roles would write payloads there.
+      cd "$SCRATCH" || {
+        release_claude_slots "$slots"
+        exit 1
+      }
+      rc=0
+      # The payload files are deliberately NOT pre-created: Write refuses to
+      # overwrite an existing file it has not Read.
+      # No agent name: the roles' system prompts come from the definitions
+      # run_agent hands to orchestrate, and the prompt file above is the
+      # orchestrator's whole instruction.
+      run_agent orchestrate "$REVIEW_AGENT_TIMEOUT" "$ORCH_PROMPT" "$ORCH_RAW" \
+        review ||
+        rc=$?
+      release_claude_slots "$slots"
+      exit "$rc"
+    ) || orch_rc=$?
+  fi
+
+  # A bad orchestrator exit is not fatal by itself: a role that finished writing
+  # its payload before a timeout still counts, exactly as a surviving lens did
+  # under the process fan-out. The per-role check logs what is missing, and
+  # merge_findings.py rolls a total loss up to all-lenses-failed (ADR 0023).
+  if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" ]]; then
+    log_info "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s; continuing with whatever payloads landed"
+  elif [[ "$orch_rc" -ne 0 ]]; then
+    log_info "${orch_stage} exited ${orch_rc}; continuing with whatever payloads landed"
+  fi
+  role_i=0
+  while [[ "$role_i" -lt "$role_count" ]]; do
+    # Ensure the file exists before merge reads it: a role that never landed its
+    # payload (timeout, subagent failure) leaves nothing, and merge_findings.py
+    # crashes on a missing path where it tolerates an empty one (ADR 0023).
+    [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
+    if [[ ! -s "${LENS_RAW_FILES[$role_i]}" ]]; then
+      log_info "${LENS_LABELS[$role_i]} role produced no payload; continuing without it"
+    fi
+    role_i=$((role_i + 1))
+  done
+
+  # Confidence gate threshold (ADR 0022): resolve from env, then .env, and export
+  # so merge_findings.py's os.environ read sees it. The daemon never sources .env
+  # wholesale, so without this the operator's .env dial would silently no-op and
+  # the gate would sit at extract_json.py's default. An unset value stays unexported
+  # so Python keeps its default.
+  CONFIDENCE_THRESHOLD="$(resolve_tunable CONFIDENCE_THRESHOLD "$SCRIPT_DIR/../.env")"
+  [[ -n "$CONFIDENCE_THRESHOLD" ]] && export CONFIDENCE_THRESHOLD
+
+  # Findings cap (#199): same resolve-and-export shape as the gate above. This
+  # replaces the .pr-review.yaml max_findings key, which was parsed but never
+  # read while the enforced cap sat hard-coded in extract_json.py.
+  MAX_FINDINGS="$(resolve_tunable MAX_FINDINGS "$SCRIPT_DIR/../.env")"
+  [[ -n "$MAX_FINDINGS" ]] && export MAX_FINDINGS
+
+  log_step "merging role findings"
+  # --no-style: the voice gate moved behind the editor (ADR 0016). This union
+  # only schema-validates each lens's draft, dedupes, and shapes the result to
+  # hand to the editor; the final gate runs in apply_edits.py, on what is posted.
+  # On a quota hit the roles' payload files stay empty and the sentinel lands in
+  # the orchestrator transcript, so merge probes it; a pause it writes reaches the
+  # failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
+  # resume time rather than the default promise of a retry next cycle.
+  merge_plan_args=()
+  if [[ -n "$ADVANCED_PLAN" ]]; then
+    merge_plan_args=(--review-plan /dev/fd/3 "$DIFF_FILE")
+  fi
+  if ! merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+    "${merge_plan_args[@]}" \
+    "${LENS_RAW_FILES[@]}" 3<<<"$ADVANCED_PLAN"; then
+    if [[ -n "$ADVANCED_PLAN" && "$MERGE_CATEGORY" != session-limit ]]; then
+      activate_baseline "advanced generation or merge failed"
+      continue
+    fi
+    log_failure "$MERGE_CATEGORY" "$PR_URL" "$HEAD_OID" "merge_findings.py exited non-zero"
+    exit 1
+  fi
+  if [[ -n "$ADVANCED_PLAN" && "$orch_rc" -ne 0 ]]; then
+    activate_baseline "advanced dispatch failed"
+    continue
+  fi
+  if [[ -n "$ADVANCED_PLAN" ]] && jq -e '.patterns | has("council")' <<<"$ADVANCED_PLAN" >/dev/null; then
+    for proposal in "${LENS_RAW_FILES[@]}" "$ORCH_RAW"; do
+      rm -f -- "$proposal" "$proposal.events" "$proposal.stderr" "$proposal.system.md"
+    done
+    rm -f -- "$SCRATCH"/.pr-review-orchestrator-prompt.txt "$SCRATCH"/.pr-review-role-prompt-*.txt "$SCRATCH"/.pr-review-paths-*.json
+  fi
+  # The merge succeeded, but its stderr may still carry quality-degradation
+  # warnings (a lens skipped, findings dropped); forward them before cleanup
+  # deletes the scratch dir, or a broken lens stays invisible forever (#196).
+  log_degradation_warnings "$EXTRACT_ERR"
+  # Surfaced in the posted summary (ADR 0023), not just this stderr log: a
+  # healthy multi-lens union clearing the cap is not an error, so the count
+  # still needs a visible trace an operator can actually see.
+  TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
+
+  # Editorial pass (#133, ADR 0016): a fresh editor agent re-reads the PR at HEAD
+  # and refines the draft (drop weak findings, sharpen survivors, reconcile the
+  # summary) before posting. Skipped on a zero-finding draft, where there is
+  # nothing to refine; apply_edits.py still runs the moved voice gate either way.
+  # SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then posts
+  # the merged, gated draft directly, testing whether the editor's precision cleanup
+  # earns its separate claude -p or the gated lens output already suffices.
+  # --on-editor-error post-author: an unusable editor result (a miscount, corrupted
+  # body, or unparseable output) posts the merged author draft with a bypass note
+  # instead of discarding a review that already passed generation (#258). The
+  # author draft is independently valid and gets its own gate; apply_edits keeps
+  # --author on the clean file, so the fallback never applies a partial edit.
+  EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
+  if [[ -z "$ADVANCED_PLAN" ]]; then
+    EDIT_ARGS+=(--on-editor-error post-author)
+  fi
+  if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
+    # Stamp an explicit index onto each finding so the editor reads it rather than
+    # counting array positions, a fragile cue it miscounted (#258). apply_edits
+    # still reads the clean $AUTHOR_FILE, so the extra key never reaches a post.
+    AUTHOR_INDEXED_BASENAME=".pr-review-author-indexed.json"
+    AUTHOR_INDEXED_FILE="$SCRATCH/$AUTHOR_INDEXED_BASENAME"
+    python3 "$SCRIPT_DIR/index_findings.py" <"$AUTHOR_FILE" >"$AUTHOR_INDEXED_FILE"
+    log_step "editor: running"
+    # Same unbounded `claude -p` shape and backstop as the review agent, raised
+    # to 600s for the same dogfood-observed reason. Not backgrounded (nothing to
+    # fan out to; it's the one call after the lenses), but still draws from the
+    # shared claude_slot pool (ADR 0023 revision), since other PRs' lenses/
+    # editors may be running concurrently.
+    EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"
+    edit_rc=0
+    (
+      slot="$(acquire_claude_slot editor)"
+      cd "$SCRATCH" || {
+        release_claude_slot "$slot"
+        exit 1
+      }
+      rc=0
+      # The editor runs in the same directly-prompted shape as the roles, for the
+      # same reason (ADR 0034's measurement: its slash command only dispatched the
+      # editor subagent). It keeps its tools because ADR 0016's verify-at-HEAD
+      # step needs them, and because a tools-free editor could not reliably emit
+      # its decisions JSON on a complex draft.
+      editor_prompt="$SCRATCH/.pr-review-single-editor-prompt.txt"
+      {
+        printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
+        printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
+        cat "$AUTHOR_INDEXED_BASENAME"
+        printf '\n\n=== DIFF (line-numbered) ===\n'
+        cat "$NUMBERED_BASENAME"
+        # ADR 0035: an intent finding is verified against the change's stated
+        # intent, not against the code, so the editor needs that side too. The
+        # file exists only when the role ran, and only that role emits a finding
+        # needing it, so an empty test covers both.
+        if [[ -s "$INTENT_FILE" ]]; then
+          printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
+          cat "$INTENT_BASENAME"
+        fi
+      } >"$editor_prompt"
+      run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$editor_prompt" "$EDIT_RAW_FILE" \
+        editor review-agent-editor ||
+        rc=$?
+      release_claude_slot "$slot"
+      exit "$rc"
+    ) || edit_rc=$?
+    if [[ -n "$ADVANCED_PLAN" && ("$edit_rc" -ne 0 || ! -s "$EDIT_RAW_FILE") ]]; then
+      activate_baseline "advanced editor failed"
+      continue
+    fi
+    if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
+      log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "editor agent exceeded ${EDITOR_AGENT_TIMEOUT}s"
+      exit 1
+    fi
+    if [[ ! -s "$EDIT_RAW_FILE" ]]; then
+      log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "editor produced no output"
+      exit 1
+    fi
+    EDIT_ARGS+=(--edits "$EDIT_RAW_FILE")
+  fi
+
+  log_step "applying edits"
+  if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$PAYLOAD_FILE" 2>"$EDIT_ERR"; then
+    cat "$EDIT_ERR" >&2
+    if [[ -n "$ADVANCED_PLAN" ]]; then
+      activate_baseline "advanced editor decisions were unusable"
+      continue
+    fi
+    log_failure "$(extract_category "$EDIT_ERR")" "$PR_URL" "$HEAD_OID" "apply_edits.py exited non-zero"
+    exit 1
+  fi
+  break
+done
 # apply_edits.py exits zero when it downgrades a cosmetic voice miss to a warning,
 # so the failure path above never sees it. Forward $EDIT_ERR here too, before
 # cleanup() removes $SCRATCH, so a warn-and-post run still names the missed rule

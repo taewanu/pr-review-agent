@@ -67,7 +67,7 @@ def _frontmatter_tools(label: str) -> list[str]:
 
 def test_orchestrator_tools_cover_every_role_frontmatter_tool(tmp_path):
     parent = set(_orchestrator_tools(tmp_path))
-    for label in _role_labels():
+    for label in [*_role_labels(), "contract"]:
         missing = [t for t in _frontmatter_tools(label) if t not in parent]
         assert not missing, (
             f"review-agent-{label} grants {missing} but the orchestrator's "
@@ -89,16 +89,14 @@ def test_task_prompt_tells_each_role_to_write_its_payload_file():
 
 
 def test_claude_dispatch_sends_depth_only_to_code_and_increment_cue_only_to_intent(tmp_path):
-    dispatch = (
-        REVIEW_PR.read_text().split('  ORCH_PROMPT="', 1)[1].split('  } >"$ORCH_PROMPT"', 1)[0]
-    )
+    dispatch = REVIEW_PR.read_text().split('ORCH_PROMPT="', 1)[1].split('} >"$ORCH_PROMPT"', 1)[0]
     script = f"""
     set -euo pipefail
     source "{LIB}"
     SCRATCH="$1" NUMBERED_BASENAME=diff.txt INTENT_BASENAME=intent.md
-    review_scope=increment review_depth=deep role_count=2
-    LENS_LABELS=(code intent)
-    LENS_RAW_FILES=(code.txt intent.txt)
+    review_scope=increment review_depth=deep role_count=4
+    LENS_LABELS=(code-lane-1 intent contract code-repeat-2)
+    LENS_RAW_FILES=(lane.txt intent.txt contract.txt repeat.txt)
     printf '%s' 'PRIVATE_CLAIM_TEXT' >"$SCRATCH/$INTENT_BASENAME"
     ORCH_PROMPT="{dispatch}
     }} >"$ORCH_PROMPT"
@@ -107,11 +105,18 @@ def test_claude_dispatch_sends_depth_only_to_code_and_increment_cue_only_to_inte
     result = subprocess.run(
         ["bash", "-c", script, "_", str(tmp_path)], capture_output=True, text=True, check=True
     )
-    code, intent = re.findall(r"BEGIN TASK PROMPT\n(.*?)END TASK PROMPT", result.stdout, re.S)
+    code, intent, contract, repeat = re.findall(
+        r"BEGIN TASK PROMPT\n(.*?)END TASK PROMPT", result.stdout, re.S
+    )
     assert "Map the complete diff" in code and "Map the complete diff" not in intent
     assert "latest increment" in intent and "latest increment" not in code
     assert "intent.md" in intent and "intent.md" not in code
     assert "PRIVATE_CLAIM_TEXT" not in result.stdout
+    assert result.stdout.count("agent type `review-agent-code`") == 2
+    assert "agent type `review-agent-contract`" in result.stdout
+    assert ".pr-review-paths-code-lane-1.json" in code and "entire diff" in code
+    assert "diff.txt" in repeat and "intent.md" not in repeat
+    assert "diff.txt" in contract and "intent.md" not in contract
 
 
 def test_orchestrator_charges_one_slot_per_role():
@@ -127,7 +132,7 @@ def test_every_spawned_role_is_defined_in_what_claude_receives(tmp_path):
     # missing from --agents fails at runtime as an unknown agent type.
     argv = _orchestrator_argv(tmp_path)
     handed = json.loads(Path(argv[argv.index("--agents") + 1]).read_text())
-    for label in _role_labels():
+    for label in [*_role_labels(), "contract"]:
         role = handed.get(f"review-agent-{label}")
         assert role, f"review-agent-{label} is spawned but not handed to claude"
         assert role["tools"] == _frontmatter_tools(label)

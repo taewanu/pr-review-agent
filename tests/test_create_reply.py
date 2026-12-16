@@ -28,6 +28,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CREATE_REPLY = REPO_ROOT / "daemon" / "create_reply.py"
 
@@ -71,6 +73,7 @@ def _run(
     head_sha: str | None = None,
     head_owner: str | None = None,
     head_repo: str | None = None,
+    verifier_raw: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[tuple[str, str]]]:
     """Run create_reply.py with a per-call-recording `gh` stub. Returns
     (result, calls) where calls is a list of (argv, stdin) tuples in order.
@@ -125,6 +128,10 @@ def _run(
             threads_file = tmpd / "threads.json"
             threads_file.write_text(json.dumps(threads))
             args += ["--threads", str(threads_file)]
+        if verifier_raw is not None:
+            verifier_file = tmpd / "verifier.txt"
+            verifier_file.write_text(verifier_raw)
+            args += ["--withdrawal-verifier", str(verifier_file)]
         if head_sha is not None:
             args += ["--head-sha", head_sha]
         if head_owner is not None:
@@ -208,6 +215,36 @@ def test_fix_claim_round_trips_body_and_posts_eyes_reaction():
     react_call = _find(calls, "pulls/comments/222/reactions")
     assert react_call is not None, "fix_claim must react on the operator comment"
     assert json.loads(react_call[1]) == {"content": "eyes"}
+
+
+@pytest.mark.parametrize(
+    ("verifier_mode", "resolves"),
+    [
+        ("withdrawn", True),
+        ("stands", False),
+        (None, False),
+    ],
+)
+def test_disputed_thread_requires_independent_agreement(verifier_mode, resolves):
+    withdrawal = _reply(bucket="question", mode="withdrawn", body="*Withdrawn.* No defect.")
+    verifier = _raw([{**withdrawal, "mode": verifier_mode}]) if verifier_mode else "unusable"
+    threads = _threads("111", "original", "PRRT_1", "PRRC_1")
+    assert create_reply.disputed_withdrawals({"replies": [withdrawal]}, threads) == threads
+    result, calls = _run(_raw([withdrawal]), threads=threads, verifier_raw=verifier)
+    assert result.returncode == 0, result.stderr
+    assert bool(_find(calls, "resolveReviewThread")) is resolves
+    assert bool(_find(calls, "updatePullRequestReviewComment")) is resolves
+    body = json.loads(_find(calls, "comments/111/replies")[1])["body"]
+    assert ("Leaving this finding open" in body) is not resolves
+
+
+def test_confirmed_fix_does_not_need_second_judge():
+    threads = _threads("111", "original", "PRRT_1")
+    fix = _reply(mode="confirmed")
+    assert not create_reply.disputed_withdrawals({"replies": [fix]}, threads)
+    result, calls = _run(_raw([fix]), threads=threads, verifier_raw="")
+    assert result.returncode == 0, result.stderr
+    assert _find(calls, "resolveReviewThread")
 
 
 HEAD_SHA = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"

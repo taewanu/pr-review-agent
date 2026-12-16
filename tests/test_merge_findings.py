@@ -64,6 +64,60 @@ def test_union_distinct_locations_keeps_all():
     assert locations == {("src/main.py", 10), ("src/other.py", 20)}
 
 
+def test_repeat_union_counts_distinct_runs_and_requires_a_diff_anchor(capsys):
+    plan = {
+        "patterns": {"best-of-n": "", "council": ""},
+        "review": {
+            "jobs": [
+                {"id": "code", "agent": "code"},
+                {"id": "code-repeat-2", "agent": "code"},
+            ]
+        },
+    }
+    diff = merge_findings.Diff.parse(
+        "diff --git a/src/main.py b/src/main.py\n--- a/src/main.py\n+++ b/src/main.py\n"
+        "@@ -10,1 +10,2 @@\n-old\n+one\n+two\n"
+    )
+    common = _finding(line=10, quote="one")
+    merged = merge_findings.merge(
+        [
+            _lens(common, _finding(path="other.py"), summary="code role"),
+            _lens(common, _finding(line=11, quote="two"), summary="second run"),
+        ],
+        labels=["code", "code-repeat-2"],
+        plan=plan,
+        diff=diff,
+    )
+    assert [(f.path, f.line) for f in merged.comments] == [
+        ("src/main.py", 10),
+        ("src/main.py", 11),
+    ]
+    assert "1 candidate(s) from multiple code runs" in capsys.readouterr().err
+    assert merged.summary == "Reviewed the selected changes."
+    assert all(
+        "role" not in f.model_dump() and "run" not in f.model_dump() for f in merged.comments
+    )
+
+
+def test_advanced_merge_rejects_partial_payloads():
+    with pytest.raises(ExtractError) as error:
+        merge_findings.merge([_lens(), ""], plan={"patterns": {}, "review": {"jobs": []}})
+    assert error.value.category == "advanced-incomplete"
+
+
+def test_component_lane_outputs_cannot_escape_their_assigned_paths():
+    plan = {
+        "patterns": {"parallel-lanes": ""},
+        "review": {"jobs": [{"id": "code-lane-1", "agent": "code", "paths": ["src/main.py"]}]},
+    }
+    merged = merge_findings.merge(
+        [_lens(_finding(), _finding(path="other.py"))],
+        labels=["code-lane-1"],
+        plan=plan,
+    )
+    assert [f.path for f in merged.comments] == ["src/main.py"]
+
+
 def test_dedup_same_location_collapses_to_one():
     a = _lens(_finding(line=10, confidence=90))
     b = _lens(_finding(line=10, confidence=85))

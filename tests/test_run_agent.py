@@ -108,6 +108,7 @@ _READ_ONLY_SITES = [
     (REVIEW_PR, "judge-fix", "review-agent-fix-check"),
     (REVIEW_PR, "editor", "review-agent-editor"),
     (REPLY_PR, "reply", "review-agent-reply"),
+    (REPLY_PR, "reply-verifier", "review-agent-reply"),
 ]
 
 

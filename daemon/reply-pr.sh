@@ -303,6 +303,44 @@ if [[ -s "$RAW_FILE.cost" ]]; then
   log_info "reply cost: \$$(cat "$RAW_FILE.cost")"
 fi
 
+verifier_args=()
+if ! review_baseline_requested "$SCRIPT_DIR/../.env"; then
+  verifier_raw="$SCRATCH/.pr-review-reply-verifier-raw.txt"
+  verifier_args=(--withdrawal-verifier "$verifier_raw")
+  if withdrawals="$(python3 "$SCRIPT_DIR/create_reply.py" --disputed-withdrawals "$RAW_FILE" "$THREADS_FILE")" &&
+    [[ "$withdrawals" != '[]' ]]; then
+    log_step "replies: independently verifying possible withdrawals"
+    VERIFIER_THREADS_BASENAME=".pr-review-disputed-threads.json"
+    printf '%s\n' "$withdrawals" >"$SCRATCH/$VERIFIER_THREADS_BASENAME"
+    rm -f -- "$SCRATCH/.pr-review-reply-prompt.txt"
+    first_judgment="$(<"$RAW_FILE")"
+    rm -f -- "$RAW_FILE" "$RAW_FILE.events" "$RAW_FILE.stderr"
+    verifier_rc=0
+    (
+      slot="$(acquire_claude_slot reply-verifier)"
+      cd "$SCRATCH" || {
+        release_claude_slot "$slot"
+        exit 1
+      }
+      rc=0
+      verifier_prompt="$SCRATCH/.pr-review-reply-verifier-prompt.txt"
+      {
+        printf 'Independently judge the threads in %s at HEAD. Use only the original threads and code evidence. Emit replies JSON per your instructions.\n' "$VERIFIER_THREADS_BASENAME"
+        printf 'The PR under review: %s\n' "$PR_URL"
+      } >"$verifier_prompt"
+      run_agent read-only "$REPLY_AGENT_TIMEOUT" "$verifier_prompt" "$verifier_raw" \
+        reply-verifier review-agent-reply || rc=$?
+      release_claude_slot "$slot"
+      exit "$rc"
+    ) || verifier_rc=$?
+    printf '%s\n' "$first_judgment" >"$RAW_FILE"
+    if [[ "$verifier_rc" -ne 0 ]]; then
+      rm -f -- "$verifier_raw"
+      log_info "reply verifier failed; disputed findings stay open"
+    fi
+  fi
+fi
+
 log_step "posting replies"
 POST_ERR="$(mktemp -t pr-review-reply-post.XXXXXX)"
 # Extract + validate + POST in one Python process (#36); keeps the body bytes
@@ -313,7 +351,7 @@ run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   python3 "$SCRIPT_DIR/create_reply.py" \
   --owner "$OWNER" --repo "$REPO" --number "$PR_NUMBER" \
   --head-sha "$HEAD_OID" --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" \
-  --raw "$RAW_FILE" --threads "$THREADS_FILE" 2>"$POST_ERR" || post_rc=$?
+  --raw "$RAW_FILE" --threads "$THREADS_FILE" "${verifier_args[@]}" 2>"$POST_ERR" || post_rc=$?
 cat "$POST_ERR" >&2
 
 # A thread resolved above changes the verdict the status comment and the

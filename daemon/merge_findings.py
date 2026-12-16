@@ -13,6 +13,7 @@ on the merged set, reusing extract_json so the filter semantics stay
 single-sourced."""
 
 import difflib
+import json
 import re
 import sys
 from datetime import datetime, timedelta
@@ -22,6 +23,7 @@ from pathlib import Path
 # importing the sibling parse/gate module (same idiom extract_json uses).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_json  # noqa: E402
+from anchor_findings import BODY, Diff, resolve_finding  # noqa: E402
 from extract_json import ExtractError, Finding, ReviewPayload  # noqa: E402
 
 # Its own failure category, separate from all-lenses-failed (#231). The two look
@@ -148,7 +150,11 @@ def _merge_cluster(cluster: list[Finding]) -> Finding:
     return max(scored, key=lambda f: f.confidence)
 
 
-def _combine(group: list[Finding]) -> list[Finding]:
+def _combine(
+    group: list[Finding],
+    sources: dict[int, str] | None = None,
+    agreement: dict[int, int] | None = None,
+) -> list[Finding]:
     """Cluster same-location findings by body-text similarity, merge each
     cluster, and return one Finding per cluster (not one Finding per location).
 
@@ -168,13 +174,19 @@ def _combine(group: list[Finding]) -> list[Finding]:
                 break
         else:
             clusters.append([finding])
-    return [_merge_cluster(cluster) for cluster in clusters]
+    combined = []
+    for cluster in clusters:
+        winner = _merge_cluster(cluster)
+        if sources is not None and agreement is not None:
+            agreement[id(winner)] = len({sources[id(f)] for f in cluster if id(f) in sources})
+        combined.append(winner)
+    return combined
 
 
 _SEVERITY_RANK = {"important": 0, "nit": 1, "pre_existing": 2}
 
 
-def _truncate_to_cap(payload: ReviewPayload) -> None:
+def _truncate_to_cap(payload: ReviewPayload, agreement: dict[int, int] | None = None) -> None:
     """Keep the top max_findings() findings when the merged, deduped set exceeds
     the cap, instead of hard-failing the way extract_json.enforce_cap does for
     a single payload. The cap was sized for one generator; a union of up
@@ -196,6 +208,7 @@ def _truncate_to_cap(payload: ReviewPayload) -> None:
         key=lambda f: (
             _SEVERITY_RANK[f.severity],
             -(f.confidence if f.confidence is not None else -1),
+            -(agreement or {}).get(id(f), 0),
         )
     )
     payload.comments = payload.comments[:cap]
@@ -212,7 +225,11 @@ def _truncate_to_cap(payload: ReviewPayload) -> None:
     print(f"truncated_count={dropped}", file=sys.stderr)
 
 
-def _dedup(findings: list[Finding]) -> list[Finding]:
+def _dedup(
+    findings: list[Finding],
+    sources: dict[int, str] | None = None,
+    agreement: dict[int, int] | None = None,
+) -> list[Finding]:
     """Group unioned findings by (path, line), then dedup each group by
     same-defect similarity. A group can yield more than one surviving Finding
     if it contains genuinely distinct defects sharing a line.
@@ -224,7 +241,7 @@ def _dedup(findings: list[Finding]) -> list[Finding]:
         groups.setdefault((f.path, f.line), []).append(f)
     result: list[Finding] = []
     for group in groups.values():
-        result.extend(_combine(group))
+        result.extend(_combine(group, sources, agreement))
     return result
 
 
@@ -234,6 +251,8 @@ def merge(
     validate_style: bool = False,
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
+    plan: dict | None = None,
+    diff: Diff | None = None,
 ) -> ReviewPayload:
     """Parse each lens payload, union and dedup findings, then gate and truncate.
 
@@ -253,11 +272,25 @@ def merge(
         raise ExtractError("empty-stdout", "no lens payloads to merge")
     labels = labels if labels is not None else [f"lens {i}" for i in range(len(raws))]
     payloads = []
+    jobs = {job["id"]: job for job in plan["review"]["jobs"]} if plan else {}
+    best_of_n = plan and "best-of-n" in plan["patterns"]
+    sources: dict[int, str] = {}
     for label, raw in zip(labels, raws, strict=True):
         try:
-            payloads.append(extract_json.parse_payload(raw, validate_style=validate_style))
+            payload = extract_json.parse_payload(raw, validate_style=validate_style)
         except ExtractError as exc:
             print(f"merge-skip: {label} payload failed ({exc.category}): {exc}", file=sys.stderr)
+            continue
+        job = jobs.get(label, {})
+        if "paths" in job:
+            allowed = set(job["paths"])
+            payload.comments = [f for f in payload.comments if f.path in allowed]
+        if best_of_n and job.get("agent") == "code" and diff is not None:
+            payload.comments = [
+                f for f in payload.comments if resolve_finding(f.model_dump(), diff)[0] != BODY
+            ]
+            sources.update((id(f), label) for f in payload.comments)
+        payloads.append(payload)
     if not payloads:
         # Every lens limited is a quota pause, not a pipeline defect (#231). The
         # test is the sentinel on every raw, never the count of failed lenses: a
@@ -285,12 +318,26 @@ def merge(
         raise ExtractError(
             "all-lenses-failed", f"every one of {len(raws)} lens payload(s) failed to parse"
         )
+    if plan and len(payloads) != len(raws):
+        raise ExtractError(
+            "advanced-incomplete", "an advanced review job produced no usable payload"
+        )
+    agreement: dict[int, int] = {}
     merged = ReviewPayload(
-        summary=_merge_summaries([p.summary for p in payloads]),
-        comments=_dedup([c for p in payloads for c in p.comments]),
+        summary=(
+            "Reviewed the selected changes."
+            if plan and "council" in plan["patterns"]
+            else _merge_summaries([p.summary for p in payloads])
+        ),
+        comments=_dedup([c for p in payloads for c in p.comments], sources, agreement),
     )
+    if best_of_n:
+        corroborated = sum(n > 1 for n in agreement.values())
+        print(
+            f"merge-agreement: {corroborated} candidate(s) from multiple code runs", file=sys.stderr
+        )
     extract_json._drop_low_confidence(merged)
-    _truncate_to_cap(merged)
+    _truncate_to_cap(merged, agreement)
     return merged
 
 
@@ -314,6 +361,12 @@ def main() -> int:
     lens's raw ```json-fenced output; the first stderr line is the parseable
     failure category for review-pr.sh's log_failure routing (ADR 0005)."""
     argv = sys.argv[1:]
+    plan, diff = None, None
+    if "--review-plan" in argv:
+        i = argv.index("--review-plan")
+        plan = json.loads(Path(argv[i + 1]).read_text())
+        diff = Diff.parse(Path(argv[i + 2]).read_text(errors="replace"))
+        del argv[i : i + 3]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -336,7 +389,12 @@ def main() -> int:
     labels = [_label_from_path(p) for p in paths]
     try:
         merged = merge(
-            raws, validate_style=validate_style, labels=labels, session_limit_probe=probe_text
+            raws,
+            validate_style=validate_style,
+            labels=labels,
+            session_limit_probe=probe_text,
+            plan=plan,
+            diff=diff,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)

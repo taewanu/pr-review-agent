@@ -115,13 +115,20 @@ def test_no_review_runs_when_the_judge_cannot(monkeypatch, capsys, tmp_path):
 
 def test_the_config_record_reads_dotenv_dials_the_way_review_pr_sh_does(tmp_path):
     dotenv = tmp_path / ".env"
-    dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-model\nSKIP_EDITOR=1\n")
-    config = run_eval.review_config_env({"REVIEW_EFFORT": "low"}, dotenv)
+    dotenv.write_text(
+        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-model\nSKIP_EDITOR=1\n"
+        "REVIEW_BASELINE=1\nREVIEW_GENERATOR_CAP=8\nREVIEW_BEST_OF_N=3\nCLAUDE_SLOT_POOL_SIZE=10\n"
+    )
+    config = run_eval.review_config_env({"REVIEW_EFFORT": "low", "REVIEW_BASELINE": "0"}, dotenv)
     # SKIP_EDITOR is read from the environment only, so .env does not set it.
     assert config == {
         "REVIEW_HARNESS": "codex",
         "REVIEW_MODEL": "example-model",
         "REVIEW_EFFORT": "low",
+        "REVIEW_BASELINE": "0",
+        "REVIEW_GENERATOR_CAP": "8",
+        "REVIEW_BEST_OF_N": "3",
+        "CLAUDE_SLOT_POOL_SIZE": "10",
     }
     # The environment wins over .env, as it does for review-pr.sh.
     assert (
