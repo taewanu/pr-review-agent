@@ -807,11 +807,13 @@ def _reply_pass(
     )
 
 
-def test_reply_pass_that_resolves_the_last_thread_passes_both_surfaces(tmp_path):
+@pytest.mark.parametrize("baseline", ["0", "1"])
+def test_reply_pass_that_resolves_the_last_thread_passes_both_surfaces(tmp_path, baseline):
     fx = _fixture(
         tmp_path, at_review=[_thread(1, False)], now=[_thread(1, False)], shown_conclusion="failure"
     )
     _use_canonical_slug(fx)
+    fx.env["REVIEW_BASELINE"] = baseline
     result = _reply_pass(fx)
     assert result.returncode == 0, result.stderr
     assert (fx.data / "reply_posted").exists()

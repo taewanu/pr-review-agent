@@ -163,8 +163,9 @@ def test_configured_attempt_count_and_baseline_reserve():
     assert plan["parameters"]["fallback_reserve"] == 2
 
 
-@pytest.mark.parametrize("failure", ["contract", "editor", None])
-def test_dry_run_generation_uses_plan_and_falls_back_once(tmp_path, failure):
+@pytest.mark.parametrize("failure", ["contract", "editor", None, "baseline"])
+def test_dry_run_generation_uses_plan_and_falls_back_once(tmp_path, failure, monkeypatch):
+    monkeypatch.setenv("REVIEW_BASELINE", "1" if failure == "baseline" else "0")
     scratch = tmp_path / "clone"
     scratch.mkdir()
     diff = tmp_path / "diff"
@@ -236,11 +237,12 @@ def test_dry_run_generation_uses_plan_and_falls_back_once(tmp_path, failure):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
+    expected = [
         "code",
         "contract",
         "code-repeat-2",
         *(["code"] if failure else []),
         "edited",
     ]
-    assert ("orchestration fallback" in result.stderr) is bool(failure)
+    assert result.stdout.splitlines() == (["code", "edited"] if failure == "baseline" else expected)
+    assert ("orchestration fallback" in result.stderr) is (failure in {"contract", "editor"})

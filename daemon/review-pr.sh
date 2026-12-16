@@ -1032,7 +1032,7 @@ while :; do
     merge_plan_args=(--review-plan /dev/fd/3 "$DIFF_FILE")
   fi
   if ! merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-    "${merge_plan_args[@]}" \
+    ${merge_plan_args[@]+"${merge_plan_args[@]}"} \
     "${LENS_RAW_FILES[@]}" 3<<<"$ADVANCED_PLAN"; then
     if [[ -n "$ADVANCED_PLAN" && "$MERGE_CATEGORY" != session-limit ]]; then
       activate_baseline "advanced generation or merge failed"

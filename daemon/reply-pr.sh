@@ -351,7 +351,7 @@ run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   python3 "$SCRIPT_DIR/create_reply.py" \
   --owner "$OWNER" --repo "$REPO" --number "$PR_NUMBER" \
   --head-sha "$HEAD_OID" --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" \
-  --raw "$RAW_FILE" --threads "$THREADS_FILE" "${verifier_args[@]}" 2>"$POST_ERR" || post_rc=$?
+  --raw "$RAW_FILE" --threads "$THREADS_FILE" ${verifier_args[@]+"${verifier_args[@]}"} 2>"$POST_ERR" || post_rc=$?
 cat "$POST_ERR" >&2
 
 # A thread resolved above changes the verdict the status comment and the
