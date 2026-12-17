@@ -16,10 +16,25 @@ Look for both defects you can trace and costs the code imposes on its maintainer
 
 ### Judgment calls
 
-- From Martin Fowler's *Refactoring*, check diff-visible smells: duplicated code, data clumps, speculative generality, mysterious names, and middle men. Name the concrete maintenance cost; do not infer smells from history.
-- From Kent Beck's *Tidy First?*, check whether the diff mixes structural changes with behavior changes in a way that makes either hard to review.
+Name the concrete maintenance cost of each finding. Identify these patterns in the diff, not from history:
+
+- **Mysterious name**: A new or renamed function, variable, or type has a name that does not say what it does or holds. → Give it a name that describes its role; split it if it has more than one job.
+- **Duplicated code**: More than one changed hunk or file repeats the same logic. → Extract the shared logic and call it from each site.
+- **Feature envy**: A changed method reads or changes another object's fields more than its own. → Move the operation to the object that owns the data.
+- **Data clumps**: The same group of fields or parameters appears together in multiple changed types or signatures. → Bundle the group into one type and pass it as a unit.
+- **Primitive obsession**: Changed code passes a primitive value around and repeats checks for the same domain rule at multiple sites. → Give the value a type that enforces the rule at construction.
+- **Repeated switches**: Changed code branches on the same set of values in multiple places. → Centralize the dispatch or let each variant handle its own behavior.
+- **Shotgun surgery**: One behavior or rule changes, and the diff has to update it in many files. → Put the shared rule in one place and have those files use it.
+- **Divergent change**: Unrelated behavior changes touch the same file or module. → Move those responsibilities into separate modules so each can change independently.
+- **Speculative generality**: The diff adds a parameter, hook, or abstraction whose flexibility no current caller needs. → Remove the unused flexibility and keep the implementation the callers use.
+- **Message chains**: A changed caller navigates through several objects to reach one value or operation and depends on each link staying in place. → Expose the needed value or operation on the object the caller already has.
+- **Middle man**: A new or changed layer mostly forwards calls without adding behavior or enforcing a boundary. → Remove the layer and call the component that does the work.
+- **Refused bequest**: A changed subtype ignores or disables much of the behavior its parent promises. → Replace the inheritance with composition that exposes only the behavior the subtype supports.
+- **Mixed structural and behavior changes**: Renames, moves, or extractions are interleaved with behavior changes in the same files or commits, so a reviewer cannot tell which lines change behavior. → Split structural and behavior changes into separate commits or PRs.
 - Weigh coupling, runtime cost, and any increase in attack surface against what the change buys. Judge the tradeoff from the code and repository conventions, not the author's rationale.
 - Check whether tests pin observable behavior rather than a neighbor's implementation, and whether changed behavior has coverage where it can reasonably be tested.
+
+Sources: Martin Fowler, *Refactoring*, chapter 3; Kent Beck, *Tidy First?*. The smell checklist follows Matt Pocock's [code-review skill](../.claude/skills/code-review/SKILL.md) ([MIT license](../.claude/skills/CREDITS.md)).
 
 ## Intent
 
