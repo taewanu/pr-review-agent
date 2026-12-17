@@ -35,9 +35,9 @@ On a fresh `.env`, `run.sh` offers it at the first start in a terminal. A manual
 bash bin/setup-model.sh
 ```
 
-Enter accepts the value shown in brackets. For the Code Finder council, use Up/Down (or `j`/`k`) to move, Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order. An existing council is preselected; clear every selection to use only the review model.
+Use Up/Down (or `j`/`k`) to move and Enter to select. The current value is highlighted when it is still available. For the Code Finder council, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order. An existing council is preselected; clear every selection to use only the review model.
 
-Without an interactive terminal, the wizard prints a numbered list once. Enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
+Without a large enough interactive terminal, fixed choices use numbered lists and Enter accepts the value shown in brackets. For the council, enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
 
 If you press Ctrl-C or a prompt times out after you answer at least one question, the wizard saves those choices, including council picks, without changing `.env`. Run the same setup command again to see your saved choices and resume at the next unanswered prompt, or choose **Start over** to discard them. The draft is private to your user in `~/.pr-review-agent` (or `PR_REVIEW_STATE_DIR`) and is removed when setup succeeds. Flag-driven commands and `--check` ignore it.
 

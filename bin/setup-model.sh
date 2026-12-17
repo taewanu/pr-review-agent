@@ -124,7 +124,7 @@ WORK=""
 OUT=""
 resume_file="" writing_settings=0
 saved_cli="" saved_model="" saved_effort="" saved_test="" saved_council="" council_stage="pending"
-picker_lines=0 picker_tty=""
+picker_lines=0 picker_tty="" picker_height=0 picker_width=0
 
 clear_picker() {
   if ((picker_lines)); then
@@ -227,9 +227,76 @@ print_options() {
   done
 }
 
+picker_size() {
+  local size
+  ((terminal_wizard)) && size="$(stty size 2>/dev/null)" &&
+    [[ "$size" =~ ^([0-9]+)\ ([0-9]+)$ ]] &&
+    ((BASH_REMATCH[1] >= 9 && BASH_REMATCH[2] >= 44)) || return 1
+  picker_height="${BASH_REMATCH[1]}" picker_width="${BASH_REMATCH[2]}"
+}
+
+read_picker_key() {
+  local suffix
+  IFS= read -rsn1 -t "$ANSWER_TIMEOUT_SECONDS" key || {
+    clear_picker
+    unanswered
+  }
+  [[ "$key" == $'\e' ]] || return 0
+  IFS= read -rsn1 -t 1 suffix || return 1
+  [[ "$suffix" == '[' || "$suffix" == O ]] || return 1
+  IFS= read -rsn1 -t 1 suffix || return 1
+  case "$suffix" in A) key=k ;; B) key=j ;; *) return 1 ;; esac
+}
+
+single_picker() {
+  local heading="$1" default="$2" key focus=0 top=0 count visible i row marker label
+  shift 2
+  local options=("$@")
+  count=$((${#options[@]} / 2))
+  visible=$((picker_height - 3))
+  ((visible <= count)) || visible="$count"
+  for ((i = 0; i < count; i++)); do
+    [[ "${options[i * 2]}" != "$default" ]] || focus="$i"
+  done
+  picker_tty="$(stty -g)"
+  while true; do
+    ((focus >= top)) || top="$focus"
+    ((focus < top + visible)) || top=$((focus - visible + 1))
+    clear_picker
+    printf '%.*s\n' "$((picker_width - 1))" "$heading" >&2
+    for ((i = top; i < top + visible; i++)); do
+      marker=' '
+      [[ "$i" != "$focus" ]] || marker='>'
+      label="${options[i * 2]}"
+      [[ "$label" != "$default" ]] || label+=' (default)'
+      row="$marker $label"
+      [[ -z "${options[i * 2 + 1]}" ]] || row+="  ${options[i * 2 + 1]}"
+      printf '%.*s\n' "$((picker_width - 1))" "$row" >&2
+    done
+    printf 'Up/Down or j/k: move   Enter: select\n' >&2
+    picker_lines=$((visible + 2))
+    read_picker_key || continue
+    case "$key" in
+      j) ((focus == count - 1)) || focus=$((focus + 1)) ;;
+      k) ((focus == 0)) || focus=$((focus - 1)) ;;
+      '' | $'\r')
+        prompt_reply="${options[focus * 2]}"
+        clear_picker
+        picker_tty=""
+        printf '%s %s\n' "$heading" "$prompt_reply" >&2
+        return
+        ;;
+    esac
+  done
+}
+
 menu() {
   local heading="$1" question="$2" default="$3" answer k
   shift 3
+  if picker_size; then
+    single_picker "$heading" "$default" "$@"
+    return
+  fi
   local options=("$@")
   question="$(choice_question "$question")"
   printf '%s\n' "$heading" >&2
@@ -492,7 +559,7 @@ test_council() {
 }
 
 choose_council() {
-  local current="$1" p model_slug levels size parsed="" initial="$1"
+  local current="$1" p model_slug levels parsed="" initial="$1"
   local choices=()
   if [[ "$council_stage" == picking ]]; then initial="$saved_council"; fi
   for p in claude codex agy; do
@@ -508,11 +575,9 @@ choose_council() {
     choices+=("$cli:$model")
   fi
 
-  if ((terminal_wizard)) && size="$(stty size 2>/dev/null)" &&
-    [[ "$size" =~ ^([0-9]+)\ ([0-9]+)$ ]] &&
-    ((BASH_REMATCH[1] >= 9 && BASH_REMATCH[2] >= 44)) &&
+  if picker_size &&
     { [[ -z "$initial" ]] || parsed="$(parse_code_finder_models "$initial" "$cli" 2>/dev/null)"; }; then
-    council_picker "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${parsed:-}" "${choices[@]}"
+    council_picker "$picker_height" "$picker_width" "${parsed:-}" "${choices[@]}"
   else
     council_numbered "$current" "${choices[@]}"
   fi
@@ -594,7 +659,7 @@ council_numbered() {
 council_picker() {
   local height="$1" width="$2" current="$3"
   shift 3
-  local p entry key suffix i j order marker line visible label top=0 focus=1 custom_at=0
+  local p entry key i j order marker line visible label top=0 focus=1 custom_at=0
   local rows=() selected=("")
   picker_tty="$(stty -g)"
   council_stage=picking
@@ -642,16 +707,7 @@ council_picker() {
     printf 'Rows %d-%d of %d; none = review model\n' "$((top + 1))" "$((top + visible))" "${#rows[@]}" >&2
     picker_lines=$((visible + 4))
 
-    IFS= read -rsn1 -t "$ANSWER_TIMEOUT_SECONDS" key || {
-      clear_picker
-      unanswered
-    }
-    if [[ "$key" == $'\e' ]]; then
-      IFS= read -rsn1 -t 1 suffix || continue
-      [[ "$suffix" == '[' || "$suffix" == O ]] || continue
-      IFS= read -rsn1 -t 1 suffix || continue
-      case "$suffix" in A) key=k ;; B) key=j ;; *) continue ;; esac
-    fi
+    read_picker_key || continue
     case "$key" in
       j | k)
         i=$focus
@@ -887,26 +943,43 @@ if [[ "$cli" != claude ]]; then
   else
     printf '\nModels your %s account lists:\n' "$cli" >&2
     model_options=()
+    current_listed=0
     for i in "${!slugs[@]}"; do
       model_options+=("${slugs[$i]}" "${descriptions[$i]}")
+      [[ "${slugs[$i]}" != "$current_model" ]] || current_listed=1
     done
-    print_options "${model_options[@]}"
-    printf '  %d) type a model name\n' "$((${#slugs[@]} + 1))" >&2
-    while true; do
-      ask_model "$(choice_question Model)" "${current_model:-1}"
-      model="$prompt_reply"
-      [[ "$model" =~ ^[0-9]+$ ]] || break
-      pick=$((10#$model))
-      if ((pick >= 1 && pick <= ${#slugs[@]})); then
-        model="${slugs[$((pick - 1))]}"
-        break
-      elif ((pick == ${#slugs[@]} + 1)); then
-        ask_model 'Model name' "$current_model"
-        model="$prompt_reply"
-        break
+    if picker_size; then
+      model_default="${current_model:-${slugs[0]}}"
+      if [[ ! "$current_model" =~ $DOTENV_VALUE_RE ]]; then
+        model_default="${slugs[0]}"
+      elif ((current_listed == 0)) && [[ -n "$current_model" ]]; then
+        model_options+=("$current_model" "current model")
       fi
-      printf 'Choose a number or a name from the list.\n' >&2
-    done
+      custom_model='type a model name'
+      single_picker 'Model:' "$model_default" "${model_options[@]}" "$custom_model" ""
+      if [[ "$prompt_reply" == "$custom_model" ]]; then
+        ask_model 'Model name' "$current_model"
+      fi
+      model="$prompt_reply"
+    else
+      print_options "${model_options[@]}"
+      printf '  %d) type a model name\n' "$((${#slugs[@]} + 1))" >&2
+      while true; do
+        ask_model "$(choice_question Model)" "${current_model:-1}"
+        model="$prompt_reply"
+        [[ "$model" =~ ^[0-9]+$ ]] || break
+        pick=$((10#$model))
+        if ((pick >= 1 && pick <= ${#slugs[@]})); then
+          model="${slugs[$((pick - 1))]}"
+          break
+        elif ((pick == ${#slugs[@]} + 1)); then
+          ask_model 'Model name' "$current_model"
+          model="$prompt_reply"
+          break
+        fi
+        printf 'Choose a number or a name from the list.\n' >&2
+      done
+    fi
   fi
   REVIEW_MODEL="$model" resolve_review_model "$DOTENV" "$cli" >/dev/null || exit 1
   model_out="$model"
