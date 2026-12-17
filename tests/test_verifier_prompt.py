@@ -90,6 +90,21 @@ def test_pr_description_is_included_for_intent_findings():
     assert "Switches all SQL to bound params." in prompt
 
 
+def test_prompt_lists_voice_violations_for_the_batch_at_original_indices():
+    author = {
+        "summary": "The draft summary fails voice but is not a finding.",
+        "comments": [
+            _finding("code", body="**The first finding fails voice.**"),
+            _finding("intent"),
+            _finding("intent", body="**The last finding fails voice.**"),
+        ],
+    }
+    batches = dict(verifier_prompt.partition_batches(author))
+    prompt = verifier_prompt.build_prompt("intent", batches["intent"], SAMPLE_DIFF)
+    section = prompt.split("=== INLINE COMMENT VOICE VIOLATIONS ===\n")[1].split("\n\n===")[0]
+    assert section == "comments[2].body opens with forbidden prefix 'The'"
+
+
 def test_mixed_pr_sends_pr_description_only_to_intent_batch(tmp_path):
     # A PR with both Code and Intent findings: the Code Verifier batch must not
     # see the PR description, while the Intent Verifier batch receives it.

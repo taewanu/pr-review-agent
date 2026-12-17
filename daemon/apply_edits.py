@@ -12,8 +12,9 @@ draft, assembles the final `{summary, comments[]}`, and runs the voice-plus-
 fidelity gate. Its stdout is the final payload the rest of the pipeline
 (`anchor_findings.py`, `create-review.sh`) consumes.
 
-Findings are never rewritten here: kept findings carry the Finder's body
-verbatim by reference, and `rewrite` is rejected by the schema.
+Kept findings carry the Finder's body verbatim unless it fails the voice check.
+Only then can a Verifier supply a replacement body; findings without a valid
+body are omitted.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ class ApplyError(Exception):
 class EditDecision(BaseModel):
     index: int
     action: Literal["keep", "drop"]
+    body: str | None = None
 
 
 class EditorPayload(BaseModel):
@@ -99,6 +101,26 @@ def _combine_summaries(batches: list[EditorPayload]) -> str:
     return non_empty[0] if non_empty else (batches[0].summary if batches else "")
 
 
+def _voice_checked_comment(
+    comment: dict, index: int, replacement: str | None = None
+) -> dict | None:
+    label = f"comments[{index}].body"
+    violations = voice.check_artifact(voice.INLINE_COMMENT, comment["body"], label=label)
+    if not violations:
+        return comment
+    if replacement is not None:
+        if not replacement.strip():
+            violations = [f"{label} replacement is blank"]
+        else:
+            violations = voice.check_artifact(voice.INLINE_COMMENT, replacement, label=label)
+            if corruption := voice.fidelity_violation(replacement):
+                violations.append(f"{label} {corruption}")
+        if not violations:
+            return {**comment, "body": replacement}
+    print(f"voice-drop: dropped finding: {'; '.join(violations)}", file=sys.stderr)
+    return None
+
+
 def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -106,7 +128,7 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
     payloads. Every draft finding must be covered by exactly one decision across
     the payload(s), keyed by its 0-based index; a missing, duplicated, or
     out-of-range index is an error rather than a silent drop. Survivors keep
-    the draft's order and their original bodies verbatim.
+    the draft's order. Only a voice-breaking body can be replaced.
     """
     batches = [edits] if isinstance(edits, EditorPayload) else list(edits)
     comments = author.get("comments", [])
@@ -145,7 +167,8 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
         if decision.action == "drop":
             dropped.append(i)
             continue
-        survivors.append(comment)
+        if (checked := _voice_checked_comment(comment, i, decision.body)) is not None:
+            survivors.append(checked)
     if dropped:
         # Use the prefix log_degradation_warnings forwards on success.
         print(
@@ -155,25 +178,10 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
     return {"summary": _combine_summaries(batches), "comments": survivors}
 
 
-def _gate(payload: dict, *, check_fidelity: bool) -> None:
-    """Fail on a corrupt payload; warn (never fail) on a cosmetic voice miss.
-
-    A style violation — a forbidden opener, an em dash, a bullet count — is not a
-    reason to discard a review that correctly found a real bug; it posts with a
-    warning instead (CR treats tone as customizable, never a gate that drops
-    findings). Only a reserialization corruption (an HTML-escaped character, a
-    literal backslash-n; #133), which malforms the text the reader sees, stays
-    fail-closed — and only post-Editor, where re-emission can introduce it. The
-    warning goes to stderr so it reaches the daemon log without touching stdout,
-    which carries the final payload.
-    """
-    summary = payload["summary"]
-    bodies = [c["body"] for c in payload["comments"]]
-    # Only the summary is new; rejecting verbatim finding bodies could restore dropped findings.
+def _check_summary(summary: str, *, check_fidelity: bool) -> None:
     if check_fidelity and (corruptions := voice.fidelity_violations(summary, [])):
         raise ApplyError("edit-fidelity", "; ".join(corruptions))
-    style = voice.check_payload(summary, bodies)  # cosmetic only; fidelity handled above
-    if style:
+    if style := voice.check_artifact(voice.SUMMARY, summary):
         print(f"voice-warning: posting despite {'; '.join(style)}", file=sys.stderr)
 
 
@@ -181,20 +189,27 @@ def finalize(author: dict, edits_raw: str | list[str] | None) -> dict:
     """Return the gated final payload.
 
     With Verifier output (one raw string or a list of per-Finder raw strings),
-    apply the decisions and gate with fidelity on (the Verifier emitted the
-    summary). Without it (the zero-finding skip, ADR 0016 point 4), the author
-    payload is final and the gate runs without fidelity, matching the author
-    parse: the author never re-emits, so it cannot corrupt a body."""
+    apply the decisions and check the Verifier-authored summary for fidelity.
+    Otherwise, use the Finder summary and still filter out voice-breaking
+    comments, including when bypassing unusable Verifier output.
+    """
     if edits_raw is None or edits_raw == []:
-        _gate(author, check_fidelity=False)
-        return author
+        _check_summary(author["summary"], check_fidelity=False)
+        return {
+            **author,
+            "comments": [
+                checked
+                for i, comment in enumerate(author.get("comments", []))
+                if (checked := _voice_checked_comment(comment, i)) is not None
+            ],
+        }
     parsed: EditorPayload | list[EditorPayload] = (
         _parse_edits(edits_raw)
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
     final = apply_edits(author, parsed)
-    _gate(final, check_fidelity=True)
+    _check_summary(final["summary"], check_fidelity=True)
     return final
 
 

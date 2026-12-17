@@ -25,6 +25,7 @@ from pathlib import Path
 # daemon/ is not a package and this script is run by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
+import voice  # noqa: E402
 
 INTENT_FINDER = "intent"
 
@@ -78,9 +79,20 @@ def build_prompt(
             "Verify these candidate findings and emit your keep/drop decisions "
             "JSON per your instructions."
         ),
-        f"=== CANDIDATE FINDINGS (keep or drop only) ===\n{json.dumps(batch_payload, indent=2)}",
-        f"=== DIFF (line-numbered) ===\n{numbered_diff}",
+        f"=== CANDIDATE FINDINGS ===\n{json.dumps(batch_payload, indent=2)}",
     ]
+    violations = [
+        violation
+        for comment in batch_payload["comments"]
+        for violation in voice.check_artifact(
+            voice.INLINE_COMMENT,
+            comment.get("body", ""),
+            label=f"comments[{comment['index']}].body",
+        )
+    ]
+    if violations:
+        parts.append("=== INLINE COMMENT VOICE VIOLATIONS ===\n" + "\n".join(violations))
+    parts.append(f"=== DIFF (line-numbered) ===\n{numbered_diff}")
     if finder == INTENT_FINDER and intent_text and intent_text.strip():
         parts.append(f"=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n{intent_text}")
     return "\n\n".join(parts) + "\n"

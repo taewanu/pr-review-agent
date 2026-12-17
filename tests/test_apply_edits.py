@@ -378,9 +378,57 @@ def test_finalize_applies_and_gates_clean(capsys):
     assert "voice-warning" not in capsys.readouterr().err
 
 
+def test_finalize_accepts_voice_correction_and_preserves_metadata(capsys):
+    author = _author("**The check misses null.**", "**Missing fallback.**")
+    original = author["comments"][0]
+    original.update(end_line=3, quote="if value:", confidence=94)
+    replacement = "**Null bypasses the check.**"
+    edits = _fence(
+        {
+            "summary": "Null bypasses validation.",
+            "decisions": [
+                {"index": 0, "action": "keep", "body": replacement, "path": "stray.py"},
+                {"index": 1, "action": "keep"},
+            ],
+        }
+    )
+    final = apply_edits.finalize(author, edits)
+    assert final["comments"] == [{**original, "body": replacement}, author["comments"][1]]
+    assert original["body"] == "**The check misses null.**"
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("correction", "reason"),
+    [
+        ({}, "opens with forbidden prefix 'The'"),
+        ({"body": "**This still misses null.**"}, "opens with forbidden prefix 'This'"),
+        ({"body": "Null still bypasses the check — add a guard."}, "contains em dash"),
+        ({"body": "Null bypasses the check.\n\n- Add a guard."}, "has a single bullet"),
+        ({"body": "Null bypasses the check from Slice 2."}, "contains task-scoped ref"),
+        ({"body": "Null bypasses `a &lt; b`."}, "HTML-escapes"),
+        ({"body": "   "}, "replacement is blank"),
+    ],
+)
+def test_finalize_drops_unfixed_or_invalid_correction(capsys, correction, reason):
+    author = _author("**Missing fallback.**", "**The check misses null.**")
+    edits = _fence(
+        {
+            "summary": "Null bypasses validation.",
+            "decisions": [
+                {"index": 0, "action": "keep"},
+                {"index": 1, "action": "keep", **correction},
+            ],
+        }
+    )
+    final = apply_edits.finalize(author, edits)
+    assert final["comments"] == author["comments"][:1]
+    assert f"voice-drop: dropped finding: comments[1].body {reason}" in capsys.readouterr().err
+
+
 def test_finalize_posts_despite_cosmetic_voice_miss_in_summary(capsys):
     # A cosmetic voice miss (em dash) must not discard a review that found a real
-    # bug; it posts with a stderr warning instead. Style is polished, not gated.
+    # bug; the summary still posts with a stderr warning instead.
     author = _author("**Sharp.** It throws on null.")
     edits = _fence(
         {
@@ -566,3 +614,17 @@ def test_post_author_fallback_composes_with_the_voice_warning(tmp_path):
     assert "voice-warning" in result.stderr
     assert "warning=editor-bypassed" in result.stderr
     assert "editorial" in json.loads(result.stdout)["summary"].lower()
+
+
+@pytest.mark.parametrize("bypass", [False, True])
+def test_cli_filters_voice_violations_even_without_usable_verifier_output(tmp_path, bypass):
+    author = _author("**Missing fallback.**", "**The check misses null.**")
+    edits = _miscounting_edits(2) if bypass else None
+    flags = ["--on-editor-error", "post-author"] if bypass else []
+    result = _run_main(tmp_path, author, edits, *flags)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["comments"] == author["comments"][:1]
+    assert "voice-drop: dropped finding: comments[1].body opens with forbidden prefix 'The'" in (
+        result.stderr
+    )
+    assert ("warning=editor-bypassed" in result.stderr) == bypass
