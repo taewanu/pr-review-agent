@@ -164,6 +164,16 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
         )
     if scenario == "council":
         original = good["comments"][0]
+        diff = (
+            "diff --git a/src/main.py b/src/main.py\n"
+            "--- a/src/main.py\n+++ b/src/main.py\n@@ -42 +42 @@\n-sync(row)\n+show(row)\n"
+        )
+        changed_path = {
+            "path": "src/main.py",
+            "side": "new",
+            "line": 42,
+            "reason": "Showing the row without syncing leaves the rank stale.",
+        }
         (tmp_path / "code-2").write_text(
             _fenced(
                 {
@@ -181,7 +191,9 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
                 {
                     "summary": "Verified findings.",
                     "decisions": [
-                        {"index": index, "action": "drop" if index == 1 else "keep"}
+                        {"index": index, "action": "drop"}
+                        if index == 1
+                        else {"index": index, "action": "keep", "changed_path": changed_path}
                         for index in range(3)
                     ],
                 }

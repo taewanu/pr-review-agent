@@ -29,7 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from diff_paths import parse_diff_path  # noqa: E402
 
-HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
 FORBIDDEN_COMBOS: frozenset[tuple[str, str]] = frozenset(
     {("important", "polish"), ("pre_existing", "intent")}
@@ -42,6 +42,8 @@ class _DiffLine:
     new_lineno: int | None = None  # new-file line number for an added/context line
     new_path: str | None = None  # new path, set on the `+++ b/` header
     hunk: tuple[int, int] | None = None  # (start, count), set on a `@@` header
+    removed_lineno: int | None = None
+    old_path: str | None = None
 
 
 def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
@@ -52,12 +54,14 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
     line-numbered input). Added and context lines carry a `new_lineno`; deleted
     lines and all headers do not, so a `+++` header is never read as an added
     line."""
-    current_path: str | None = None
     new_lineno: int | None = None
+    old_lineno: int | None = None
+    has_header = False
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            current_path = None
             new_lineno = None
+            old_lineno = None
+            has_header = False
             yield _DiffLine(line)
             continue
         # The new path comes off the `+++ b/` header, which precedes the file's
@@ -65,11 +69,12 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
         # line can itself read `+++ b/…`; the header-zone gate tells them apart.
         if new_lineno is None:
             new_path = parse_diff_path(line, "b/")
-            if new_path is not None:
-                current_path = new_path
-                yield _DiffLine(line, new_path=current_path)
+            old_path = parse_diff_path(line, "a/")
+            if new_path is not None or old_path is not None:
+                has_header = True
+                yield _DiffLine(line, new_path=new_path, old_path=old_path)
                 continue
-        if current_path is None:
+        if not has_header:
             yield _DiffLine(line)
             continue
         m = HUNK_RE.match(line)
@@ -77,11 +82,17 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
             start = int(m.group("start"))
             count = int(m.group("count")) if m.group("count") else 1
             new_lineno = start
+            old_lineno = int(m.group("old_start"))
             yield _DiffLine(line, hunk=(start, count))
             continue
         if new_lineno is not None and line.startswith(("+", " ")):
             yield _DiffLine(line, new_lineno=new_lineno)
             new_lineno += 1
+            if old_lineno is not None and line.startswith(" "):
+                old_lineno += 1
+        elif old_lineno is not None and line.startswith("-"):
+            yield _DiffLine(line, removed_lineno=old_lineno)
+            old_lineno += 1
         else:
             yield _DiffLine(line)
 
@@ -90,12 +101,20 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
+    changed_lines: set[tuple[str, str, int]] = field(default_factory=set)
 
     @classmethod
     def parse(cls, text: str) -> "Diff":
         d = cls()
         current_path: str | None = None
+        old_path: str | None = None
         for dl in _iter_diff_lines(text):
+            if dl.raw.startswith("diff --git "):
+                current_path = old_path = None
+            if dl.old_path is not None:
+                old_path = dl.old_path
+            if dl.removed_lineno is not None and old_path is not None:
+                d.changed_lines.add((old_path, "old", dl.removed_lineno))
             if dl.new_path is not None:
                 current_path = dl.new_path
                 d.hunks.setdefault(current_path, [])
@@ -108,6 +127,8 @@ class Diff:
                     d.hunks[current_path].append((start, start + count - 1))
             elif dl.new_lineno is not None:
                 d.lines[current_path].append((dl.new_lineno, dl.raw[1:]))
+                if dl.raw.startswith("+"):
+                    d.changed_lines.add((current_path, "new", dl.new_lineno))
         return d
 
     def match_quote(self, path: str, quote: str) -> list[int]:
@@ -136,19 +157,25 @@ class Diff:
 LINE_NUM_SEP = "│"  # U+2502, distinct from a `|` inside code
 
 
-def numbered_diff(text: str) -> str:
+def numbered_diff(text: str, *, include_removed: bool = False) -> str:
     """Prefix each new-side line with its new-file line number (ADR 0018, layer A).
 
     The agent reads `line` off the leading number instead of counting hunk lines.
-    Only new-side lines (added and context) are numbered; deleted lines and all
-    headers have no number, so the `+++` header is never read as an added line.
-    The number is right-aligned to the widest in the diff."""
-    lines = list(_iter_diff_lines(text))
-    width = max((len(str(dl.new_lineno)) for dl in lines if dl.new_lineno is not None), default=1)
+    Added and context lines always use new-file numbers. With include_removed,
+    removed lines use old-file numbers. Headers are never numbered."""
+    lines = [
+        (
+            dl.removed_lineno
+            if include_removed and dl.removed_lineno is not None
+            else dl.new_lineno,
+            dl.raw,
+        )
+        for dl in _iter_diff_lines(text)
+    ]
+    width = max((len(str(number)) for number, _ in lines if number is not None), default=1)
     return "".join(
-        f"{('' if dl.new_lineno is None else str(dl.new_lineno)).rjust(width)}"
-        f"{LINE_NUM_SEP}{dl.raw}\n"
-        for dl in lines
+        f"{('' if number is None else str(number)).rjust(width)}{LINE_NUM_SEP}{line}\n"
+        for number, line in lines
     )
 
 

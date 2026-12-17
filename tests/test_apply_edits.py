@@ -650,7 +650,11 @@ def _run_main(
 ) -> subprocess.CompletedProcess[str]:
     author_path = tmp_path / "author.json"
     author_path.write_text(json.dumps(author))
-    argv = ["python3", str(APPLY_PATH), "--author", str(author_path), *flags]
+    diff = tmp_path / "diff.txt"
+    diff.write_text(
+        "--- a/trigger.py\n+++ b/trigger.py\n@@ -4,2 +8,2 @@\n-removed()\n+added()\n context()\n"
+    )
+    argv = ["python3", str(APPLY_PATH), "--author", str(author_path), "--diff", str(diff), *flags]
     if isinstance(edits_raw, str):
         edits_path = tmp_path / "edits.txt"
         edits_path.write_text(edits_raw)
@@ -663,11 +667,20 @@ def _run_main(
     return subprocess.run(argv, capture_output=True, text=True)
 
 
+def _changed_path(side="new", line=8, path="trigger.py", reason="Controls the outcome."):
+    return {"side": side, "line": line, "path": path, "reason": reason}
+
+
 def test_main_accepts_multiple_edits_flags(tmp_path):
     author = _author("**A.** one", "**B.** two")
     author["comments"][0]["finder"] = "code"
     author["comments"][1]["finder"] = "intent"
-    e0 = _fence({"summary": "Bug A.", "decisions": [{"index": 0, "action": "keep"}]})
+    e0 = _fence(
+        {
+            "summary": "Bug A.",
+            "decisions": [{"index": 0, "action": "keep", "changed_path": _changed_path()}],
+        }
+    )
     e1 = _fence({"summary": "Bug B.", "decisions": [{"index": 1, "action": "drop"}]})
     result = _run_main(tmp_path, author, [e0, e1])
     assert result.returncode == 0, result.stderr
@@ -682,8 +695,13 @@ def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
         {
             "summary": "Two findings confirmed.",
             "decisions": [
-                {"index": 0, "action": "keep", "body": {"text": "Null bypasses validation."}},
-                {"index": 1, "action": "keep", "body": []},
+                {
+                    "index": 0,
+                    "action": "keep",
+                    "body": {"text": "Null bypasses validation."},
+                    "changed_path": _changed_path(),
+                },
+                {"index": 1, "action": "keep", "body": [], "changed_path": _changed_path()},
             ],
         }
     )
@@ -691,6 +709,37 @@ def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["comments"] == author["comments"][1:]
     assert "voice-drop: dropped finding: comments[0].body" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {"path": "trigger.py"},
+        _changed_path(line=True),
+        _changed_path(line=9),
+        _changed_path(side="old", line=5),
+        _changed_path(side="old", line=8),
+        _changed_path(path="unchanged.py"),
+        _changed_path(reason="  "),
+    ],
+)
+def test_cli_drops_unsubstantiated_keeps_without_dropping_other_findings(tmp_path, invalid):
+    author = _author("**Unsupported bug.**", "**Removed guard breaks requests.**")
+    edits = _fence(
+        {
+            "summary": "Unsupported bug is present.",
+            "decisions": [
+                {"index": 0, "action": "keep", "changed_path": invalid},
+                {"index": 1, "action": "keep", "changed_path": _changed_path(side="old", line=4)},
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--on-editor-error", "post-author")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][1:]}
+    assert "editor-drop: finding 0 has no valid changed-path evidence" in result.stderr
+    assert "editor-bypassed" not in result.stderr
 
 
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):

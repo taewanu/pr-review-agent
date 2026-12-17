@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import merge_findings  # noqa: E402
 import verifier_prompt  # noqa: E402
 import voice  # noqa: E402
+from anchor_findings import Diff  # noqa: E402
 
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 
@@ -45,16 +46,32 @@ class ApplyError(Exception):
         super().__init__(message)
 
 
+class ChangedPath(BaseModel):
+    path: str
+    side: Literal["new", "old"]
+    line: StrictInt = Field(gt=0)
+    reason: str
+
+
 class EditDecision(BaseModel):
     index: int
     action: Literal["keep", "drop"]
     body: str | None = None
     merge_indices: list[StrictInt] = Field(default_factory=list)
+    changed_path: ChangedPath | None = None
 
     @field_validator("body", mode="before")
     @classmethod
     def ignore_non_string_body(cls, value: object) -> str | None:
         return value if isinstance(value, str) else None
+
+    @field_validator("changed_path", mode="before")
+    @classmethod
+    def ignore_invalid_changed_path(cls, value: object) -> ChangedPath | None:
+        try:
+            return ChangedPath.model_validate(value)
+        except ValidationError:
+            return None
 
 
 class EditorPayload(BaseModel):
@@ -132,7 +149,9 @@ def _voice_checked_comment(
     return None
 
 
-def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dict:
+def apply_edits(
+    author: dict, edits: EditorPayload | list[EditorPayload], *, diff: Diff | None = None
+) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
     Accepts either one Verifier payload or a list of per-Finder-type Verifier
@@ -190,12 +209,24 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
                 merged_indices.add(duplicate)
     survivors = []
     dropped = []
-    voice_dropped = set()
+    gate_dropped = set()
     for i, comment in enumerate(comments):
         decision = by_index[i]
         if decision.action == "drop":
             dropped.append(i)
             continue
+        if diff is not None:
+            evidence = decision.changed_path
+            if (
+                evidence is None
+                or not evidence.reason.strip()
+                or (evidence.path, evidence.side, evidence.line) not in diff.changed_lines
+            ):
+                print(
+                    f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
+                )
+                gate_dropped.add(i)
+                continue
         checked = _voice_checked_comment(
             comment, i, decision.body, merged=bool(decision.merge_indices)
         )
@@ -212,19 +243,19 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
                 checked = {**checked, "description_only": True}
             survivors.append(checked)
         else:
-            voice_dropped.add(i)
+            gate_dropped.add(i)
     if dropped:
         # Use the prefix log_degradation_warnings forwards on success.
         print(
             f"editor-drop: dropped {len(dropped)} finding(s) at author index(es) {dropped}",
             file=sys.stderr,
         )
-    if voice_dropped:
+    if gate_dropped:
         # A batch's free-text summary can mention any finding it voted to keep.
         batches = [
             b
             for b in batches
-            if all(d.index not in voice_dropped for d in b.decisions)
+            if all(d.index not in gate_dropped for d in b.decisions)
             and (not survivors or any(d.action == "keep" for d in b.decisions))
         ]
     return {"summary": _combine_summaries(batches), "comments": survivors}
@@ -237,13 +268,13 @@ def _check_summary(summary: str, *, check_fidelity: bool) -> None:
         print(f"voice-warning: posting despite {'; '.join(style)}", file=sys.stderr)
 
 
-def finalize(author: dict, edits_raw: str | list[str] | None) -> dict:
+def finalize(author: dict, edits_raw: str | list[str] | None, *, diff: Diff | None = None) -> dict:
     """Return the gated final payload.
 
     With Verifier output (one raw string or a list of per-Finder raw strings),
     apply the decisions and check the Verifier-authored summary for fidelity.
     Otherwise, filter the Finder draft the same way. Omit any summary that
-    could describe a voice-dropped comment.
+    could describe a comment dropped by a gate.
     """
     if edits_raw is None or edits_raw == []:
         comments = author.get("comments", [])
@@ -260,7 +291,7 @@ def finalize(author: dict, edits_raw: str | list[str] | None) -> dict:
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
-    final = apply_edits(author, parsed)
+    final = apply_edits(author, parsed, diff=diff)
     _check_summary(final["summary"], check_fidelity=True)
     return final
 
@@ -304,6 +335,7 @@ def append_editor_bypass_note(payload: dict) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, help="path to the author payload JSON")
+    parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
     parser.add_argument(
         "--edits",
         action="append",
@@ -331,8 +363,11 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    if args.edits and args.diff is None:
+        parser.error("--diff is required with --edits")
     author = json.loads(Path(args.author).read_text())
     edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
+    diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
 
     def emit(payload: dict) -> int:
         truncated = args.truncated_count
@@ -345,7 +380,7 @@ def main() -> int:
         return 0
 
     try:
-        return emit(finalize(author, edits_raw))
+        return emit(finalize(author, edits_raw, diff=diff))
     except ApplyError as exc:
         # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:
