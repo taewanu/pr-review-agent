@@ -163,25 +163,32 @@ def test_large_prompt_is_sent_in_one_stdin_event_not_in_argv(base):
 
 
 @darwin_only
-def test_the_clones_root_customizations_are_removed_before_agy_runs(base):
+def test_agy_strips_only_its_private_copy_and_leaves_the_shared_clone_unchanged(base):
     clone = base / "clone"
     for d in (".agents", ".AGENT", "_agents", "_agent", "sub/.agents"):
         (clone / d).mkdir(parents=True)
         (clone / d / "hooks.json").write_text("{}")
     for f in ("GEMINI.md", "agents.md", "sub/GEMINI.md"):
         (clone / f).write_text("planted")
+    (clone / ".pr-review-diff-numbered.txt").write_text("diff supplied by the daemon")
+    (clone / "linked").symlink_to("sub/GEMINI.md")
     result, _ = _run_agent(base, clone=clone)
     assert result.returncode == 0, result.stderr
     (call,) = _calls(base)
+    assert Path(call["cwd"]) != clone
+    assert not Path(call["cwd"]).exists()
     assert call["tree"] == [
+        ".pr-review-diff-numbered.txt",
         ".pr-review-raw.txt",
         ".pr-review-raw.txt.events",
-        ".pr-review-raw.txt.stderr",
         ".pr-review-raw.txt.system.md",
+        "linked",
         "prompt.txt",
         "sub",
     ]
-    # agy reads no subfolder, so those stay for the code role to read.
+    for d in (".agents", ".AGENT", "_agents", "_agent"):
+        assert (clone / d / "hooks.json").read_text() == "{}"
+    assert (clone / "GEMINI.md").read_text() == (clone / "agents.md").read_text() == "planted"
     assert (clone / "sub" / "GEMINI.md").exists() and (clone / "sub" / ".agents").exists()
 
 

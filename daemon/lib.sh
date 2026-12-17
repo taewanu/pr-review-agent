@@ -1125,9 +1125,8 @@ AGY_SETTINGS='{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox
 # strip_agy_customizations <clone>
 # agy loads rules, skills, agents, plugins, hooks, and MCP servers from these
 # names at the workspace root, with no switch to stop it, and runs the hooks
-# outside its sandbox, so the PR's copies go before every call. It reads no
+# outside its sandbox, so remove them from agy's private copy. It reads no
 # subfolder and no parent past the repository root, which the clone root is.
-# Roles share the clone and race here, so success is judged by a second look.
 strip_agy_customizations() {
   local names=(\( -iname .agents -o -iname .agent -o -iname _agents -o -iname _agent
     -o -iname AGENTS.md -o -iname GEMINI.md \))
@@ -1162,7 +1161,6 @@ run_agent_agy() {
       return 1
       ;;
   esac
-  strip_agy_customizations "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
@@ -1182,13 +1180,22 @@ run_agent_agy() {
   traps="$(trap -p INT TERM)"
   trap 'rm -rf "$run"; exit 130' INT
   trap 'rm -rf "$run"; exit 143' TERM
+  if ! { cp -RP "$workdir" "$run/workspace" && strip_agy_customizations "$run/workspace"; }; then
+    log_err "run_agent: could not prepare the private agy workspace"
+    rm -rf "$run"
+    trap - INT TERM
+    eval "$traps"
+    return 1
+  fi
   here="$(dirname "${BASH_SOURCE[0]}")"
   # Events go to a file the formatter follows, not a pipe, for the reason
   # run_agent_codex gives; the group kill reaches commands in their own groups.
-  TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
-    TMPDIR="$run/tmp/" agy --print= --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
-    --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json \
-    <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
+  (
+    cd "$run/workspace" || exit 1
+    TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
+      TMPDIR="$run/tmp/" agy --print= --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+      --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json
+  ) <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
   python3 "$here/agy_exec.py" format --events "$raw.events" --while-pid "$pid" \
     --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" || format_rc=$?

@@ -92,7 +92,7 @@ With `REVIEW_HARNESS=agy` in `.env`, agent calls default to the Antigravity CLI 
 - **Roles:** each role runs as its own `agy` process, holding one slot of `CLAUDE_SLOT_POOL_SIZE`.
 - **Your agy settings:** each call runs with a private `HOME` that holds only a link to your login keychain, so none of your agy settings, permission rules, skills, hooks, or MCP servers load.
 - **Sandbox:** the Code Finder and Verifier use the built-in tools without shell commands. Other roles' shell commands can read the per-PR clone and system paths, write only a private temp directory, and reach no network; `/tmp` and `/var/tmp` are denied. The built-in file tools cannot write or read outside the clone, and the URL and MCP tools are denied.
-- **Your repo's `AGENTS.md` and `GEMINI.md`:** agy loads them as instructions, along with the `.agents/` folder, whose hooks run outside its sandbox, and has no setting to stop it. Before each call the daemon therefore deletes `AGENTS.md`, `GEMINI.md`, `.agents/`, `.agent/`, `_agents/`, and `_agent/` from the clone's root, so under agy the `code` role judges the change against `CLAUDE.md` and the ADRs only.
+- **Your repo's `AGENTS.md` and `GEMINI.md`:** agy loads them as instructions, along with the `.agents/` folder, whose hooks run outside its sandbox, and has no setting to stop it. Before each call the daemon removes `AGENTS.md`, `GEMINI.md`, `.agents/`, `.agent/`, `_agents/`, and `_agent/` from a private copy of the clone. Other harnesses still see the original checkout.
 - **Temp directories:** as under Codex, the daemon refuses a per-PR clone under `/tmp` or `/var/tmp`.
 
 ## The `review` check
