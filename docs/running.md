@@ -35,7 +35,7 @@ On a fresh `.env`, `run.sh` offers it at the first start in a terminal. A manual
 bash bin/setup-model.sh
 ```
 
-Use Up/Down (or `j`/`k`) to move and Enter to select. The current value is highlighted when it is still available. For the Code Finder council, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order. An existing council is preselected; clear every selection to use only the review model.
+Use Up/Down (or `j`/`k`) to move and Enter to select. The current value is highlighted when it is still available. At the Code Finder council step, use only the review model, keep the existing council, or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
 
 Without a large enough interactive terminal, fixed choices use numbered lists and Enter accepts the value shown in brackets. For the council, enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
 
