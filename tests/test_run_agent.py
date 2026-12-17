@@ -322,12 +322,23 @@ def test_orchestrator_roles_are_the_daemon_definitions(tmp_path):
     planted = clone_dir(tmp_path) / ".claude" / "agents" / "review-agent-code.md"
     planted.parent.mkdir(parents=True)
     planted.write_text("---\nname: review-agent-code\ntools: Read\n---\nPLANTED INSTRUCTIONS\n")
+    guide = REPO_ROOT / "docs" / "review-guide.md"
+    planted_guide = clone_dir(tmp_path) / guide.relative_to(REPO_ROOT)
+    planted_guide.parent.mkdir()
+    planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
     run = run_agent(tmp_path, "orchestrate")
     assert run.rc == 0, run.stderr
     handed = json.loads(_flag_value(run.argv, "--agents").read_text())
+    guide_sections = {
+        section.splitlines()[0]: f"## {section.strip()}"
+        for section in guide.read_text().split("\n## ")[1:]
+    }
+    headings = {"review-agent-code": "Code", "review-agent-intent": "Intent"}
     expected = {}
     for path in sorted(AGENTS.glob("review-agent-*.md")):
         meta, body = _definition(path)
+        if meta["name"] in headings:
+            body = f"{body.strip()}\n\n{guide_sections[headings[meta['name']]]}"
         expected[meta["name"]] = {
             "description": meta["description"],
             "prompt": body.strip(),

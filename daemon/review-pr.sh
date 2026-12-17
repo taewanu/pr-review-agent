@@ -474,6 +474,7 @@ HEAD_REPO_NAME="$(jq -r '.headRepository.name' <<<"$meta")"
 HEAD_REF="$(jq -r '.headRefName' <<<"$meta")"
 HEAD_OID="$(jq -r '.headRefOid' <<<"$meta")"
 BASE_REF="$(jq -r '.baseRefName // empty' <<<"$meta")"
+BASE_OID="$(jq -r '.baseRefOid // empty' <<<"$meta")"
 HEAD_REPO="${HEAD_REPO_OWNER}/${HEAD_REPO_NAME}"
 # Base URL for status-comment SHA/scope links (#102). Target the HEAD repo where
 # HEAD_OID lives so links resolve on fork PRs, the same rule the finding blob
@@ -748,6 +749,18 @@ fi
 # Line-numbered diff for the agents (ADR 0018, layer A).
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
+GUIDANCE_BASENAME=".pr-review-guidance.json"
+if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+  python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
+  >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+fi
+
 # Post (or reuse) the durable status comment before the multi-minute review, so
 # the operator sees the PR is being looked at and the scope being read (#60).
 # Scope comes from the same diff: file list plus commit range (full PR first,
@@ -825,9 +838,7 @@ fi
 # can push this further. Under Shape C (#299) this bounds the whole orchestrator
 # session, not one role: the roles run in parallel inside it, so the budget is
 # still sized to the slowest role plus the orchestrator's own dispatch overhead,
-# and the CLI offers no per-subagent cap to restore the per-role bound. A role's
-# payload written before the timeout survives it (see the orchestrator exit
-# handling below).
+# and the CLI offers no per-subagent cap to restore the per-role bound.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
 # Global claude_slot pool size (ADR 0023 revision): resolve from env, then
@@ -892,7 +903,7 @@ if [[ "$REVIEW_HARNESS" == codex ]]; then
     role_label="${LENS_LABELS[$role_i]}"
     role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
     print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
-      "$(basename "${LENS_RAW_FILES[$role_i]}")" >"$role_prompt"
+      "$(basename "${LENS_RAW_FILES[$role_i]}")" "$GUIDANCE_BASENAME" >"$role_prompt"
     role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
     role_i=$((role_i + 1))
   done
@@ -913,7 +924,7 @@ else
       # shellcheck disable=SC2016  # the backticks are a markdown code span in the prompt, not a command substitution
       printf -- '--- Role %d: agent type `review-agent-%s` ---\n' "$((role_i + 1))" "$role_label"
       printf 'BEGIN TASK PROMPT\n'
-      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" "$role_raw_basename"
+      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" "$role_raw_basename" "$GUIDANCE_BASENAME"
       printf 'END TASK PROMPT\n\n'
       role_i=$((role_i + 1))
     done
@@ -944,24 +955,12 @@ else
   ) || orch_rc=$?
 fi
 
-# A bad orchestrator exit is not fatal by itself: a role that finished writing
-# its payload before a timeout still counts, exactly as a surviving lens did
-# under the process fan-out. The per-role check logs what is missing, and
-# merge_findings.py rolls a total loss up to all-lenses-failed (ADR 0023).
-if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" ]]; then
-  log_info "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s; continuing with whatever payloads landed"
-elif [[ "$orch_rc" -ne 0 ]]; then
-  log_info "${orch_stage} exited ${orch_rc}; continuing with whatever payloads landed"
-fi
 role_i=0
 while [[ "$role_i" -lt "$role_count" ]]; do
   # Ensure the file exists before merge reads it: a role that never landed its
   # payload (timeout, subagent failure) leaves nothing, and merge_findings.py
   # crashes on a missing path where it tolerates an empty one (ADR 0023).
   [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
-  if [[ ! -s "${LENS_RAW_FILES[$role_i]}" ]]; then
-    log_info "${LENS_LABELS[$role_i]} role produced no payload; continuing without it"
-  fi
   role_i=$((role_i + 1))
 done
 
@@ -987,14 +986,30 @@ log_step "merging role findings"
 # the orchestrator transcript, so merge probes it; a pause it writes reaches the
 # failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
 # resume time rather than the default promise of a retry next cycle.
-if ! merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-  "${LENS_RAW_FILES[@]}"; then
+merge_rc=0
+merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+  "${LENS_RAW_FILES[@]}" || merge_rc=$?
+if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" && "$MERGE_CATEGORY" != session-limit ]]; then
+  log_failure review-timeout "$PR_URL" "$HEAD_OID" "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s"
+  exit 1
+fi
+if [[ "$merge_rc" -ne 0 ]]; then
   log_failure "$MERGE_CATEGORY" "$PR_URL" "$HEAD_OID" "merge_findings.py exited non-zero"
   exit 1
 fi
-# The merge succeeded, but its stderr may still carry quality-degradation
-# warnings (a lens skipped, findings dropped); forward them before cleanup
-# deletes the scratch dir, or a broken lens stays invisible forever (#196).
+if [[ "$orch_rc" -ne 0 ]]; then
+  log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "${orch_stage} exited ${orch_rc}"
+  exit 1
+fi
+if [[ "$REVIEW_HARNESS" == claude && -s "$ORCH_RAW" ]]; then
+  for role_label in "${LENS_LABELS[@]}"; do
+    if grep -Eq -- "^[[:space:]]*([-*][[:space:]]+)?${role_label}:[[:space:]]+failed([^[:alnum:]_]|$)" "$ORCH_RAW"; then
+      log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "orchestrator reported $role_label role failed"
+      exit 1
+    fi
+  done
+fi
+# A valid merge can still warn about individual findings it dropped (#196).
 log_degradation_warnings "$EXTRACT_ERR"
 # Surfaced in the posted summary (ADR 0023), not just this stderr log: a
 # healthy multi-lens union clearing the cap is not an error, so the count
@@ -1007,15 +1022,12 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # Skipped on a zero-finding draft; apply_edits.py still runs the voice gate.
 # SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then
 # posts the merged, gated draft directly.
-# --on-editor-error post-author: an unusable Verifier result posts the merged
-# author draft with a bypass note instead of discarding a review that already
-# passed generation (#258).
-EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT" --on-editor-error post-author)
+EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   VERIFIER_BATCHES_FILE="$SCRATCH/.pr-review-verifier-batches.tsv"
   verifier_prompt_args=(
     --author "$AUTHOR_FILE"
-    --diff "$NUMBERED_FILE"
+    --diff "$SCRATCH/$NUMBERED_BASENAME"
     --out-dir "$SCRATCH"
     --prefix ".pr-review-verifier-prompt"
   )
@@ -1046,6 +1058,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     fi
     if [[ ! -s "$batch_raw" ]]; then
       log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) produced no output"
+      exit 1
+    fi
+    if [[ "$edit_rc" -ne 0 ]]; then
+      log_failure "$FAIL_EDIT_AGENT" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) exited ${edit_rc}"
       exit 1
     fi
     EDIT_ARGS+=(--edits "$batch_raw")
