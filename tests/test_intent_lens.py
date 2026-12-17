@@ -75,7 +75,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     run_agent() {{
       case "$6" in
         review-agent-code)
-          if rg --hidden 'private-pr-description|private-linked-issue' .; then
+          if grep -rqE 'private-pr-description|private-linked-issue' .; then
             return 1
           fi
           printf '%s' code >"$4"
@@ -84,7 +84,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
           if [[ "$3" == "$PWD/"* ]]; then
             return 1
           fi
-          rg -q private-pr-description "$3" && rg -q private-linked-issue "$3" || return 1
+          grep -q private-pr-description "$3" && grep -q private-linked-issue "$3" || return 1
           printf '%s' intent >"$4"
           ;;
       esac
