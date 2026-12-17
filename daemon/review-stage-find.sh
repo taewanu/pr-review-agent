@@ -34,6 +34,7 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
   fi
 fi
 log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER risky_paths=$risky_path_count semgrep_rules=$semgrep_rule_count model_risky=$model_risky"
+ui_event route --detail "$route" --risky "$PR_RISKY" --security "$RUN_SECURITY_FINDER"
 if [[ "$PR_KIND" == tidying ]]; then
   ROUTE_VERDICT="prose-only"
 else

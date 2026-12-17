@@ -64,6 +64,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
       slot="$(acquire_claude_slot editor)"
       cd "$SCRATCH"
       rc=0
+      PRA_UI_AGENT_NAME="verifier-$batch_finder"
       run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
         editor review-agent-editor ||
         rc=$?

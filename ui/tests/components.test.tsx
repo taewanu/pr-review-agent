@@ -1,0 +1,105 @@
+import React, { act } from 'react';
+import assert from 'node:assert/strict';
+import { afterEach, test } from 'node:test';
+import { cleanup, render } from 'ink-testing-library';
+import { Menu, Field, useTerminalSize } from '../components/primitives.js';
+import { Text } from 'ink';
+import { Home } from '../screens/home.js';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+afterEach(async () => {
+  await act(async () => cleanup());
+});
+
+async function mount(tree: React.ReactElement) {
+  let app!: ReturnType<typeof render>;
+  await act(async () => {
+    app = render(tree);
+  });
+  return app;
+}
+
+async function press(app: ReturnType<typeof render>, input: string) {
+  await act(async () => app.stdin.write(input));
+}
+
+test('menu arrows wrap and Enter submits exactly the visible selection', async () => {
+  let selected = '';
+  const app = await mount(
+    <Menu
+      items={[
+        { label: 'First', value: 'a' },
+        { label: 'Second', value: 'b' },
+      ]}
+      onSelect={(value) => {
+        selected = value;
+      }}
+    />,
+  );
+  await press(app, '\x1b[A');
+  assert.match(app.lastFrame() ?? '', /› Second/);
+  await press(app, '\r');
+  assert.equal(selected, 'b');
+});
+
+test('editing preserves Unicode and Ctrl+U clears without submitting', async () => {
+  let submitted = '';
+  const app = await mount(
+    <Field
+      label="Model"
+      value="이름"
+      onSubmit={(value) => {
+        submitted = value;
+      }}
+    />,
+  );
+  await press(app, '\x7f');
+  await press(app, '모델');
+  await press(app, '\r');
+  assert.equal(submitted, '이모델');
+  await press(app, '\x15');
+  await press(app, 'new');
+  await press(app, '\r');
+  assert.equal(submitted, 'new');
+});
+
+test('live polling cannot start from the home screen without confirmation', async () => {
+  let started = false;
+  const app = await mount(
+    <Home
+      onRun={() => {
+        started = true;
+      }}
+      onSetup={() => {}}
+      onQuit={() => {}}
+    />,
+  );
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  assert.equal(started, false);
+  assert.match(app.lastFrame() ?? '', /reviews every open non-draft PR/);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  assert.equal(started, true);
+});
+
+test('terminal dimensions react to resize without keyboard input and release listeners', async () => {
+  function Size() {
+    const { columns, rows } = useTerminalSize();
+    return (
+      <Text>
+        {columns}x{rows}
+      </Text>
+    );
+  }
+  const app = await mount(<Size />);
+  assert.match(app.lastFrame() ?? '', /100x24/);
+  await act(async () => {
+    Object.defineProperties(app.stdout, { columns: { value: 40 }, rows: { value: 24 } });
+    app.stdout.emit('resize');
+  });
+  assert.match(app.lastFrame() ?? '', /40x24/);
+  await act(async () => app.unmount());
+  assert.equal(app.stdout.listenerCount('resize'), 0);
+});
