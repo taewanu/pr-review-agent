@@ -208,25 +208,15 @@ def check_text(
     return violations
 
 
-# Artifact types. Each names a posted surface whose voice rule set this module
-# owns, so a call site validates by artifact and never re-assembles the flags
-# itself. SUMMARY / INLINE_COMMENT / REPLY_BODY mirror ADR 0010 §4; RESOLUTION_STAMP
-# is the later fix-rationale surface (resolve_threads.py), folded in here so no
-# posting path assembles voice flags on its own.
+# Choose rules by artifact so callers don't assemble their own flags.
 SUMMARY = "summary"
 INLINE_COMMENT = "inline-comment"
 REPLY_BODY = "reply-body"
 RESOLUTION_STAMP = "resolution-stamp"
 
-# The per-artifact rule matrix: the opener set, whether a bold or italic lead is
-# peeled before the opener scan, and whether the structural 2–4 bullet count
-# applies. The em dash and task-ref checks run on every artifact, so they are not
-# matrix flags. Reserialization fidelity is not here either: the post-Editor gate
-# routes it through fidelity_violations so a corruption fails the review while a
-# cosmetic miss only warns. INLINE_COMMENT and REPLY_BODY share a rule set (reply
-# bodies validate with the Inline-comment rules, ADR 0010 §4 and its #100/#106
-# amendments) but stay distinct keys, since they are distinct artifacts a future
-# divergence would split.
+# Em dash and task-ref rules apply to every artifact. Fidelity is separate
+# because corruption fails the review while a cosmetic miss only warns.
+# Reply and inline comments are distinct surfaces even when their rules match.
 _ARTIFACT_RULES: dict[str, dict[str, object]] = {
     SUMMARY: {"prefixes": FORBIDDEN_SUMMARY_PREFIXES, "strip_bold": False, "check_bullets": False},
     INLINE_COMMENT: {"prefixes": FORBIDDEN_PREFIXES, "strip_bold": True, "check_bullets": True},

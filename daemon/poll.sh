@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# poll.sh — one polling cycle. Lists open PRs across watched repos, dispatches
-# review-pr.sh for each eligible PR. daemon/run.sh drives this on the configured
-# interval (ADR 0009); this script is a single cycle and does not loop.
 
 set -euo pipefail
 
@@ -10,10 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 REPO_ROOT="$SCRIPT_DIR/.."
 
-# Session-limit backoff (#231), checked before any network call: while the
-# subscription quota is exhausted every lens fails instantly, so a cycle can only
-# re-flip each open PR's status comment to the same failure. Exit 0, not 1: a
-# quota pause is a deliberate skip, and run.sh logs a non-zero cycle as an error.
+# Skip before network calls during quota backoff: every lens would fail, and
+# retrying would only rewrite the same status. A deliberate skip is not an error.
 if PAUSE_UNTIL="$(session_pause_active)"; then
   log_info "session limit pause active, polling resumes at $(format_clock_time "$PAUSE_UNTIL")"
   exit 0
@@ -25,25 +20,17 @@ for cmd in gh jq python3 openssl curl; do
     exit 1
   fi
 done
-# App identity (ADR 0036): the daemon authenticates as the App, not a gh login,
-# so a machine with no `gh auth login` is a valid deployment. What must exist is
-# the private key; the App id is validated at config load below.
 if [[ ! -r "$APP_KEY_PATH" ]]; then
   log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
   exit 1
 fi
 
 CONFIG_ERR="$(mktemp -t pr-review-poll-config.XXXXXX)"
-# Per-cycle outcome dir: each background dispatch drops an ok/fail marker so the
-# end-of-cycle summary tallies reviews without re-querying GitHub.
+# Record outcomes in workers so the summary doesn't need another GitHub query.
 CYCLE_OUTCOME_DIR="$(mktemp -d -t pr-review-cycle.XXXXXX)"
 trap 'rm -f "$CONFIG_ERR"; rm -rf "$CYCLE_OUTCOME_DIR"' EXIT
 
-# Idle-cycle collapse. A cycle is idle when it touches no PR (every watched repo
-# has no open, eligible PR). When the prior cycle was idle, suppress this cycle's
-# preamble (_LOG_QUIET) and, on a TTY, redraw one "idle (×N)" line in place rather
-# than reprint the whole block each interval. The streak persists across cycles —
-# each is a fresh poll.sh process — in the state dir.
+# Persist the idle streak because each polling cycle runs in a fresh process.
 IDLE_FILE="$(_state_dir)/idle.count"
 PRIOR_IDLE=0
 if [[ -r "$IDLE_FILE" ]]; then
@@ -59,9 +46,7 @@ if [[ "$PRIOR_IDLE" -ge 1 ]]; then
 fi
 CYCLE_DID_WORK=0
 
-# Finalize a dangling in-place "idle (×N)" line (TTY, no trailing newline left by
-# the prior cycle) with one newline before the first fresh output, so real lines
-# don't graft onto it. Self-guards, so callers can invoke it unconditionally.
+# Finish an in-place idle line before printing new output, or the lines will join.
 IDLE_LINE_PENDING=0
 if [[ "$_LOG_QUIET" -eq 1 && "$CYCLE_TTY" -eq 1 ]]; then
   IDLE_LINE_PENDING=1
@@ -89,14 +74,8 @@ MAX_PARALLEL="$(jq -r '.max_parallel' <<<"$CONFIG")"
 
 log_info "watched: ${REPOS[*]} (app: $GITHUB_APP_ID, opt-out: ${OPT_OUT_LABEL:-disabled}, parallel: $MAX_PARALLEL)"
 
-# Resolve each repo's App installation before doing work (ADR 0036 decision 4),
-# replacing the pre-App access probe. app_auth_init sets the PRA_* globals and
-# returns the installation id per repo; the bot logins it also sets are constant
-# across repos (one App, one slug). REPO_INSTALL_IDS is parallel to REPOS (macOS
-# bash 3.2 has no associative arrays); an empty slot marks a repo to skip this
-# cycle. rc=1 (not installed) is a permanent per-repo skip with a warning, not a
-# daemon-wide failure; rc=2 (could-not-check) keeps the repo so a transient error
-# doesn't drop it.
+# Keep installations in a parallel array for Bash 3.2, which lacks associative
+# arrays. An inconclusive probe must not be treated as proof the App is missing.
 log_step "resolving App installations"
 REPO_INSTALL_IDS=()
 for ri in "${!REPOS[@]}"; do
@@ -114,11 +93,8 @@ for ri in "${!REPOS[@]}"; do
   fi
 done
 
-# Review one PR and record its outcome. Run in the background under the dispatch
-# semaphore, so it owns its own state write: the per-PR state file advances only
-# on review success (atomic, ADR 0006); a failure leaves it for the next tick.
-# Always returns 0 so a failed review never aborts the tick under `set -e` when
-# the parent waits on this PID.
+# Advance dedup state only on success so failed reviews retry. Return zero so
+# waiting for a failed worker doesn't abort the tick under set -e.
 dispatch_review() {
   local owner="$1" repo_name="$2" pr_number="$3" head_sha="$4" pr_url="$5"
   shift 5
@@ -133,20 +109,14 @@ dispatch_review() {
   return 0
 }
 
-# Bounded-parallel dispatch (#92). Reviews fan out up to MAX_PARALLEL at a time;
-# review_head indexes the oldest in-flight PID so a full pool blocks on it to
-# free a slot (FIFO). macOS ships bash 3.2 with no `wait -n`, so the bound is a
-# head-index over a PID array rather than wait-any. The cap is global across
-# repos: the binding constraint is concurrent `claude -p` load, not per-repo.
+# macOS Bash 3.2 lacks wait -n; wait on workers in FIFO order. The cap spans repos
+# because total concurrent agent load is the constraint.
 review_pids=()
 review_head=0
 
 for ri in "${!REPOS[@]}"; do
   repo="${REPOS[$ri]}"
-  # Skip a repo with no resolved installation (not installed, or the probe
-  # failed this cycle). Set the per-repo installation into the PRA_* globals the
-  # wrapped gh calls below read, and warm its token once in this main shell so
-  # the substitution-bound calls (gh pr list, discover_sentinel_sha) reuse it.
+  # Warm the installation token here so calls in command substitutions reuse it.
   installation_id="${REPO_INSTALL_IDS[$ri]}"
   [[ -n "$installation_id" ]] || continue
   PRA_INSTALLATION_ID="$installation_id"
@@ -184,7 +154,6 @@ for ri in "${!REPOS[@]}"; do
       continue
     fi
 
-    # Per-PR opt-out via label. Empty OPT_OUT_LABEL disables the filter.
     if [[ -n "$OPT_OUT_LABEL" ]]; then
       has_optout="$(jq --arg label "$OPT_OUT_LABEL" \
         '[.labels[]?.name] | any(. == $label)' <<<"$pr_obj")"
@@ -194,28 +163,18 @@ for ri in "${!REPOS[@]}"; do
       fi
     fi
 
-    # First eligible PR of the cycle: this cycle is not idle. Reset the quiet gate
-    # so the work below (and the end-of-cycle tally) prints, and finalize any
-    # in-place idle line before the per-PR output starts.
     CYCLE_DID_WORK=1
     _LOG_QUIET=0
     flush_idle_line
 
-    # Reply handling runs every tick regardless of dedup — operators reply
-    # independent of HEAD changes. reply-pr.sh exits 0 cheaply when nothing
-    # to ack (one gh api call, no scratch clone). Deliberately foreground
-    # while reviews background (#198): pooling it alongside the review
-    # dispatch below would run this PR's reply and review legs concurrently,
-    # and both mutate the same threads (reply acks/resolves, the review's
-    # resolution leg stamps/resolves). The cheap no-reply case dominates,
-    # and a slow reply is bounded by the per-PR watchdog wrapping it here.
+    # Run replies regardless of SHA dedup. Keep this step in the foreground so
+    # a reply cannot race the same PR's review when both edit or resolve threads.
     if ! run_with_pr_timeout "reply-dispatch" "$pr_url" "$head_sha" \
       bash "$SCRIPT_DIR/reply-pr.sh" --app-id "$GITHUB_APP_ID" "$pr_url"; then
       log_err "reply check failed for $pr_url — continuing to review step"
     fi
 
-    # Sentinel-first dedup per ADR 0006. State file is the fallback when the
-    # reviews API is unavailable.
+    # Fall back to local state if the reviews API can't supply the sentinel.
     last_sha=""
     if sentinel_sha="$(discover_sentinel_sha "$owner" "$repo_name" "$pr_number" "$PRA_BOT_LOGIN_REST")"; then
       last_sha="$sentinel_sha"
@@ -223,8 +182,7 @@ for ri in "${!REPOS[@]}"; do
       sentinel_rc=$?
       state="$(state_read "$owner" "$repo_name" "$pr_number")"
       last_sha="$(jq -r '.last_reviewed_sha // empty' <<<"$state")"
-      # ADR 0006 Discovery step 5: API failure must not collapse to first-review
-      # when state is also empty — skip and retry on next tick instead.
+      # Retry next tick instead of assuming this is the first review when both sources fail.
       if [[ "$sentinel_rc" -eq 2 && -z "$last_sha" ]]; then
         log_info "skipped (discovery API down, no state fallback): $pr_url"
         continue
@@ -236,9 +194,6 @@ for ri in "${!REPOS[@]}"; do
     fi
 
     log_info "reviewing: $pr_url (HEAD ${head_sha:0:12})"
-    # Pass last_sha down so review-pr.sh can scope the diff to changes since
-    # the prior review's HEAD. Empty last_sha (first-review) uses the full
-    # PR diff.
     review_args=(--app-id "$GITHUB_APP_ID")
     if [[ -n "$last_sha" ]]; then
       review_args+=(--last-sha "$last_sha")
@@ -247,7 +202,6 @@ for ri in "${!REPOS[@]}"; do
     dispatch_review "$owner" "$repo_name" "$pr_number" "$head_sha" \
       "$pr_url" "${review_args[@]}" &
     review_pids+=($!)
-    # Pool full: block on the oldest in-flight review before launching the next.
     if ((${#review_pids[@]} - review_head >= MAX_PARALLEL)); then
       wait "${review_pids[review_head]}" || true
       review_head=$((review_head + 1))
@@ -255,15 +209,11 @@ for ri in "${!REPOS[@]}"; do
   done < <(jq -c '.[]' <<<"$prs_json")
 done
 
-# Drain reviews still running at the end of the cycle before reporting done, so
-# their state writes land and a slow review can't bleed into the next cycle.
+# Drain workers so their state writes land before the next cycle.
 wait
 
 if [[ "$CYCLE_DID_WORK" -eq 1 ]]; then
-  # The cycle reviewed something: clear the idle streak and close with a tally
-  # from the per-dispatch outcome markers instead of a bare "done". The grep is
-  # guarded (|| true) so an empty outcome dir can't trip `set -e` via pipefail,
-  # and branches use `if`, not `[[ ]] &&`, so a false test never exits under it.
+  # Guard grep so an empty outcome directory doesn't abort under pipefail.
   rm -f "$IDLE_FILE" 2>/dev/null || true
   ok_n=$({ grep -lx ok "$CYCLE_OUTCOME_DIR"/* 2>/dev/null || true; } | wc -l | tr -d ' ')
   fail_n=$({ grep -lx fail "$CYCLE_OUTCOME_DIR"/* 2>/dev/null || true; } | wc -l | tr -d ' ')
@@ -282,9 +232,6 @@ if [[ "$CYCLE_DID_WORK" -eq 1 ]]; then
   fi
   log_step "$cycle_summary"
 else
-  # Idle cycle: bump the streak. The first idle (prior streak 0) still showed the
-  # full preamble, so close it with one normal line; consecutive idles were quiet,
-  # so redraw a single "(×N)" line in place on a TTY, or stay silent in a log file.
   NEW_IDLE=$((PRIOR_IDLE + 1))
   mkdir -p "$(_state_dir)"
   printf '%s\n' "$NEW_IDLE" >"$IDLE_FILE" 2>/dev/null || true

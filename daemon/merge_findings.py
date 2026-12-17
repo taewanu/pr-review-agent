@@ -19,13 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_json  # noqa: E402
 from extract_json import ExtractError, ReviewPayload  # noqa: E402
 
-# Its own failure category, separate from all-lenses-failed (#231). The two look
-# identical from the outside (no lens produced a parseable payload) but mean
-# opposite things: all-lenses-failed says the agents ran and their output would
-# not parse, a pipeline defect to go debug; session-limit says the agents never
-# ran at all, an external quota with a known reset. Conflating them sends the
-# operator to the wrong place and, worse, leaves the daemon retrying every cycle
-# against a wall it cannot pass.
+# A subscription quota needs a pause, not the ordinary pipeline retry.
 SESSION_LIMIT_CATEGORY = "session-limit"
 
 # Matched from `hit your` onward: the sentinel opens with a contraction
@@ -195,21 +189,16 @@ def merge(
         payload.comments = [c.model_copy(update={"finder": label}) for c in payload.comments]
         payloads.append(payload)
     if not payloads:
-        # Every lens limited is a quota pause, not a pipeline defect (#231). The
-        # test is the sentinel on every raw, never the count of failed lenses: a
-        # real defect that broke all five would otherwise be misread as a quota
-        # hit and stop polling for hours. A lens that timed out writes an empty
-        # raw, which is not a sentinel, so a mixed run stays all-lenses-failed.
+        # Require a quota sentinel on every payload. Many failures alone could be a
+        # pipeline defect, and an empty timed-out payload isn't a quota sentinel.
         resets = [session_limit_reset(raw) for raw in raws]
         if all(reset is not None for reset in resets):
             raise ExtractError(
                 SESSION_LIMIT_CATEGORY,
                 f"all {len(raws)} lenses hit the session limit, resets {resets[0] or 'unknown'}",
             )
-        # Orchestrator dispatch (#299): the roles write only their payload
-        # files, so a quota hit leaves those empty and the sentinel lands in
-        # the orchestrator's own transcript instead. The probe is that
-        # transcript, consulted only when NO payload parsed.
+        # Roles may leave empty payload files when the quota sentinel is in the
+        # orchestrator transcript. Look there only when no payload parsed.
         if session_limit_probe is not None:
             probe_reset = session_limit_reset(session_limit_probe)
             if probe_reset is not None:
@@ -287,11 +276,8 @@ def main() -> int:
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)
         if exc.category == SESSION_LIMIT_CATEGORY:
-            # Second machine-readable line, so review-pr.sh pauses by comparing
-            # two integers. Empty value means the sentinel was there but its time
-            # was not readable; the caller falls back to a fixed interval.
-            # The reset time lives wherever the sentinel was found: the raws
-            # under per-role dispatch, the orchestrator transcript under #299.
+            # An empty reset time tells the caller to use a fixed interval. The time can
+            # come from a role payload or the orchestrator transcript.
             reset = session_limit_reset(raws[0]) if raws else None
             if reset is None and probe_text is not None:
                 reset = session_limit_reset(probe_text)
