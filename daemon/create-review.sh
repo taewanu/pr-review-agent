@@ -19,6 +19,7 @@ DROPPED_COMBO=0
 APP_ID=""
 INSTALLATION_ID=""
 APP_SLUG=""
+TOKEN_USAGE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -72,6 +73,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --app-slug)
       APP_SLUG="$2"
+      shift 2
+      ;;
+    --token-usage)
+      TOKEN_USAGE="$2"
       shift 2
       ;;
     --dry-run)
@@ -143,6 +148,9 @@ if [[ "$DROPPED_COMBO" -gt 0 ]]; then
 fi
 
 footer="$(render_review_footer "$APP_SLUG" "$HEAD_SHA")"
+if [[ -n "$TOKEN_USAGE" ]]; then
+  footer+=$'\n\n'"_${TOKEN_USAGE}_"
+fi
 
 # Dedup reads this SHA on the next tick. Use ASCII to survive GitHub sanitization
 # and omit the marker if no SHA was supplied.
