@@ -15,7 +15,7 @@ def _fenced(payload: dict) -> str:
     return f"```json\n{json.dumps(payload)}\n```\n"
 
 
-def _run_review(tmp_path: Path, scenario: str) -> subprocess.CompletedProcess:
+def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.CompletedProcess:
     review = (DAEMON / "review-pr.sh").read_text()
     handlers = review[
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
@@ -46,7 +46,7 @@ def _run_review(tmp_path: Path, scenario: str) -> subprocess.CompletedProcess:
     (tmp_path / "diff").write_text("")
     setup = r"""
 set -euo pipefail
-SCRIPT_DIR="$1" SCRATCH="$2" scenario="$3"
+SCRIPT_DIR="$1" SCRATCH="$2" REVIEW_HARNESS="$3" scenario="$4"
 source "$SCRIPT_DIR/lib.sh"
 BASE_OWNER=owner BASE_REPO=repo PR_NUMBER=1
 PRA_APP_ID=1 PRA_INSTALLATION_ID=2 PRA_BOT_LOGIN_GQL=app
@@ -56,16 +56,19 @@ CHECK_RUN_ID=42 CHECK_RUN_CONCLUDED=0
 STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
-REVIEW_MODEL=test REVIEW_HARNESS=codex SKIP_EDITOR=0
-if [[ "$scenario" == claude-* ]]; then REVIEW_HARNESS=claude; fi
-LENS_LABELS=(code intent)
-LENS_RAW_FILES=("$SCRATCH/code.raw" "$SCRATCH/intent.raw")
-if [[ "$scenario" == code-only ]]; then
-  LENS_LABELS=(code)
-  LENS_RAW_FILES=("${LENS_RAW_FILES[0]}")
+REVIEW_MODEL=test SKIP_EDITOR=0
+GUIDANCE_BASENAME=""
+INTENT_DIR="" INTENT_FILE=""
+LENS_LABELS=(code)
+LENS_RAW_FILES=("$SCRATCH/code.raw")
+if [[ "$scenario" != code-only ]]; then
+  INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
+  INTENT_FILE="$INTENT_DIR/intent-input"
+  printf 'PR claims\n' >"$INTENT_FILE"
+  LENS_LABELS+=(intent)
+  LENS_RAW_FILES+=("$INTENT_DIR/intent.raw")
 fi
-NUMBERED_BASENAME=diff DIFF_FILE="$SCRATCH/diff" GUIDANCE_BASENAME=""
-INTENT_BASENAME=intent-input INTENT_FILE="$SCRATCH/$INTENT_BASENAME"
+NUMBERED_BASENAME=diff DIFF_FILE="$SCRATCH/diff"
 AUTHOR_FILE="$SCRATCH/author" EXTRACT_ERR="$SCRATCH/merge.err"
 EDIT_RAW_FILE="$SCRATCH/edit.raw" EDIT_ERR="$SCRATCH/edit.err"
 PAYLOAD_FILE="$SCRATCH/payload" ANCHOR_OUT="$SCRATCH/anchor.out"
@@ -76,8 +79,6 @@ resolve_tunable() { [[ "$1" != CONFIDENCE_THRESHOLD ]] || printf 0; }
 resolve_review_effort() { printf low; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
-acquire_claude_slots() { printf slots; }
-release_claude_slots() { :; }
 edit_status_comment() { :; }
 fetch_open_review_threads() { printf '[]'; }
 submit_review() { printf '{}'; }
@@ -88,16 +89,9 @@ run_with_app_token() {
 run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
-    review:claude-*)
-      cp code "${LENS_RAW_FILES[0]}"
-      cp intent "${LENS_RAW_FILES[1]}"
-      case "$scenario" in
-        claude-finder-failed) printf 'code: ok\nintent: failed\n' >"$4" ;;
-        claude-dash-bullet) printf '%s\n' '- code: ok' '- intent: failed' >"$4" ;;
-        claude-star-bullet) printf '  * code: ok\n  * intent: failed (agent error)\n' >"$4" ;;
-        claude-healthy) printf '  * code: ok\n  * intent: ok (no failed checks)\n' >"$4" ;;
-      esac
-      ;;
+    code:code-exits) return 1 ;;
+    code:code-output-then-exit) cp code "$4"; return 1 ;;
+    intent:finder-timeout) return "$TIMEOUT_EXIT" ;;
     intent:finder-exits) return 1 ;;
     intent:finder-partial-output) cp intent "$4"; return 1 ;;
     intent:finder-empty) return 0 ;;
@@ -117,6 +111,7 @@ run_agent() {
             "_",
             DAEMON,
             tmp_path,
+            harness,
             scenario,
         ],
         capture_output=True,
@@ -125,6 +120,7 @@ run_agent() {
     )
 
 
+@pytest.mark.parametrize("harness", ["claude", "codex"])
 @pytest.mark.parametrize(
     ("scenario", "category", "calls"),
     [
@@ -132,10 +128,9 @@ run_agent() {
         ("finder-partial-output", "review-agent-failed", {"code", "intent"}),
         ("finder-empty", "partial-lenses-failed", {"code", "intent"}),
         ("finder-invalid", "partial-lenses-failed", {"code", "intent"}),
-        ("claude-finder-failed", "review-agent-failed", {"review"}),
-        ("claude-dash-bullet", "review-agent-failed", {"review"}),
-        ("claude-star-bullet", "review-agent-failed", {"review"}),
-        ("claude-healthy", None, {"review", "editor"}),
+        ("code-exits", "partial-lenses-failed", {"code", "intent"}),
+        ("code-output-then-exit", "review-agent-failed", {"code", "intent"}),
+        ("finder-timeout", "review-timeout", {"code", "intent"}),
         ("editor-invalid", "edit-no-fence", {"code", "intent", "editor"}),
         ("editor-timeout", "edit-timeout", {"code", "intent", "editor"}),
         ("editor-partial-output", "edit-agent-failed", {"code", "intent", "editor"}),
@@ -143,8 +138,9 @@ run_agent() {
         ("code-only", None, {"code"}),
     ],
 )
-def test_check_conclusion_after_finders_and_editor(tmp_path, scenario, category, calls):
-    result = _run_review(tmp_path, scenario)
+def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, category, calls):
+    result = _run_review(tmp_path, harness, scenario)
+    assert (tmp_path / "calls").is_file(), result.stderr
     assert set((tmp_path / "calls").read_text().splitlines()) == calls, result.stderr
     check = json.loads((tmp_path / "check.json").read_text())
     assert check["status"] == "completed"

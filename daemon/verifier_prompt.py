@@ -53,7 +53,13 @@ def partition_batches(author: dict) -> list[tuple[str, dict]]:
     for comment in indexed.get("comments", []):
         groups.setdefault(finder_of(comment), []).append(comment)
     summary = indexed.get("summary", "")
-    return [(finder, {"summary": summary, "comments": group}) for finder, group in groups.items()]
+    # Blank the merged summary on non-intent batches (#361): the merged summary
+    # may include PR-description claims from the Intent Finder, and non-intent
+    # Verifier batches must stay isolated from PR claims.
+    return [
+        (finder, {"summary": summary if finder == INTENT_FINDER else "", "comments": group})
+        for finder, group in groups.items()
+    ]
 
 
 def build_prompt(

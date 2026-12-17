@@ -67,19 +67,19 @@ def test_only_applicable_base_guidance_reaches_each_finder(base_repo, tmp_path, 
     dispatch = (DAEMON / "review-pr.sh").read_text()
     load_start = dispatch.index("GUIDANCE_BASENAME=")
     load_end = dispatch.index("# Post (or reuse)", load_start)
-    dispatch_start = dispatch.index('ORCH_RAW="$SCRATCH/')
-    dispatch_end = dispatch.index("\nrole_i=0\n", dispatch_start)
+    dispatch_start = dispatch.index('role_count="${#LENS_LABELS[@]}"')
+    dispatch_end = dispatch.index("# Preserve only accounting sidecars", dispatch_start)
+    intent_dir = tmp_path / "private-intent"
+    intent_dir.mkdir()
+    (intent_dir / "intent.md").write_text("The PR description.\n")
     shell = f"""
 set -euo pipefail
-SCRIPT_DIR=$1 SCRATCH=$2 BASE_OID=$3 DIFF_FILE=$4 REVIEW_HARNESS=$5
+SCRIPT_DIR=$1 SCRATCH=$2 BASE_OID=$3 DIFF_FILE=$4 REVIEW_HARNESS=$5 INTENT_DIR=$6
 source "$SCRIPT_DIR/lib.sh"
 run_with_app_token() {{ shift 4; "$@"; }}
-acquire_claude_slots() {{ :; }}
-release_claude_slots() {{ :; }}
-run_role_agents() {{ :; }}
-run_agent() {{ :; }}
+run_role_agents() {{ printf '%s\n' "$REVIEW_HARNESS" >"$SCRATCH/harness"; }}
 BASE_OWNER=base BASE_REPO=repo PRA_APP_ID=1 PRA_INSTALLATION_ID=2
-NUMBERED_BASENAME=diff-numbered.txt INTENT_BASENAME=intent.md REVIEW_AGENT_TIMEOUT=10
+NUMBERED_BASENAME=diff-numbered.txt INTENT_FILE="$INTENT_DIR/intent.md" REVIEW_AGENT_TIMEOUT=10
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt")
 role_count=2
@@ -87,7 +87,18 @@ role_count=2
 {dispatch[dispatch_start:dispatch_end]}
 """
     result = subprocess.run(
-        ["bash", "-c", shell, "_", str(DAEMON), str(scratch), base_oid, str(diff_file), harness],
+        [
+            "bash",
+            "-c",
+            shell,
+            "_",
+            str(DAEMON),
+            str(scratch),
+            base_oid,
+            str(diff_file),
+            harness,
+            str(intent_dir),
+        ],
         capture_output=True,
         text=True,
     )
@@ -99,16 +110,11 @@ role_count=2
     else:
         assert not guide.exists()
 
-    if harness == "claude":
-        prompt = (scratch / ".pr-review-orchestrator-prompt.txt").read_text()
-        prompts = [
-            task.split("END TASK PROMPT")[0] for task in prompt.split("BEGIN TASK PROMPT")[1:]
-        ]
-    else:
-        prompts = [
-            (scratch / f".pr-review-role-prompt-{role}.txt").read_text()
-            for role in ("code", "intent")
-        ]
+    assert (scratch / "harness").read_text().strip() == harness
+    prompts = [
+        (scratch / ".pr-review-role-prompt-code.txt").read_text(),
+        (intent_dir / ".pr-review-role-prompt-intent.txt").read_text(),
+    ]
     assert len(prompts) == 2
     for prompt in prompts:
         assert ("Read the base-revision REVIEW.md guidance at: " + GUIDANCE_NAME in prompt) == bool(

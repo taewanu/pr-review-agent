@@ -62,14 +62,16 @@ def _wrap(payload: dict) -> str:
 
 
 def test_pr_description_is_omitted_for_code_findings():
-    author = {"summary": "s", "comments": [_finding("code")]}
+    author = {"summary": "PR claims bound params.", "comments": [_finding("code")]}
     batches = verifier_prompt.partition_batches(author)
     assert len(batches) == 1
     finder, payload = batches[0]
+    assert payload["summary"] == ""
     prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
     assert "WHAT THE CHANGE SAYS IT DOES" not in prompt
     assert "Use parameterized queries" not in prompt
     assert "Switches all SQL to bound params." not in prompt
+    assert "PR claims bound params." not in prompt
 
 
 def test_pr_description_is_omitted_for_security_findings():
