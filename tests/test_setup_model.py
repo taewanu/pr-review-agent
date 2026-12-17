@@ -1177,6 +1177,40 @@ def test_setup_restart_discards_ordered_council_draft_and_starts_from_first_prom
     assert dotenv.read_bytes() == ENV_BODY.encode()
 
 
+def test_setup_signal_during_final_write_does_not_leave_resume_draft(base):
+    dotenv = _dotenv(base)
+    env = _env(base)
+    stopped = _run(base, [], dotenv, env, stdin="claude\nsaved-model\nmedium\n")
+    assert stopped.returncode == 142, stopped.stderr
+    (draft,) = (base / "state").glob("setup-model-*.json")
+
+    fake_mv = base / "fakebin" / "mv"
+    fake_mv.write_text(
+        '#!/bin/bash\n/bin/mv "$@" || exit $?\n'
+        'if [[ "${@: -1}" == "$TEST_DOTENV" ]]; then kill -TERM "$WIZARD_PID"; fi\n'
+    )
+    fake_mv.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'export WIZARD_PID=$$; exec bash "$@"',
+            "_",
+            str(SETUP),
+            str(dotenv),
+        ],
+        input="resume\nskip\ndone\n",
+        capture_output=True,
+        text=True,
+        env={**env, "TEST_DOTENV": str(dotenv)},
+        timeout=30,
+    )
+    assert result.returncode == 143, result.stderr
+    assert "REVIEW_MODEL=saved-model" in dotenv.read_text()
+    assert "Setup progress saved." not in result.stderr
+    assert not draft.exists()
+
+
 def test_flags_can_write_and_clear_a_council_without_test_calls(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"

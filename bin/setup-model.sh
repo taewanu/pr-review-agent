@@ -122,7 +122,7 @@ fi
 
 WORK=""
 OUT=""
-resume_file=""
+resume_file="" writing_settings=0
 saved_cli="" saved_model="" saved_effort="" saved_test="" saved_council="" council_stage="pending"
 picker_lines=0 picker_tty=""
 
@@ -154,13 +154,22 @@ cleanup() {
     clear_picker
   fi
   if [[ -n "$resume_file" ]] && ((rc == 130 || rc == 143 || rc == TIMEOUT_EXIT)); then
-    if [[ -n "$saved_cli" ]] && ! save_progress; then
+    if ((writing_settings)); then
+      remove_progress
+    elif [[ -n "$saved_cli" ]] && ! save_progress; then
       log_err 'could not save setup progress'
     elif [[ -f "$resume_file" ]]; then
       printf '\nSetup progress saved. Run bash bin/setup-model.sh again with the same env file to resume.\n' >&2
     fi
   fi
   rm -rf "${WORK:+$(dirname "$WORK")}" "$OUT"
+}
+
+remove_progress() {
+  if [[ -n "$resume_file" ]]; then
+    rm -f "$resume_file" || log_err 'could not remove saved setup progress'
+    resume_file=""
+  fi
 }
 trap 'cleanup $?' EXIT
 if [[ "$mode" == wizard ]]; then
@@ -995,11 +1004,9 @@ settings=("REVIEW_HARNESS=$cli" "REVIEW_MODEL=$model_out" "REVIEW_EFFORT=$effort
 if [[ "$council_write" == 1 ]]; then
   settings+=("CODE_FINDER_COUNCIL_MODELS=${council//$'\n'/,}")
 fi
+writing_settings=1
 set_dotenv_keys "$DOTENV" "${settings[@]}" || exit 1
-if [[ -n "$resume_file" ]]; then
-  rm -f "$resume_file" || log_err 'could not remove saved setup progress'
-  resume_file=""
-fi
+remove_progress
 printf '%s\n' "${settings[@]}"
 printf 'Wrote these lines to %s.\n' "$DOTENV" >&2
 for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
