@@ -224,7 +224,7 @@ run_agent() (
   esac
   unset -v CODE_FINDER_COUNCIL_MODELS
   local gh_denies='[]'
-  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-security || "${6:-}" == review-agent-editor ]]; then
+  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-security || "${6:-}" == review-agent-editor || "${6:-}" == review-agent-risk-check ]]; then
     unset -v GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
       GITHUB_APP_TOKEN GH_APP_TOKEN GITHUB_APP_INSTALLATION_TOKEN GH_APP_INSTALLATION_TOKEN \
       _GH_TOKEN_VALUE "${!_GH_TOKEN_CACHE_@}" || return 1
@@ -249,8 +249,12 @@ run_agent_claude() {
     args+=(--append-system-prompt-file "$raw.system.md")
   fi
   args+=(--model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT")
-  args+=(--tools Read Grep Glob Bash)
-  [[ "$agent" != review-agent-intent ]] || args+=(WebFetch)
+  if [[ "$agent" == review-agent-risk-check ]]; then
+    args+=(--tools Read)
+  else
+    args+=(--tools Read Grep Glob Bash)
+    [[ "$agent" != review-agent-intent ]] || args+=(WebFetch)
+  fi
   # --restricted keeps clone-supplied settings, hooks, and instructions out of Claude.
   args+=(--restricted --strict-mcp-config --disable-slash-commands
     --output-format stream-json --verbose)
@@ -375,7 +379,7 @@ run_agent_agy() {
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
   fi
-  if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor ]]; then
+  if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor || "$agent" == review-agent-risk-check ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
@@ -398,10 +402,14 @@ run_agent_agy() {
     return 1
   fi
   here="$(dirname "${BASH_SOURCE[0]}")"
+  local argv=(agy --print= --model "$REVIEW_MODEL")
+  if [[ -n "$REVIEW_EFFORT" ]]; then
+    argv+=(--effort "$REVIEW_EFFORT")
+  fi
   (
     cd "$run/workspace" || exit 1
     TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
-      TMPDIR="$run/tmp/" agy --print= --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+      TMPDIR="$run/tmp/" "${argv[@]}" \
       --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json
   ) <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
@@ -444,6 +452,28 @@ run_role_agents() {
   done
   return "$status"
 }
+
+run_risk_check() (
+  local diff="$1" outputs="$2" model="$3"
+  local workdir slot="" effort="${REVIEW_EFFORT}" raw="$outputs/.pr-review-raw-risk-check.txt"
+  workdir="$(make_clone_dir pr-review-risk-check)" || return 1
+  trap 'release_claude_slot "$slot"; rm -rf -- "${workdir%/*}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cp -- "$diff" "$workdir/" || return 1
+  write_run_file "$outputs/.pr-review-prompt-risk-check.txt" "${diff##*/}" || return 1
+  cd "$workdir" || return 1
+  if [[ "$REVIEW_HARNESS" == claude ]]; then
+    effort=low
+  elif [[ "$model" != "$REVIEW_MODEL" ]]; then
+    effort=""
+  fi
+  slot="$(acquire_claude_slot "risk check")" || return 1
+  REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
+    "$outputs/.pr-review-prompt-risk-check.txt" "$raw" risk-check review-agent-risk-check >&2 || return 1
+  jq -rs 'if length == 1 and (.[0].risky | type == "boolean") then .[0].risky
+    else error("expected one risk decision") end' "$raw"
+)
 
 print_role_task() {
   printf 'Review this PR per your instructions.\n'

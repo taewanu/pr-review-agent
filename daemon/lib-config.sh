@@ -38,6 +38,16 @@ resolve_review_model() {
   printf '%s' "${model:-claude-opus-5-5}"
 }
 
+resolve_risk_check_model() {
+  local model
+  model="$(resolve_tunable RISK_CHECK_MODEL "$1")"
+  if [[ "$2" == claude ]]; then
+    printf '%s' "${model:-haiku}"
+  else
+    printf '%s' "${model:-$3}"
+  fi
+}
+
 resolve_code_finder_council() {
   local count="$2" harness="$3" model="$4" configured parsed
   configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"

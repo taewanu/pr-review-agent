@@ -219,6 +219,7 @@ def _run_routing(
     *,
     path: str = "main.py",
     extra_path: str | None = None,
+    risk_response: str = '{"risky":false}',
 ) -> list[str]:
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
@@ -239,13 +240,31 @@ def _run_routing(
     SCRIPT_DIR="$1"
     SCRATCH="$2"
     DIFF_FILE="$3"
-    NUMBERED_FILE="$SCRATCH/numbered"
+    NUMBERED_BASENAME=numbered
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     CODE_DIR="$SCRATCH/code-output"
     RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
+    mkdir "$CODE_DIR"
     INTENT_DIR=""
     INTENT_FILE=""
     trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
     meta="$4"
+    export PR_REVIEW_STATE_DIR="$SCRATCH/state"
+    source "$5"
+    REVIEW_HARNESS=claude REVIEW_MODEL=default REVIEW_EFFORT=high
+    RISK_CHECK_MODEL=
+    risk_response="$6"
+    run_agent() {
+      [[ "$1:$5:$6:$REVIEW_MODEL" == read-only:risk-check:review-agent-risk-check:haiku &&
+         "$PWD" != "$SCRATCH" && "$(ls -A)" == "$NUMBERED_BASENAME" &&
+         "$(cat "$3")" == "$NUMBERED_BASENAME" ]] || return 99
+      cmp "$NUMBERED_FILE" "$NUMBERED_BASENAME" || return 99
+      touch "$CODE_DIR/risk-check-called"
+      if [[ "$risk_response" == exit-error ]]; then
+        return 1
+      fi
+      printf '%s\n' "$risk_response" >"$4"
+    }
     build_intent_file() { echo run; }
     log_info() { printf '%s\n' "$*"; }
     """
@@ -265,7 +284,16 @@ def _run_routing(
             str(scripts),
             str(tmp_path),
             str(diff_file),
-            json.dumps({"body": body, "closingIssuesReferences": [{}] * issue_count}),
+            json.dumps(
+                {
+                    "title": "private-pr-title",
+                    "body": body,
+                    "closingIssuesReferences": [{"body": "private-issue"}] * issue_count,
+                    "commits": [{"messageHeadline": "private-commit-message"}],
+                }
+            ),
+            str(LIB),
+            risk_response,
         ],
         capture_output=True,
         text=True,
@@ -339,6 +367,35 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
     ]
     assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
     assert "code_models=2" in risky[0] and "code_models=2" in ordinary[0]
+
+
+def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):
+    output = _run_routing(
+        tmp_path,
+        "private-pr-description",
+        1,
+        risk_response='{"risky":true,"reason":"trust boundary"}',
+    )
+    assert (tmp_path / "code-output" / "risk-check-called").exists()
+    assert "risky_paths=0 semgrep_rules=0 model_risky=true" in output[0]
+    assert "code_models=2" in output[0]
+    assert output[-3] == "roles=code intent security"
+
+
+@pytest.mark.parametrize("response", ["", '{"risky":"true"}', "invalid JSON", "exit-error"])
+def test_invalid_or_failed_risk_check_does_not_abort_review(tmp_path, response):
+    output = _run_routing(tmp_path, "", 0, risk_response=response)
+    assert (tmp_path / "code-output" / "risk-check-called").exists()
+    assert "warning: diff-only risk check failed" in output[0]
+    assert "model_risky=unavailable" in output[1]
+    assert output[-3] == "roles=code"
+
+
+@pytest.mark.parametrize("path", ["", "README.md", "src/auth.py"])
+def test_risk_check_skips_empty_prose_and_already_risky_diffs(tmp_path, path):
+    output = _run_routing(tmp_path, "", 0, path=path, risk_response='{"risky":true}')
+    assert not (tmp_path / "code-output" / "risk-check-called").exists()
+    assert "model_risky=skipped" in output[0]
 
 
 def test_shared_contract_restricts_intent_type_and_severity():

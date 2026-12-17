@@ -1,6 +1,6 @@
 # Default review guide
 
-The daemon adds the matching section to each Finder's prompt. The Security Finder runs only when the diff touches Risky paths.
+The daemon adds the matching section to each Finder's prompt. The Security Finder runs when the path list, Semgrep, or the diff-only risk check flags the change.
 
 ## Code
 

@@ -130,6 +130,45 @@ def _flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
 
 
+@pytest.mark.parametrize("risk_model", [MODEL, "alternate-model"])
+def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
+    bindir = _install_fake(base, {"response": '{"risky":true,"reason":"Boundary change"}'})
+    diff = base / "numbered.diff"
+    diff.write_text("numbered diff")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1"; uname() { printf Darwin; }; '
+            'REVIEW_HARNESS=agy REVIEW_MODEL="$2" REVIEW_EFFORT=high; '
+            'run_risk_check "$3" "$4" "$5"',
+            "_",
+            str(LIB),
+            MODEL,
+            str(diff),
+            str(base),
+            risk_model,
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            "TMPDIR": str(base),
+            "PR_REVIEW_STATE_DIR": str(base / "state"),
+        },
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "true\n"
+    (call,) = _calls(base)
+    assert _flag(call["argv"], "--model") == risk_model
+    if risk_model == MODEL:
+        assert _flag(call["argv"], "--effort") == EFFORT
+    else:
+        assert "--effort" not in call["argv"]
+
+
 @pytest.mark.parametrize("role", ["code", "intent", "security"])
 def test_agy_finder_receives_trusted_contract_and_role_permissions(base, role):
     clone = base / "clone"

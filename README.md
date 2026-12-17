@@ -5,7 +5,7 @@ Reviews pull requests from your machine. Posts findings as inline comments under
 ## What it does
 
 - Runs on your Claude Code, Codex, or Antigravity CLI sign-in. No hosted service.
-- Runs the Code Finder on every PR, the Intent Finder when the PR has a description or linked issue, and the Security Finder when the diff touches Risky paths. The Code and Security Finders do not use PR claims.
+- Runs the Code Finder on every PR, the Intent Finder when the PR has a description or linked issue, and the Security Finder when the path list, Semgrep, or a diff-only model check flags risk. The risk check and the Code and Security Finders do not use PR claims.
 - Drops findings below a confidence threshold (default 60 of 100). An editor pass removes weak or inaccurate ones.
 - Checks a reply's claimed fix against the file at the current commit, then confirms it or names the mismatch.
 - Resolves its thread when a later commit fixes the finding. Leaves it open if in doubt.

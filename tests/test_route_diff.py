@@ -293,17 +293,18 @@ def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_cou
         "pr_kind": kind,
         "risky": False,
         "risky_paths": [],
-        "risky_patterns": [],
+        "semgrep_findings": [],
+        "model_risky": False,
         "code_finder_models": model_count,
         "run_intent_finder": False,
         "run_security_finder": False,
     }
     if paths:
-        result = route_diff.route_pr(diff.replace("+new", "+eval(value)"))
+        result = route_diff.route_pr(diff, model_risky=True)
         assert result["risky"] is True
-        assert result["risky_patterns"] == ["eval"]
+        assert result["model_risky"] is True
         assert result["code_finder_models"] == model_count
-        assert result["run_security_finder"] is False
+        assert result["run_security_finder"] is True
 
 
 def test_routes_paths_to_security_finder():
@@ -321,7 +322,7 @@ def test_routes_paths_to_security_finder():
     result = route_diff.route_pr(_diff("src/authority.py", "src/theme.py", *risky))
     assert result["risky"] is True
     assert result["risky_paths"] == risky
-    assert result["risky_patterns"] == []
+    assert result["semgrep_findings"] == []
     assert result["run_security_finder"] is True
     assert result["code_finder_models"] == 2
 
@@ -344,17 +345,106 @@ def test_risky_paths_recognize_compose_v2_yaml(path):
     assert route_diff.find_risky_paths([path, "compose.py", "compose.yaml.bak"]) == [path]
 
 
-def test_risky_patterns_only_come_from_added_lines():
-    diff = _diff("eval(example).py").replace(
-        "-old\n+new",
-        "-pickle.loads(old)\n+verify = False\n+subprocess.run(cmd, shell = True)\n+verify=False",
+def test_tokens_alone_do_not_route_to_security_finder():
+    diff = _diff("main.py").replace("+new", "+eval(value)")
+    result = route_diff.route_pr(diff)
+    assert result["risky"] is False
+    assert result["run_security_finder"] is False
+
+
+def test_semgrep_findings_route_to_security_finder_without_adding_models():
+    findings = ["some.security.rule"]
+    result = route_diff.route_pr(_diff("main.py"), semgrep_findings=findings)
+    assert result["risky"] is True
+    assert result["run_security_finder"] is True
+    assert result["semgrep_findings"] == findings
+    assert result["code_finder_models"] == 2
+
+
+@pytest.mark.parametrize(
+    "rule_ids", [[], ["security.rule-b", "security.rule-a", "security.rule-a"]]
+)
+def test_semgrep_reports_rules_for_surviving_changed_files(tmp_path, monkeypatch, rule_ids):
+    (tmp_path / "working file.py").touch()
+    (tmp_path / "-option.py").touch()
+    (tmp_path / "not-changed.py").touch()
+    (tmp_path / "symlink.py").symlink_to(tmp_path / "not-changed.py")
+
+    def run(args, **kwargs):
+        assert args[:5] == ["semgrep", "--config", "p/security-audit", "--json", "--quiet"]
+        assert "--disable-nosem" in args[: args.index("--")]
+        assert args[args.index("--") + 1 :] == ["./working file.py", "./-option.py"]
+        assert kwargs["cwd"] == tmp_path
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps({"results": [{"check_id": rule} for rule in rule_ids]})
+        )
+
+    monkeypatch.setattr(route_diff.subprocess, "run", run)
+    findings = route_diff.find_semgrep_risks(
+        ["working file.py", "-option.py", "deleted.py", "symlink.py", "../outside.py"], tmp_path
     )
-    assert route_diff.find_risky_patterns(diff) == ["shell=True", "subprocess", "verify=False"]
+    assert findings == sorted(set(rule_ids))
 
 
-def test_yaml_pattern_excludes_safe_loader():
-    assert route_diff.find_risky_patterns("+yaml.load(config, Loader=yaml.SafeLoader)") == []
-    assert route_diff.find_risky_patterns("+yaml.load(config)") == ["yaml.load"]
+@pytest.mark.parametrize(
+    ("failure", "warning"),
+    [
+        (FileNotFoundError(), "unavailable"),
+        (subprocess.TimeoutExpired("semgrep", 60), "timed out"),
+        (subprocess.CompletedProcess(["semgrep"], 2, b"invalid"), "invalid JSON (exit 2)"),
+        (subprocess.CompletedProcess(["semgrep"], 2, b'{"results":[]}'), "errors (exit 2)"),
+    ],
+)
+def test_semgrep_errors_disable_the_signal_without_aborting(
+    tmp_path, monkeypatch, capsys, failure, warning
+):
+    (tmp_path / "main.py").touch()
+
+    def run(*args, **kwargs):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(route_diff.subprocess, "run", run)
+    result = route_diff.route_pr(_diff("main.py"), repo_dir=tmp_path)
+    assert result["semgrep_findings"] == []
+    assert result["run_security_finder"] is False
+    assert warning in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("paths", [(), ("deleted.py",), ("auth.py",), ("README.md",)])
+def test_router_skips_semgrep_with_no_targets_or_when_not_needed(tmp_path, monkeypatch, paths):
+    (tmp_path / "auth.py").touch()
+    (tmp_path / "README.md").touch()
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("invoked Semgrep without any applicable target")
+
+    monkeypatch.setattr(route_diff.subprocess, "run", unexpected_run)
+    assert route_diff.route_pr(_diff(*paths), repo_dir=tmp_path)["semgrep_findings"] == []
+
+
+@pytest.mark.parametrize("cli_override", [False, True])
+def test_route_cli_scans_the_checkout_with_config_from_env_or_cli(
+    tmp_path, monkeypatch, cli_override
+):
+    (tmp_path / "main.py").touch()
+    diff_file = tmp_path / "pr.diff"
+    diff_file.write_text(_diff("main.py"))
+    semgrep = tmp_path / "semgrep"
+    semgrep.write_text(
+        '#!/bin/sh\ntest -f ./main.py || exit 2\nprintf \'{"results":[{"check_id":"%s"}]}\' "$2"\n'
+    )
+    semgrep.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    monkeypatch.setenv("SEMGREP_CONFIG", "p/test-env")
+    args = ["python3", str(MODULE_PATH), "route", str(diff_file), "--repo-dir", str(tmp_path)]
+    if cli_override:
+        args += ["--semgrep-config", "p/test-cli"]
+    result = subprocess.run(args, capture_output=True, text=True, check=True)
+    payload = json.loads(result.stdout)
+    assert payload["semgrep_findings"] == ["p/test-cli" if cli_override else "p/test-env"]
+    assert payload["run_security_finder"] is True
 
 
 @pytest.mark.parametrize(
