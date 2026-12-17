@@ -59,6 +59,8 @@ def test_finder_fails_closed_without_a_nonempty_bundled_contract(tmp_path, contr
     daemon.mkdir(parents=True)
     lib = daemon / LIB.name
     shutil.copyfile(LIB, lib)
+    for module in LIB.parent.glob("lib-*.sh"):
+        shutil.copyfile(module, daemon / module.name)
     docs = daemon.parent / "docs"
     docs.mkdir()
     shutil.copyfile(LIB.parent.parent / "docs" / "review-guide.md", docs / "review-guide.md")

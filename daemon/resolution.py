@@ -31,7 +31,7 @@ UPDATE_COMMENT_MUTATION = (
     "{ pullRequestReviewComment { id } } }"
 )
 
-# Keep this root-comment marker in sync with fetch_open_review_threads in lib.sh.
+# Keep this marker in sync with fetch_open_review_threads in lib-github-pr.sh.
 RESOLUTION_SENTINEL = "<!-- pr-review-agent:resolved -->"
 
 

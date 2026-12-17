@@ -160,6 +160,8 @@ def test_agy_does_not_launch_security_finder_without_bundled_contract(base, cont
     daemon.mkdir(parents=True)
     for name in ("lib.sh", "agent_isolation.py"):
         shutil.copyfile(DAEMON / name, daemon / name)
+    for module in DAEMON.glob("lib-*.sh"):
+        shutil.copyfile(module, daemon / module.name)
     docs = operator / "docs"
     docs.mkdir()
     shutil.copyfile(REPO_ROOT / "docs" / "review-guide.md", docs / "review-guide.md")

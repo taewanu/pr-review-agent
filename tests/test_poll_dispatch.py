@@ -160,8 +160,13 @@ def _run_poll(
         d.mkdir(parents=True)
 
     # Real scripts under test; everything else around them is a stub.
-    for name in ("poll.sh", "lib.sh", "load_config.py"):
-        shutil.copy(DAEMON / name, daemon / name)
+    for script in (
+        DAEMON / "poll.sh",
+        DAEMON / "lib.sh",
+        DAEMON / "load_config.py",
+        *DAEMON.glob("lib-*.sh"),
+    ):
+        shutil.copy(script, daemon / script.name)
 
     (root / ".env").write_text(
         f"REPOS={OWNER_REPO}\n"
