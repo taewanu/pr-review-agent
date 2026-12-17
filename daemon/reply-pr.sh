@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Acknowledgments have no reply body, so put their dedup marker on the parent finding.
 
 set -euo pipefail
 
@@ -70,16 +69,13 @@ PR_NUMBER="${BASH_REMATCH[3]}"
 
 log_set_pr_context "$REPO" "$PR_NUMBER"
 
-# Prevent manual and daemon reply passes from acking the same thread twice.
-# Use a distinct lock from review; poll.sh already orders both within a tick.
+# Use a separate reply lock; poll.sh already orders review and reply within each tick.
 if ! REPLY_LOCK_FILE="$(acquire_pr_lock "$OWNER" "$REPO" "${PR_NUMBER}-reply")"; then
   log_info "reply pass already in progress for ${OWNER}/${REPO}#${PR_NUMBER}, skipping"
   exit 0
 fi
-# Release the lock even on an exit before scratch cleanup is registered.
 trap 'release_pr_lock "${REPLY_LOCK_FILE:-}"' EXIT
 
-# Warm the token in this shell so calls in command substitutions reuse it.
 [[ -n "$APP_ID" ]] || APP_ID="$(resolve_tunable GITHUB_APP_ID "$SCRIPT_DIR/../.env")"
 if [[ -z "$APP_ID" ]]; then
   log_err "no GITHUB_APP_ID (pass --app-id or set it in .env) — cannot authenticate as the App (ADR 0036)"
@@ -112,10 +108,8 @@ fi
 
 log_info "$THREAD_COUNT unaddressed reply thread(s)"
 
-# Map the root comment to both the thread ID (resolve) and comment ID (stamp).
-# If either ID cannot be fetched, still acknowledge the reply without resolving.
+# If a thread or comment ID is unavailable, acknowledge without resolving.
 gql_err="$(mktemp -t pr-review-reply-gql.XXXXXX)"
-# $owner/$repo/$pr are GraphQL variables, not shell vars; keep them literal.
 # shellcheck disable=SC2016
 if gql_response="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   gh api graphql \
@@ -143,7 +137,6 @@ else
 fi
 rm -f "$gql_err"
 
-# Use the stable PR ref so a deleted head branch doesn't prevent verification.
 meta="$(derive_pr_metadata "$PR_URL")" || exit 1
 HEAD_REPO_OWNER="$(jq -r '.headRepositoryOwner.login' <<<"$meta")"
 HEAD_REPO_NAME="$(jq -r '.headRepository.name' <<<"$meta")"
@@ -152,7 +145,6 @@ HEAD_OID="$(jq -r '.headRefOid' <<<"$meta")"
 HEAD_REPO="${HEAD_REPO_OWNER}/${HEAD_REPO_NAME}"
 log_info "head: ${HEAD_REPO}@${HEAD_REF} (${HEAD_OID:0:12})"
 
-# Leave deferred replies unaddressed so the next tick can verify against the fix.
 KEPT_THREADS='[]'
 DEFERRED_COUNT=0
 _thread_total="$(jq 'length' <<<"$THREADS_JSON")"
@@ -206,7 +198,6 @@ RAW_FILE="$SCRATCH/.pr-review-reply-raw.txt"
 printf '%s\n' "$THREADS_JSON" >"$THREADS_FILE"
 
 log_step "reply: running"
-# Discard partial output on timeout rather than trying to post it.
 REPLY_AGENT_TIMEOUT="${REPLY_AGENT_TIMEOUT:-300}"
 
 log_info "model: ${REVIEW_MODEL}"
@@ -215,7 +206,6 @@ log_info "effort: ${REVIEW_EFFORT}"
 
 reply_rc=0
 (
-  # Use the shared slot pool so concurrent reply runs count toward the global agent cap.
   slot="$(acquire_claude_slot reply)"
   cd "$SCRATCH"
   rc=0
@@ -255,8 +245,6 @@ run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   --raw "$RAW_FILE" --threads "$THREADS_FILE" 2>"$POST_ERR" || post_rc=$?
 cat "$POST_ERR" >&2
 
-# Refresh both verdict surfaces even after a partial failure: any threads
-# already resolved stay resolved.
 refresh_review_verdict "$OWNER" "$REPO" "$PR_NUMBER" "$HEAD_OID" "https://github.com/${HEAD_REPO}"
 
 if [[ "$post_rc" -ne 0 ]]; then

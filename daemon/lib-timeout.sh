@@ -1,21 +1,18 @@
 # shellcheck shell=bash
 
-# Use the shell's SIGALRM exit status (128 + 14) for timeouts.
 # shellcheck disable=SC2034  # consumed by reply-pr.sh / review-pr.sh
 readonly TIMEOUT_EXIT=142
 
 readonly TIMEOUT_POLL_INTERVAL="${TIMEOUT_POLL_INTERVAL:-5}"
 readonly TIMEOUT_KILL_GRACE="${TIMEOUT_KILL_GRACE:-5}"
 
-# Walk deepest first to limit replacement forks; an empty tree ends escalation.
 process_tree() {
   local pid="$1" child
   for child in $(pgrep -P "$pid" 2>/dev/null); do
     process_tree "$child"
   done
   kill -0 "$pid" 2>/dev/null && printf '%s\n' "$pid"
-  # An empty tree is the normal terminal case, not a failure: the callers run
-  # under `set -e` and assign this in a command substitution.
+  # An empty tree is normal, even under errexit.
   return 0
 }
 
@@ -49,26 +46,17 @@ kill_with_groups() {
   kill -KILL "$@" 2>/dev/null || true
 }
 
-# An epoch deadline counts suspend time. A separate watchdog lets the parent
-# return as soon as its command exits; silence it so it doesn't hold the caller's pipe open.
-#
-# Walk descendants rather than enabling job control: a separate process group
-# would stop terminal Ctrl-C reaching the job and break nested timeouts.
-# Escalation also targets foreign groups with a member still in the tree.
+# Use wall time across suspend. Separate process groups break terminal Ctrl-C and nested timeouts.
 run_with_timeout() {
   local secs="$1"
   shift
-  # The +1 keeps the cap from firing before secs have passed, since `date +%s`
-  # truncates and a deadline read late in one second would otherwise land early.
+  # Round up because date +%s truncates wall time.
   local deadline=$(($(date +%s) + secs + 1))
-  # Empty means the command ended on its own; the watchdog writes to it before
-  # signalling. A flag file, not the exit status, because a command may die of
-  # its own signal and must not be misreported as having hit the cap.
+  # A command can die of its own signal; a flag distinguishes watchdog timeouts.
   local fired
   fired="$(mktemp -t pr-review-timeout.XXXXXX)"
 
-  # Bash points async commands at /dev/null unless explicitly redirected.
-  # Preserve stdin supplied to the function, including agent prompts.
+  # Bash replaces async stdin with /dev/null unless it's redirected.
   "$@" 0<&0 &
   local pid=$!
 
@@ -84,8 +72,7 @@ run_with_timeout() {
     done
     kill -0 "$pid" 2>/dev/null || exit 0
     printf 1 >"$fired"
-    # TERM gives the agent time to flush output. Snapshot first: once a parent
-    # dies, a fresh walk misses its reparented children.
+    # Snapshot before the parent can exit and reparent its children.
     local victims survivors groups pgid
     victims="$(process_tree "$pid")"
     if [[ "${TIMEOUT_KILL_GROUPS:-0}" -eq 1 ]]; then
@@ -100,11 +87,9 @@ run_with_timeout() {
     for pgid in $groups; do
       kill -TERM -- "-$pgid" 2>/dev/null || true
     done
-    # The same +1 as the deadline, so the KILL never cuts the grace short.
     local grace=$(($(date +%s) + TIMEOUT_KILL_GRACE + 1))
     while :; do
-      # The snapshot catches the re-parented; a fresh walk catches anything
-      # spawned since. Neither alone is enough.
+      # The snapshot covers reparented children; a fresh walk finds later forks.
       # shellcheck disable=SC2046,SC2086
       survivors="$(live_pids $victims $(process_tree "$pid"))"
       [[ -z "$survivors" ]] && break
@@ -116,8 +101,7 @@ run_with_timeout() {
       sleep 1
       victims="$survivors"
     done
-    # An orphan in a group is not among the survivors, so the walk ending says
-    # nothing about it.
+    # The walk can't see orphans, but their process groups can still be signalled.
     for pgid in $groups; do
       kill -KILL -- "-$pgid" 2>/dev/null || true
     done
@@ -125,11 +109,9 @@ run_with_timeout() {
   local watchdog=$!
 
   local rc=0
-  # Suppress Bash's signal diagnostic; the caller logs a structured timeout.
   wait "$pid" 2>/dev/null || rc=$?
   if [[ -s "$fired" ]]; then
-    # Wait for escalation: the direct child may already have exited on TERM
-    # while its descendants still need to be killed.
+    # Wait for escalation even if the direct child exits before its descendants.
     wait "$watchdog" 2>/dev/null || true
   else
     kill "$watchdog" 2>/dev/null || true
@@ -141,14 +123,9 @@ run_with_timeout() {
   return "$rc"
 }
 
-# Cap the whole PR, including network calls, slot waits, and resolution, not
-# just agent calls. Budget for parallel lenses sharing the slot pool rather
-# than their sequential sum; contended runs can retry instead of waiting forever.
-# After the reviewed SHA is recorded, a timeout leaves unfinished resolution
-# for the next push, so the serial resolution leg has its own caps.
+# Budget for parallel lenses, not their sum. Resolution after recording the SHA needs separate caps.
 readonly PER_PR_TIMEOUT="${PER_PR_TIMEOUT:-1800}"
 
-# Bound the whole dispatch so a hung network step cannot wedge the polling loop.
 run_with_pr_timeout() {
   local category="$1" url="$2" sha="$3"
   shift 3
@@ -160,8 +137,7 @@ run_with_pr_timeout() {
   return "$rc"
 }
 
-# Let Git abort stalled HTTPS promptly so ordinary cleanup runs. The outer
-# PR watchdog covers transports and calls these Git settings cannot reach.
+# Git's stall settings don't cover every transport; the PR watchdog does.
 arm_git_stall_timeout() {
   export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
   export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"

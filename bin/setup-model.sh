@@ -128,9 +128,7 @@ fail() {
   exit 1
 }
 
-# ask <prompt> <default> [shown-default]: prints the answer, or the default on an
-# empty one. Prompts go to stderr because callers capture stdout. No answer exits
-# TIMEOUT_EXIT, which offer_model_setup reads as declining for now.
+# Prompts use stderr because callers capture stdout; TIMEOUT_EXIT means no answer.
 ask() {
   local answer
   printf '%s [%s]: ' "$1" "${3:-$2}" >&2
@@ -177,7 +175,6 @@ menu() {
   done
 }
 
-# Check the .env alphabet before spending a model call.
 ask_model() {
   local answer
   while true; do
@@ -240,7 +237,6 @@ check_agy_login() {
   return 1
 }
 
-# The test call runs in a directory made as the daemon makes each per-PR clone.
 make_work_dirs() {
   WORK="$(make_clone_dir pr-review-setup)"
   OUT="$(make_temp_dir pr-review-setup-out)"
@@ -261,8 +257,6 @@ check_model() {
   resolve_review_model "$DOTENV" "$cli" >/dev/null
 }
 
-# refuse_bad_harness [suffix]: exits 1 naming the invalid REVIEW_HARNESS and
-# where it was set, because the daemon keeps reading that value.
 refuse_bad_harness() {
   local source="${DOTENV}"
   [[ -z "${REVIEW_HARNESS:-}" ]] || source="the environment"
@@ -276,8 +270,7 @@ catalog_command() {
   esac
 }
 
-# agy lists one slug per model and effort; group those slugs so the picker can
-# offer the effort levels supported by each model.
+# Group agy's per-effort slugs so the picker can list only supported levels.
 catalog_json() {
   if [[ "$cli" == codex ]]; then
     # Without --bundled the catalog is the account's own list, not the binary's.
@@ -307,7 +300,6 @@ load_catalog() {
     catalog=""
     return 1
   }
-  # Descriptions reach the terminal, so control characters are stripped.
   while IFS=$'\t' read -r slug description; do
     [[ -n "$slug" && "$slug" =~ $DOTENV_VALUE_RE ]] || continue
     slugs+=("$slug")
@@ -463,7 +455,6 @@ if [[ "$mode" == --list-models ]]; then
   ((${#slugs[@]} > 0)) || fail "$(catalog_command) listed no models; pass a model name the $cli CLI accepts to --model"
   for slug in "${slugs[@]}"; do
     levels="$(usable_levels "$slug")"
-    # A model with none of the daemon's levels would be refused on write.
     [[ -n "$levels" ]] || continue
     printf '%s\t%s\n' "$slug" "${levels// /,}"
   done
@@ -665,7 +656,6 @@ else
   [[ " $levels " == *" $default_effort "* ]] || default_effort="${levels%% *}"
   effort_options=()
   for level in $levels; do
-    # Strip control characters before printing descriptions to the terminal.
     description=""
     [[ -z "$catalog" ]] || description="$(jq -r --arg m "$model" --arg l "$level" 'first(.models[]?
       | select(.slug == $m) | .supported_reasoning_levels[]? | objects | select(.effort == $l)

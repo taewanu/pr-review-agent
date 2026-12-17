@@ -1,7 +1,5 @@
 # shellcheck shell=bash
 
-# Rotate the themed footer by head SHA for stable wording within a review and
-# variety across re-reviews without an extra read on the post path.
 render_review_footer() {
   local slug="$1" head_sha="$2" link idx
   [[ -n "$slug" ]] || slug="pr-review-agent"
@@ -35,28 +33,22 @@ render_review_footer() {
     "Little by little, one refactors the journey."
   )
   idx=0
-  # Hex-prefix arithmetic; the guard keeps a non-hex or short sha at index 0.
   [[ "$head_sha" =~ ^[0-9a-fA-F]{8} ]] && idx=$((16#${head_sha:0:8} % ${#pool[@]}))
   printf '\n\n---\n\n🧙 _%s_ · [%s](%s)' "${pool[$idx]}" "$slug" "$link"
 }
 
-# This marker identifies the status comment to edit, not the SHA used for dedup.
 STATUS_COMMENT_MARKER='<!-- pr-review-agent:status -->'
 
 # Link to the head repository for fork PRs; use the full SHA in the URL to avoid ambiguity.
 status_sha_link() {
   local repo_url="$1" head_oid="$2"
-  # printf format is literal markdown; the values fill the %s (not shell expansion).
   # shellcheck disable=SC2016
   printf '[`%s`](%s/commit/%s)' "${head_oid:0:7}" "$repo_url" "$head_oid"
 }
 
-# GitHub compare links require three dots even though the re-review diff is
-# last..HEAD. Use the head repository for forks; the base branch is context
-# for re-reviews, not the left endpoint.
+# GitHub compare links need three dots, even for a two-dot re-review diff.
 status_scope_link() {
   local repo_url="$1" last_sha="$2" head_oid="$3" base_ref="$4"
-  # printf formats below are literal markdown; values fill the %s, no shell expansion.
   if [[ -z "$last_sha" ]]; then
     if [[ -n "$base_ref" ]]; then
       # shellcheck disable=SC2016
@@ -73,8 +65,6 @@ status_scope_link() {
   fi
 }
 
-# Keep the count in the index, not the verdict line. Key the emoji to HEAD
-# so it doesn't change across in-place status edits for the same commit.
 render_status_headline() {
   local slug="$1" state="$2" sha_link="$3" head_sha="${4:-}" idx=0
   if [[ "$slug" != "youshallnotmerge" ]]; then
@@ -101,58 +91,43 @@ render_status_headline() {
   esac
 }
 
-# Keep the findings index a pointer view so it doesn't duplicate review text.
-# Embed the SHA sentinel only after completion, including zero-finding reviews:
-# if a working or failed status carries it, the next tick may skip an unfinished review.
+# Working or failed statuses must not carry the completion sentinel or polling may skip them.
 render_status_comment() {
   local head_line="$1" scope_label="$2" file_count="$3" files="$4" index_block="${5:-}" trail_block="${6:-}"
   local sentinel_sha="${7:-}"
   local noun="files"
   [[ "$file_count" == "1" ]] && noun="file"
   local bullets
-  # sed script is literal (drop blank lines, wrap each path in `- ` … ``); the
-  # `$` is sed's end-of-line, not a shell expansion.
   # shellcheck disable=SC2016
   bullets="$(printf '%s\n' "$files" | sed '/^[[:space:]]*$/d; s/^/- `/; s/$/`/')"
   local body="$head_line"$'\n\n'"_Scope: ${scope_label}_"
   [[ -n "$index_block" ]] && body+=$'\n\n'"$index_block"
   body+=$'\n\n'"<details><summary>${file_count} ${noun}</summary>"$'\n\n'"${bullets}"$'\n\n</details>'
-  # Trail sits below the file list: scope and index stay the eye's first stop
-  # (current state), the trail reads as an appendix (history).
   [[ -n "$trail_block" ]] && body+=$'\n\n'"$trail_block"
   [[ -n "$sentinel_sha" ]] && body+=$'\n\n'"<!-- pr-review-agent:sha:${sentinel_sha} -->"
   body+=$'\n\n'"${STATUS_COMMENT_MARKER}"
   printf '%s\n' "$body"
 }
 
-# These fixed strings bypass the agent prose gate; keep them lead-first and
-# em-dash-free. Don't surface internal slugs that authors can't act on.
+# These fixed strings bypass the voice gate; avoid internal slugs and apply its rules here.
 status_failure_reason() {
   local category="$1"
   case "$category" in
     review-timeout | edit-timeout | *-review-timeout)
-      # Use a glob so new lens labels map to the same author-facing timeout.
       printf 'The review agent timed out.'
       ;;
     session-limit)
-      # The one failure whose cause the author can place: an external quota, not
-      # a defect in this PR or in the pipeline, with the retry already scheduled.
       printf 'The review agent ran out of its usage quota, and a retry is scheduled for after the quota resets.'
       ;;
     diff-fetch-timeout)
       printf 'Fetching the PR diff timed out.'
       ;;
     *)
-      # Internal agent/pipeline hiccups (empty output, malformed payload, style
-      # gate, post error, unknown): the author can't act on them and the next tick
-      # retries, so the "will retry next cycle" head-line already says enough.
-      # Empty drops the blockquote rather than surface an internal slug.
       printf ''
       ;;
   esac
 }
 
-# A fetch failure falls back to a new post; if multiple markers exist, prefer the latest.
 find_status_comment() {
   local owner="$1" repo="$2" pr="$3" operator="$4"
   [[ -n "$operator" ]] || return 0
@@ -162,7 +137,6 @@ find_status_comment() {
     2>/dev/null | tail -1 || true
 }
 
-# Status posting is best-effort so it cannot abort the review.
 post_status_comment() {
   local owner="$1" repo="$2" pr="$3" body="$4"
   run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
@@ -170,8 +144,7 @@ post_status_comment() {
     -f body="$body" --jq '.id' 2>/dev/null || true
 }
 
-# Read the existing body to preserve the SHA trail across edits. A fetch miss
-# can restart the trail but must not abort the review.
+# A missing body can restart the trail but mustn't abort the review.
 status_comment_body() {
   local owner="$1" repo="$2" comment_id="$3"
   [[ -n "$comment_id" ]] || return 0
@@ -179,9 +152,7 @@ status_comment_body() {
     gh api "repos/${owner}/${repo}/issues/comments/${comment_id}" --jq '.body' 2>/dev/null || true
 }
 
-# Retry a status edit before giving up: a successful review's SHA is already
-# recorded, so the next tick won't repair a stale Reviewing message. Log an
-# exhausted retry, but don't fail a landed review over a cosmetic write.
+# Retry the edit: the recorded SHA can stop polling from repairing a stale Reviewing status.
 edit_status_comment() {
   try_edit_status_comment "$@" || true
 }
@@ -200,16 +171,10 @@ try_edit_status_comment() {
   return 1
 }
 
-# Keep review detail in the status comment so the checks row stays scannable.
-
-# The name the checks row shows, and the string an operator types into branch
-# protection to require the review. Fixed rather than derived from the App slug,
-# which varies per fork: a required-check rule names the string, so deriving it
-# would rename the rule out from under the operator.
+# Branch protection names this literal; deriving it from the App slug would break the rule.
 CHECK_RUN_NAME="review"
 
-# Create the check on the base repo where the App is installed and the PR's
-# checks live. A repo without checks: write must still get its review.
+# GitHub hosts PR checks on the base; missing checks permission mustn't stop the review.
 start_check_run() {
   local owner="$1" repo="$2" head_sha="$3" details_url="${4:-}"
   local payload
@@ -221,8 +186,7 @@ start_check_run() {
     <<<"$payload" 2>/dev/null || true
 }
 
-# Retry completion because an in-progress required check can hold up a merge.
-# Log an exhausted retry for the operator, but don't fail the landed review.
+# An in-progress required check can hold up a merge, so retry completion.
 complete_check_run() {
   try_complete_check_run "$@" || true
 }
@@ -256,8 +220,7 @@ count_open_findings() {
     "$1" 2>/dev/null || printf 0
 }
 
-# Gate only on open daemon threads: authors can resolve them, unlike findings
-# without a thread. Severity orders reading, not merging.
+# Authors can't unblock a finding without a thread; severity does not gate merging.
 review_state_for_open_threads() {
   if [[ "${1:-0}" -gt 0 ]]; then
     printf 'block'
@@ -266,21 +229,7 @@ review_state_for_open_threads() {
   fi
 }
 
-# check_conclusion_for_state <state>
-# Maps the review's verdict, the same block|pass the status head-line renders, to
-# a GitHub check-run conclusion. One verdict feeds both surfaces so they cannot
-# disagree.
-#
-# `block` is `failure`, not `neutral`: GitHub treats neutral as a pass, so a
-# neutral block would decide the gating question for the operator by making the
-# check unusable as a required check. Whether the review holds a merge back is
-# branch protection, which is theirs to set; this reports the verdict either way.
-# Not `action_required` either, whose call-to-action framing overstates a review
-# whose findings may all be nits.
-#
-# Anything else, including the review that crashed before it had a verdict, is
-# `neutral`: no verdict was reached, so the row must state that without gating a
-# merge on a daemon-side failure the author cannot act on.
+# GitHub counts neutral as passing; use failure for a block and neutral only for no verdict.
 check_conclusion_for_state() {
   case "$1" in
     pass) printf 'success' ;;
@@ -289,9 +238,7 @@ check_conclusion_for_state() {
   esac
 }
 
-# Update each verdict surface independently so a stale one can be repaired
-# even if the other is current. Take the PR lock without waiting: a review
-# in flight recomputes both surfaces itself.
+# Don't wait on the PR lock; the review holding it will refresh both verdict surfaces.
 refresh_review_verdict() {
   local lock
   if ! lock="$(acquire_pr_lock "$1" "$2" "$3")"; then
@@ -319,7 +266,6 @@ _refresh_review_verdict() {
   fi
   comment_id="$(jq -r '.id' <<<"$status")"
   old_body="$(jq -r '.body' <<<"$status")"
-  # Only a completed review's sentinel can identify the commit whose verdict is shown.
   reviewed_sha="$(grep -oE 'pr-review-agent:sha:[0-9a-f]{40}' <<<"$old_body" | head -1 | cut -d: -f3 || true)"
   if [[ "$reviewed_sha" != "$head_sha" ]]; then
     log_info "status comment shows no completed review of ${head_sha:0:12}; the next review sets the verdict"
@@ -345,8 +291,7 @@ _refresh_review_verdict() {
   fi
   [[ "$rc" -eq 0 && -n "$new_body" ]] || return 1
 
-  # The caller read HEAD before its agent and posting phases, so a push since then
-  # would let this write the verdict of a commit that is no longer HEAD.
+  # A push during the review would make this verdict stale.
   if ! current_head="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     --timeout "${GH_API_CALL_TIMEOUT:-90}" \
     gh api "repos/${owner}/${repo}/pulls/${pr}" --jq '.head.sha' 2>/dev/null)" ||
@@ -359,8 +304,7 @@ _refresh_review_verdict() {
     return 0
   fi
 
-  # The renderer reads the body with its line endings normalised, so the body
-  # GitHub returned is compared the same way.
+  # Normalize GitHub's line endings the same way as the renderer.
   if [[ "$new_body" == "${old_body//$'\r'/}" ]]; then
     log_info "status comment already shows ${state}"
   elif try_edit_status_comment "$owner" "$repo" "$comment_id" "$new_body"; then
@@ -372,18 +316,12 @@ _refresh_review_verdict() {
   _refresh_review_check "$owner" "$repo" "$head_sha" "$state"
 }
 
-# _refresh_review_check <owner> <repo> <head-sha> <state>
-# Brings the App's newest `review` run on <head-sha>, the one the latest review
-# of it opened, to <state>'s conclusion. Any completed run is brought, `neutral`
-# included: the caller gets here only past the sentinel, so the review finished,
-# and a `neutral` run means it stopped between its comment edit and its conclude.
-# A run still in progress is left to the review that opened it.
+# A completed neutral run can be stale after a status edit; leave in-progress runs to their owner.
 _refresh_review_check() {
   local owner="$1" repo="$2" head_sha="$3" state="$4"
   local run run_id run_status shown conclusion
   conclusion="$(check_conclusion_for_state "$state")"
-  # filter=all because the default, `latest`, is documented only as "the most
-  # recent check runs", which leaves unsaid which same-name runs it drops.
+  # GitHub's default filter may omit same-name check runs.
   if ! run="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     gh api "repos/${owner}/${repo}/commits/${head_sha}/check-runs?check_name=${CHECK_RUN_NAME}&app_id=${PRA_APP_ID}&filter=all&per_page=100" \
     --jq '.check_runs | max_by(.id) // empty | "\(.id) \(.status) \(.conclusion)"' 2>/dev/null)"; then

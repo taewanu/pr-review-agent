@@ -26,7 +26,6 @@ trap 'exit 0' INT TERM
 
 offer_model_setup "$REPO_ROOT/.env" || exit 1
 
-# Warn only at boot so repeated configuration drift doesn't bury fresh output.
 warn_env_drift "$REPO_ROOT/.env" "$REPO_ROOT/templates/.env.example"
 
 # Report missing installations once at boot. A transient probe failure must

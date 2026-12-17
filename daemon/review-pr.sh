@@ -6,7 +6,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# Validate the harness and model before posting a status that announces a review.
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
 log_info "harness: ${REVIEW_HARNESS}"
@@ -39,8 +38,6 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --app-id)
-      # The App id, threaded from poll.sh (config-authoritative). The manual
-      # one-shot omits it and self-resolves from .env below.
       if [[ $# -lt 2 ]]; then
         log_err "--app-id requires a value"
         exit 1
@@ -49,23 +46,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --at-sha)
-      # Review the PR as of an earlier commit (a bug later fixed within the same
-      # PR), for reproducible recall measurement by the eval harness. Overrides
-      # HEAD_OID so the checkout, diff, and anchoring all target that commit, and
-      # diffs base...<sha> via the compare API. Implies --dry-run: findings
-      # anchored to the old commit would mis-anchor if posted to the live PR.
-      #
-      # Pins the code only. The PR title and body are fetched live, so a
-      # description rewritten since <sha> still reaches the intent lens and the
-      # editor, the two that read it. A description naming the bugs under
-      # measurement is an answer key, and recall from those two is then not a
-      # measurement. Warned about at run time below.
+      # Pin code, not the live PR description, which can bias recall measurement.
+      # Force dry-run: old commit findings can mis-anchor on the live PR.
       if [[ $# -lt 2 ]]; then
         log_err "--at-sha requires a value"
         exit 1
       fi
-      # A short sha reaches `git fetch` as an unknown ref and fails with a raw
-      # "couldn't find remote ref"; operators paste short shas from `git log`.
+      # GitHub's SHA fetch needs a full object ID.
       if [[ ! "$2" =~ ^[0-9a-f]{40}$ ]]; then
         log_err "--at-sha needs a full 40-character sha, got '$2'"
         exit 1
@@ -76,12 +63,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --dry-run)
-      # Measurement / local-preview mode: run the full generation pipeline
-      # (lenses → merge → editor → findings) but post nothing to the PR — no
-      # status comment, no review object, no thread resolution. Implies
-      # --keep-scratch so the findings payload and .cost sidecars survive for a
-      # caller (the eval harness) to read. Bypasses the already-reviewed sentinel
-      # skip so a re-measurement of the same HEAD still runs.
+      # Keep scratch for eval and bypass dedup so the same SHA can be measured again.
       DRY_RUN=1
       KEEP_SCRATCH=1
       shift
@@ -119,21 +101,14 @@ BASE_OWNER="${BASH_REMATCH[1]}"
 BASE_REPO="${BASH_REMATCH[2]}"
 PR_NUMBER="${BASH_REMATCH[3]}"
 
-# Bind every log line below to this PR so parallel reviews are attributable in
-# the interleaved daemon output (the plain [pr-review-agent] prefix is for
-# cycle-level lines in poll.sh/run.sh).
 log_set_pr_context "$BASE_REPO" "$PR_NUMBER"
 
-# Set after derive_pr_metadata; leave blank so a log_failure before it still has
-# the placeholder field populated.
 HEAD_OID=""
 
 STATUS_COMMENT_ID=""
 
-# Read the SHA trail before the in-place edit overwrites it.
 STATUS_TRAIL_PRIOR=""
 
-# Tell the EXIT trap not to flip an already successful review to failed.
 STATUS_DONE=0
 
 LAST_FAILURE_CATEGORY=""
@@ -148,8 +123,7 @@ CODE_DIR=""
 INTENT_DIR=""
 INTENT_FILE=""
 
-# Read sidecars before cleanup removes them; sum only reserved names, not a PR's
-# files. Process substitution keeps the total in this shell.
+# Read only reserved cost files before cleanup deletes scratch.
 log_total_review_cost() {
   [[ -n "${SCRATCH:-}" ]] || return 0
   # Without a cost sidecar the ledger records unknown, not $0.
@@ -160,8 +134,7 @@ log_total_review_cost() {
   if [[ -n "$total_cost" ]]; then
     log_info "total review cost: \$${total_cost}"
   fi
-  # Exclude unclassified and dry-run attempts so repeatedly measured fixtures
-  # don't skew the production routing ledger.
+  # Exclude dry-run attempts so eval repetitions don't skew production routing metrics.
   if [[ -n "${ROUTE_VERDICT:-}" && $DRY_RUN -eq 0 ]]; then
     record_route_observation "$PR_URL" "$HEAD_OID" "$ROUTE_VERDICT" "$total_cost"
   fi
@@ -186,8 +159,7 @@ cleanup() {
   fi
 }
 
-# End any open check on exit: an in-progress check may block merging. Use
-# neutral because a daemon failure isn't a verdict on the PR.
+# An in-progress check can block merging; daemon failure isn't a PR verdict.
 conclude_check_incomplete() {
   [[ -n "${CHECK_RUN_ID:-}" ]] || return 0
   [[ "${CHECK_RUN_CONCLUDED:-0}" -eq 0 ]] || return 0
@@ -199,18 +171,14 @@ conclude_check_incomplete() {
   return 0
 }
 
-# Update only a live status for an incomplete run so it doesn't stay Reviewing.
-# A best-effort status edit must not change the original exit result.
 flip_status_failed() {
   local rc="$1"
   [[ "$rc" -ne 0 ]] || return 0
-  # Log cost even if the run failed before the status comment existed.
   log_total_review_cost
   [[ "${STATUS_DONE:-0}" -eq 0 ]] || return 0
   [[ -n "${STATUS_COMMENT_ID:-}" ]] || return 0
   local reason failed_head failed_block failed_body
   reason="$(status_failure_reason "${LAST_FAILURE_CATEGORY:-unknown}" || true)"
-  # Name the resume time rather than promise a retry during the quota pause.
   if [[ -n "${STATUS_PAUSE_UNTIL:-}" ]]; then
     failed_head="⚠️ Review paused for $(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID"), retrying after $(format_clock_time "$STATUS_PAUSE_UNTIL")"
   else
@@ -218,7 +186,6 @@ flip_status_failed() {
   fi
   failed_block=""
   [[ -n "$reason" ]] && failed_block="> ${reason}"
-  # Preserve the prior trail without recording an unsuccessful SHA.
   failed_body="$(render_status_comment \
     "$failed_head" "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "$failed_block" "$STATUS_TRAIL_PRIOR")"
   edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$failed_body"
@@ -226,8 +193,7 @@ flip_status_failed() {
   return 0
 }
 
-# Conclude the check first: it can block a merge, and the watchdog may be
-# about to escalate to KILL. Remove scratch and the lock last.
+# Close the check before watchdog escalation; release the lock only after cleanup.
 on_exit() {
   conclude_check_incomplete
   flip_status_failed "$1"
@@ -263,15 +229,12 @@ resolution() {
     return 0
   fi
 
-  # A stamped thread only needs a resolution retry, not another judgment or stamp.
   if ! python3 "$SCRIPT_DIR/resolve_threads.py" select-retry \
     --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" >"$retry_file"; then
     printf '[]' >"$retry_file"
   fi
 
-  # Include untouched candidates: a fix can land away from the flagged line.
-  # After a rebase the full diff's old side is in the wrong coordinate space,
-  # so don't filter by hunk. Cap both buckets to bound serial judge time.
+  # A fix may land off the flagged line; use the base diff if a rebase invalidates incremental coordinates.
   local untouched_cap="${RESOLVE_UNTOUCHED_CAP:-5}"
   local touched_cap="${RESOLVE_TOUCHED_CAP:-10}"
   local select_args=(--threads "$threads_file" --diff "$DIFF_FILE" --operator "$PRA_BOT_LOGIN_GQL"
@@ -299,9 +262,6 @@ resolution() {
       jq ".[$i] | {path, line, finding_body}" "$candidates_file" >"$finding_file"
 
       judge_raw="$SCRATCH/.pr-review-judge-${i}.txt"
-      # Keyed by the finding's index like the finding file itself, so each
-      # candidate's prompt survives the loop as its own post-mortem artifact
-      # (the loop is serial; nothing can clobber).
       judge_prompt="$SCRATCH/.pr-review-judge-prompt-${i}.txt"
       {
         printf 'Judge this Finding per your instructions and emit the verdict JSON.\n'
@@ -310,7 +270,6 @@ resolution() {
       } >"$judge_prompt"
       rc=0
       (
-        # Count judge-fix calls against the same global agent cap as finders and editor.
         slot="$(acquire_claude_slot judge-fix)"
         cd "$SCRATCH"
         inner_rc=0
@@ -330,8 +289,6 @@ resolution() {
       rationale="$(jq -r '.rationale' <<<"$verdict")"
       if [[ "$fixed" == "true" ]]; then
         log_info "fix detected ${loc} (${tid}): ${rationale}"
-        # Pull comment_id (the in-place edit target) and finding_body straight from
-        # the candidate, so the multi-line body never round-trips through a shell var.
         jq -c --argjson i "$i" --arg rationale "$rationale" \
           '.[$i] | {thread_id, comment_id, path, line, head_line, head_start_line, finding_body, rationale: $rationale}' \
           "$candidates_file" >>"$notes_jsonl"
@@ -359,7 +316,6 @@ resolution() {
   return 0
 }
 
-# Warm the base installation token in this shell before substitution-bound calls.
 [[ -n "$APP_ID" ]] || APP_ID="$(resolve_tunable GITHUB_APP_ID "$SCRIPT_DIR/../.env")"
 if [[ -z "$APP_ID" ]]; then
   log_err "no GITHUB_APP_ID (pass --app-id or set it in .env) — cannot authenticate as the App (ADR 0036)"
@@ -382,19 +338,13 @@ HEAD_OID="$(jq -r '.headRefOid' <<<"$meta")"
 BASE_REF="$(jq -r '.baseRefName // empty' <<<"$meta")"
 BASE_OID="$(jq -r '.baseRefOid // empty' <<<"$meta")"
 HEAD_REPO="${HEAD_REPO_OWNER}/${HEAD_REPO_NAME}"
-# Use the head repo for commit and scope links so fork SHAs resolve.
 HEAD_REPO_URL="https://github.com/${HEAD_REPO}"
 log_info "head: ${HEAD_REPO}@${HEAD_REF} (${HEAD_OID:0:12})"
 
-# --at-sha pins the review to an earlier PR commit (recall measurement). Override
-# HEAD_OID here, after the live head is logged, so the checkout, diff, and finding
-# anchoring below all target the pinned commit. HEAD_REF stays the live head ref,
-# used only for the PR-head fetch (the pinned commit is fetched by SHA).
+# Use the pinned SHA for anchoring, but the live ref for fetching the PR head.
 if [[ -n "$AT_SHA" ]]; then
   HEAD_OID="$AT_SHA"
   log_info "pinned to ${AT_SHA:0:12} (--at-sha, dry-run)"
-  # Stated every run, not gated on whether the body actually changed: proving it
-  # did would need the description as of <sha>, which the API does not keep.
   log_info "pin covers the code only: the PR description is read live, not as of ${AT_SHA:0:12}; if it was rewritten since, the intent lens and the editor read the newer text"
 fi
 
@@ -410,18 +360,11 @@ if ! LOCK_FILE="$(acquire_pr_lock "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER")"; the
   exit 0
 fi
 trap 'on_exit $?' EXIT
-# A signal kills the shell without running the EXIT trap unless it is trapped,
-# and the signalled death is exactly the case that matters: poll.sh's per-PR
-# watchdog sends TERM before it escalates to KILL, and Ctrl-C on the foreground
-# daemon sends INT. Either would otherwise leave the checks row in_progress
-# forever. Exiting re-enters the EXIT trap with the conventional 128+signal code.
+# Trap signals so EXIT can conclude the check before watchdog escalation.
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-# Idempotency for the sequential case: skip if the operator already reviewed this
-# exact HEAD (the lock above covers the concurrent case). poll.sh dedups before
-# dispatch, but the manual one-shot bypasses that. A discovery failure falls
-# through to reviewing rather than skipping on uncertainty.
+# Manual reviews bypass poll dedup; failed discovery is not evidence of a completed review.
 if [[ $DRY_RUN -eq 0 ]] &&
   existing_sha="$(discover_sentinel_sha "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")" &&
   [[ "$existing_sha" == "$HEAD_OID" ]]; then
@@ -441,23 +384,17 @@ run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   gh repo clone "$HEAD_REPO" "$SCRATCH" -- --quiet --depth=1 --no-tags
 (
   cd "$SCRATCH"
-  # PR refs are server-side stable even after the head branch is deleted or
-  # squash-merged into an unreachable SHA. The `--branch $HEAD_REF` shortcut
-  # silently breaks on merged PRs whose branch has since been deleted.
+  # The PR ref survives a deleted or renamed head branch.
   git fetch --quiet --depth=1 origin "refs/pull/${PR_NUMBER}/head"
-  # --at-sha checks out an earlier PR commit the depth-1 head fetch above doesn't
-  # include; fetch that commit by SHA (GitHub serves reachable SHAs).
+  # Fetch a pinned SHA separately: the depth-one PR head fetch doesn't include it.
   [[ -n "$AT_SHA" ]] && git fetch --quiet --depth=1 origin "$AT_SHA"
   git checkout --quiet --detach "$HEAD_OID"
 )
 clear_reserved_names "$SCRATCH"
 
-# Bare filenames inside the scratch dir, all under the prefix
-# clear_reserved_names reserves. The claude prompt below references the diff by
-# basename so a $TMPDIR containing a space can't break the named path.
+# Use reserved basenames so prompts work even with spaces in TMPDIR.
 DIFF_BASENAME=".pr-review-diff.txt"
 DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
-# Agents read line numbers from a copy; anchor and validate against the raw diff.
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
 # Keep Code and Security Finder output outside the clone so peers and the
@@ -465,8 +402,6 @@ NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
 CODE_DIR="$(mktemp -d /tmp/pr-review-code.XXXXXX)"
 RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 
-# A refactor commit can claim behavior preservation. Mark unavailable evidence
-# explicitly so the intent role sees a gap rather than a reason to guess.
 build_intent_file() {
   local n owner repo issue_json
   {
@@ -484,8 +419,6 @@ build_intent_file() {
 
   while read -r n owner repo; do
     [[ -z "$n" ]] && continue
-    # Each closing reference carries its own repo, so a cross-repo `Closes` is
-    # fetched from where the issue actually lives, not from the PR's base.
     if ! issue_json="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
       gh issue view "$n" --repo "$owner/$repo" --json title,body 2>/dev/null)"; then
       printf '\n## Linked issue %s/%s#%s\n\n(unreadable: private, deleted, or the fetch failed)\n' \
@@ -514,20 +447,13 @@ EXTRACT_ERR="$SCRATCH/.pr-review-extract.err"
 EDIT_ERR="$SCRATCH/.pr-review-edit.err"
 ANCHOR_OUT="$SCRATCH/.pr-review-anchor.out"
 POST_ERR="$SCRATCH/.pr-review-post.err"
-# create-review.sh echoes the full gh-api review JSON on success. Capture it here
-# rather than let it leak to the operator's terminal; the review id is parsed out
-# for a one-line success log.
 POST_OUT="$SCRATCH/.pr-review-post.out"
 
 log_step "fetching diff"
-# Use incremental scope only after verifying ancestry; diverged tips may
-# pull unrelated base changes into the diff. The shallow clone cannot prove ancestry.
+# Incremental scope requires verified ancestry; a rebase can hide or introduce changes.
 diff_scoped=0
 if [[ -n "$AT_SHA" ]]; then
-  # Pinned-commit review (--at-sha): diff base...<sha> via the compare API, the
-  # at-sha analog of `gh pr diff`. Server-side merge-base diff, so the shallow
-  # clone's missing local merge-base is a non-issue. Same-repo PRs only (the base
-  # lives in BASE_OWNER/BASE_REPO); a fork's base would need a cross-repo compare.
+  # The shallow clone has no merge base; GitHub computes it for same-repo pinned reviews.
   GH_API_CALL_TIMEOUT="${GH_API_CALL_TIMEOUT:-90}"
   at_diff_rc=0
   run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "$GH_API_CALL_TIMEOUT" \
@@ -620,14 +546,11 @@ fi
 # Post (or reuse) status before the review so the author can see its scope.
 STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
 STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
-# Show the scope that was actually reviewed. Always name the base so stacked
-# PRs are unambiguous without an extra default-branch lookup.
 if [[ $diff_scoped -eq 1 ]]; then
   STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "$LAST_SHA" "$HEAD_OID" "$BASE_REF")"
 else
   STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "" "$HEAD_OID" "$BASE_REF")"
 fi
-# Recover the existing SHA trail before overwriting the status body.
 if [[ $DRY_RUN -eq 0 ]]; then
   STATUS_COMMENT_ID="$(find_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")"
   if [[ -n "$STATUS_COMMENT_ID" ]]; then
@@ -635,8 +558,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
       python3 "$SCRIPT_DIR/status_trail.py" 2>/dev/null || true)"
   fi
 
-  # The "Reviewing…" render carries the prior trail unchanged — this tick's SHA is
-  # not reviewed yet; the terminal render below folds it in.
+  # Do not add this SHA to the trail until the review is complete.
   reviewing_body="$(render_status_comment \
     "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
       "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
@@ -653,7 +575,6 @@ if [[ $DRY_RUN -eq 0 ]]; then
     fi
   fi
 
-  # Point the check's Details link at the status comment rather than duplicate its content.
   check_details_url=""
   [[ -n "$STATUS_COMMENT_ID" ]] && check_details_url="${PR_URL}#issuecomment-${STATUS_COMMENT_ID}"
   CHECK_RUN_ID="$(start_check_run "$BASE_OWNER" "$BASE_REPO" "$HEAD_OID" "$check_details_url")"
@@ -667,11 +588,9 @@ fi
 # Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
-# Export this setting so slot acquisition in background workers sees .env overrides.
 CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
 [[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
 
-# Log the pinned default so model drift outside the Code Finder council is visible.
 log_info "model: ${REVIEW_MODEL}"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 log_info "effort: ${REVIEW_EFFORT}"
@@ -749,8 +668,7 @@ MAX_FINDINGS="$(resolve_tunable MAX_FINDINGS "$SCRIPT_DIR/../.env")"
 [[ -n "$MAX_FINDINGS" ]] && export MAX_FINDINGS
 
 log_step "merging role findings"
-# Keep duplicate candidates together so the Verifier can judge them before styling.
-# Carry quota pauses into the status comment so authors see the actual resume time.
+# Keep duplicates together until the Verifier can compare them.
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
@@ -771,11 +689,9 @@ if [[ "$review_rc" -ne 0 ]]; then
   exit 1
 fi
 log_degradation_warnings "$EXTRACT_ERR"
-# Expose truncation in the review summary: a successful merge doesn't print its stderr as an error.
 TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 
-# Keep the PR description isolated to Intent verification. Still apply the
-# voice gate when verification is bypassed.
+# Do not leak the PR description into non-Intent verification.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   EDIT_ARGS+=(--cap-findings)
@@ -838,10 +754,7 @@ if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$PAYLOAD_FILE" 2>"
   log_failure "$(extract_category "$EDIT_ERR")" "$PR_URL" "$HEAD_OID" "apply_edits.py exited non-zero"
   exit 1
 fi
-# apply_edits.py exits zero when it downgrades a cosmetic voice miss to a warning,
-# so the failure path above never sees it. Forward $EDIT_ERR here too, before
-# cleanup() removes $SCRATCH, so a warn-and-post run still names the missed rule
-# in the daemon log (the same forwarding the extract step gets at its own gate).
+# The editor can exit zero with warnings; forward them before deleting scratch.
 log_degradation_warnings "$EDIT_ERR"
 
 log_step "anchoring findings"
@@ -856,15 +769,12 @@ DROPPED_COMBO="${DROPPED_COMBO:-0}"
 
 jq -r '.summary' "$PAYLOAD_FILE" >"$SUMMARY_FILE"
 
-# Avoid an empty review object on zero new findings; resolution can still change the status.
 anchored_count="$(jq 'length' "$ANCHORED_FILE")"
 file_level_count="$(jq 'length' "$FILE_LEVEL_FILE")"
 unanchored_count="$(jq 'length' "$UNANCHORED_FILE")"
 new_findings_total=$((anchored_count + file_level_count + unanchored_count))
-# Keep advisory findings separate from resolvable threads in the status index.
 threaded_count=$((anchored_count + file_level_count))
 advisory_count=$unanchored_count
-# Distinguish a quote that failed to match from a region-level finding with no quote.
 if [[ "$file_level_count" -gt 0 ]]; then
   quote_miss="$(grep -m1 '^file_level_quote_miss=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
   quote_miss="${quote_miss:-0}"
@@ -873,10 +783,6 @@ fi
 
 review_url=""
 if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
-  # Dry-run posts nothing; it reports where the findings that would post live in
-  # the preserved scratch for the eval harness to read (contract defined at
-  # emit_dryrun_contract in lib-review-payload.sh). Cost is covered separately by
-  # log_total_review_cost below. Safe on stdout: the daemon never runs dry-run.
   log_info "dry-run: ${new_findings_total} finding(s), posting nothing (per-PR clone kept)"
   emit_dryrun_contract "$new_findings_total"
 elif [[ "$new_findings_total" -gt 0 ]]; then
@@ -900,8 +806,6 @@ elif [[ "$new_findings_total" -gt 0 ]]; then
     log_failure "$category" "$PR_URL" "$HEAD_OID" "review POST failed"
     exit 1
   fi
-  # Report the landed review by id instead of dumping the raw JSON. A parse miss
-  # (unexpected shape) degrades to no id, never an error — the review did land.
   review_id="$(jq -r '.id // empty' "$POST_OUT" 2>/dev/null || true)"
   review_url="$(jq -r '.html_url // empty' "$POST_OUT" 2>/dev/null || true)"
   log_ok "submitted review${review_id:+ #$review_id}"
@@ -915,16 +819,13 @@ elif [[ "$new_findings_total" -gt 0 ]]; then
     cat "$POST_ERR" >&2
   fi
 elif [[ $DRY_RUN -eq 1 ]]; then
-  # Zero findings under dry-run is a real result the harness must record (a recall
-  # miss, not a failure), so it reports the same contract with a zero count. The
-  # payload still exists (summary plus an empty comments array).
+  # A zero-finding eval is a result, not a pipeline failure.
   log_info "dry-run: no findings at $HEAD_OID, posting nothing (per-PR clone kept)"
   emit_dryrun_contract 0
 else
   log_info "no new findings at $HEAD_OID; skipping review object (ADR 0020)"
 fi
 
-# Best-effort writes below must not turn a successful review into a failure.
 STATUS_DONE=1
 
 # Resolve threads before rendering terminal status so the index reflects this tick's resolutions.
@@ -933,15 +834,13 @@ if [[ -n "$LAST_SHA" && $DRY_RUN -eq 0 ]]; then
   resolution || log_info "resolution skipped (non-fatal)"
 fi
 
-# Use counts from this tick's pipeline state rather than diff rendered comments.
 delta_args=()
 if [[ -n "$LAST_SHA" && $DRY_RUN -eq 0 ]]; then
   push_fixed="$(jq 'length' "$SCRATCH/.pr-review-stamps.json" 2>/dev/null || printf 0)"
   delta_args=(--new "$threaded_count" --fixed "$push_fixed")
 fi
 
-# Read fresh threads so status includes this tick's posts and resolves. A fetch
-# or render failure may omit the index but must not undo a landed review.
+# Read fresh threads after posting and resolving; a read failure can't undo a landed review.
 if [[ $DRY_RUN -eq 0 ]]; then
   log_step "rendering status index"
   index_threads_file="$SCRATCH/.pr-review-index-threads.json"
@@ -957,8 +856,6 @@ if [[ $DRY_RUN -eq 0 ]]; then
     open_findings="$(count_open_findings "$index_threads_file" "$PRA_BOT_LOGIN_GQL")"
   else
     log_info "thread fetch for status index failed (non-fatal)"
-    # A failed fetch leaves only this tick's counts, which can miss an older open
-    # thread. The next reviewed SHA recomputes the verdict from a fresh fetch.
     open_findings=$threaded_count
   fi
   status_trail_block="$(printf '%s' "$STATUS_TRAIL_PRIOR" |
@@ -973,7 +870,6 @@ if [[ $DRY_RUN -eq 0 ]]; then
     "$HEAD_OID")"
   edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewed_body"
 
-  # Use the same verdict for both surfaces so status and the check cannot disagree.
   conclude_review_check "$BASE_OWNER" "$BASE_REPO" "$CHECK_RUN_ID" "$review_state" || true
   CHECK_RUN_CONCLUDED=1
 fi

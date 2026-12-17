@@ -1,12 +1,9 @@
 # shellcheck shell=bash
 
-# Keep per-PR state as a fallback when the reviews API cannot supply a sentinel.
 _state_dir() {
   printf '%s' "${PR_REVIEW_STATE_DIR:-$HOME/.pr-review-agent}"
 }
 
-# Show the routing rollup at startup so an operator sees it without checking
-# an extra file or watching the prior foreground run.
 log_route_ledger_rollup() {
   local ledger total prose spent unknown
   ledger="$(_state_dir)/route-observations.jsonl"
@@ -22,15 +19,13 @@ log_route_ledger_rollup() {
   log_info "routing ledger (#219): ${prose}/${total} reviews were prose-only, \$${spent} spent on them"
 }
 
-# Persist measurements because a foreground run has no log file to inspect later.
-# An unwritable ledger must not fail a review that otherwise succeeded.
+# Persist measurements even for foreground runs, but don't fail the review over an unwritable ledger.
 record_route_observation() {
   local pr="$1" sha="$2" verdict="$3" cost="$4" dir ledger
   dir="$(_state_dir)"
   [[ -d "$dir" ]] || return 0
   ledger="$dir/route-observations.jsonl"
-  # Keep the first record per SHA so retrying a failed tick can't inflate the
-  # prose-only share. This can undercount the cost if a later retry succeeds.
+  # Dedup retries by SHA; this can undercount a later retry's cost.
   if [[ -r "$ledger" ]] && grep -q "\"sha\":\"${sha}\"" "$ledger" 2>/dev/null; then
     return 0
   fi
@@ -43,7 +38,6 @@ _state_path() {
   printf '%s/%s-%s-%s.json' "$(_state_dir)" "$1" "$2" "$3"
 }
 
-# Missing state is normal on a first review, not an error.
 state_read() {
   local path
   path="$(_state_path "$1" "$2" "$3")"
@@ -95,10 +89,7 @@ acquire_pr_lock() {
     printf '%s\n' "$lockfile"
     return 0
   fi
-  # Held. Reclaim only if the holder is gone or the lock outlived the stale
-  # window; an empty read (a lock mid-acquisition) counts as live. The
-  # reclaim-then-recreate races if two runs hit the same stale lock at once,
-  # acceptable since that only follows a prior holder's crash.
+  # An empty lock may be mid-write; only reclaim dead or stale holders.
   read -r holder created <"$lockfile" 2>/dev/null || true
   now="$(date +%s)"
   if { [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; } ||
@@ -115,15 +106,12 @@ acquire_pr_lock() {
   return 1
 }
 
-# Accept an empty path so early-exit cleanup can call this unconditionally.
 release_pr_lock() {
   local lockfile="${1:-}"
   [[ -n "$lockfile" ]] && rm -f "$lockfile"
   return 0
 }
 
-# Prevent foreground and background loops from dispatching duplicate ticks.
-# Reclaim only dead holders: a healthy daemon is deliberately long-lived.
 _daemon_pid_path() {
   printf '%s/daemon.pid' "$(_state_dir)"
 }
@@ -144,8 +132,7 @@ acquire_daemon_singleton() {
     printf '%s\n' "$pidfile"
     return 0
   fi
-  # Held. Reclaim only if the holder is gone; an empty read (a pidfile
-  # mid-write) counts as live and is left alone.
+  # An empty pidfile can belong to a live holder mid-write.
   read -r holder <"$pidfile" 2>/dev/null || true
   if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
     rm -f "$pidfile"
@@ -160,14 +147,12 @@ acquire_daemon_singleton() {
   return 1
 }
 
-# Accept an empty path so early-exit cleanup can call this unconditionally.
 release_daemon_singleton() {
   local pidfile="${1:-}"
   [[ -n "$pidfile" ]] && rm -f "$pidfile"
   return 0
 }
 
-# A stale heartbeat detects either a dead loop or a wedged tick.
 write_heartbeat() {
   local dir hb tmp
   dir="$(_state_dir)"
@@ -182,16 +167,11 @@ write_heartbeat() {
   fi
 }
 
-# Persist quota backoff so it survives the review process and daemon restarts.
 _session_pause_path() {
   printf '%s/session-pause.epoch' "$(_state_dir)"
 }
 
-# Fallback pause when merge_findings.py could not resolve a reset time from the
-# sentinel. One hour bounds both errors: it collapses a retry storm that
-# otherwise runs every cycle for hours, while a pause that overshoots an
-# already-passed reset costs at most one hour of review latency. Overridable
-# like every other tunable in this file.
+# Bound both retry storms and overshoot when the quota reset time is unreadable.
 SESSION_PAUSE_FALLBACK_SECONDS="${SESSION_PAUSE_FALLBACK_SECONDS:-3600}"
 
 session_pause_write() {
@@ -204,7 +184,6 @@ session_pause_write() {
   printf '%s\n' "$deadline"
 }
 
-# Clear unreadable or expired deadlines so stale state can't wedge polling.
 session_pause_active() {
   local path deadline now
   path="$(_session_pause_path)"
