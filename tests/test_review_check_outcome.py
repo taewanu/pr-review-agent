@@ -57,7 +57,7 @@ STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
 REVIEW_MODEL=test REVIEW_HARNESS=codex SKIP_EDITOR=0
-if [[ "$scenario" == claude-finder-failed ]]; then REVIEW_HARNESS=claude; fi
+if [[ "$scenario" == claude-* ]]; then REVIEW_HARNESS=claude; fi
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=("$SCRATCH/code.raw" "$SCRATCH/intent.raw")
 if [[ "$scenario" == code-only ]]; then
@@ -88,10 +88,15 @@ run_with_app_token() {
 run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
-    review:claude-finder-failed)
+    review:claude-*)
       cp code "${LENS_RAW_FILES[0]}"
       cp intent "${LENS_RAW_FILES[1]}"
-      printf 'code: ok\nintent: failed\n' >"$4"
+      case "$scenario" in
+        claude-finder-failed) printf 'code: ok\nintent: failed\n' >"$4" ;;
+        claude-dash-bullet) printf '%s\n' '- code: ok' '- intent: failed' >"$4" ;;
+        claude-star-bullet) printf '  * code: ok\n  * intent: failed (agent error)\n' >"$4" ;;
+        claude-healthy) printf '  * code: ok\n  * intent: ok (no failed checks)\n' >"$4" ;;
+      esac
       ;;
     intent:finder-exits) return 1 ;;
     intent:finder-partial-output) cp intent "$4"; return 1 ;;
@@ -128,6 +133,9 @@ run_agent() {
         ("finder-empty", "partial-lenses-failed", {"code", "intent"}),
         ("finder-invalid", "partial-lenses-failed", {"code", "intent"}),
         ("claude-finder-failed", "review-agent-failed", {"review"}),
+        ("claude-dash-bullet", "review-agent-failed", {"review"}),
+        ("claude-star-bullet", "review-agent-failed", {"review"}),
+        ("claude-healthy", None, {"review", "editor"}),
         ("editor-invalid", "edit-no-fence", {"code", "intent", "editor"}),
         ("editor-timeout", "edit-timeout", {"code", "intent", "editor"}),
         ("editor-partial-output", "edit-agent-failed", {"code", "intent", "editor"}),

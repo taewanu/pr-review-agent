@@ -992,7 +992,7 @@ if [[ "$orch_rc" -ne 0 ]]; then
 fi
 if [[ "$REVIEW_HARNESS" == claude && -s "$ORCH_RAW" ]]; then
   for role_label in "${LENS_LABELS[@]}"; do
-    if grep -Fxq -- "$role_label: failed" "$ORCH_RAW"; then
+    if grep -Eq -- "^[[:space:]]*([-*][[:space:]]+)?${role_label}:[[:space:]]+failed([^[:alnum:]_]|$)" "$ORCH_RAW"; then
       log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "orchestrator reported $role_label role failed"
       exit 1
     fi
