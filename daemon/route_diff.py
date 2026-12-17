@@ -142,6 +142,7 @@ def find_risky_paths(paths: list[str]) -> list[str]:
             or filename in RISKY_PATH_NAMES
             or filename.endswith((".tf", ".tfvars", ".tf.json"))
             or filename.startswith(("dockerfile.", "docker-compose."))
+            or re.fullmatch(r"compose(?:\..+)?\.ya?ml", filename)
             or any(
                 word in RISKY_PATH_WORDS or word.removesuffix("s") in RISKY_PATH_WORDS
                 for word in words

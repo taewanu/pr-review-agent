@@ -331,6 +331,14 @@ def test_risky_paths_recognize_acronym_prefixes(path):
     assert route_diff.find_risky_paths([path, "src/HTTPConfig.java"]) == [path]
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["compose.yaml", "deploy/compose.yml", "deploy/compose.local.yaml", "deploy/Compose.dev.YML"],
+)
+def test_risky_paths_recognize_compose_v2_yaml(path):
+    assert route_diff.find_risky_paths([path, "compose.py", "compose.yaml.bak"]) == [path]
+
+
 def test_risky_patterns_only_come_from_added_lines():
     diff = _diff("eval(example).py").replace(
         "-old\n+new",
