@@ -31,6 +31,65 @@ DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "high"
 
 
+def _council(dotenv: Path, count: int, harness: str, model: str, configured: str = ""):
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1"; shift; resolve_code_finder_council "$@"',
+            "_",
+            str(LIB),
+            str(dotenv),
+            str(count),
+            harness,
+            model,
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CODE_FINDER_COUNCIL_MODELS": configured},
+    )
+
+
+def test_unset_council_runs_one_model_and_logs_when_router_requests_two(tmp_path):
+    dotenv = tmp_path / ".env"
+    assert _council(dotenv, 1, "claude", DEFAULT_MODEL).stdout.splitlines() == [
+        f"claude:{DEFAULT_MODEL}"
+    ]
+    for harness in ("claude", "codex", "agy"):
+        result = _council(dotenv, 2, harness, "example-model")
+        assert result.returncode == 0
+        assert result.stdout == f"{harness}:example-model\n"
+        assert "Run bash bin/setup-model.sh to configure the council" in result.stderr
+
+
+def test_code_finder_council_uses_first_n_entries_and_prefers_environment(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text('CODE_FINDER_COUNCIL_MODELS="claude:opus, codex:gpt-example,sonnet"\n')
+    assert _council(dotenv, 2, "claude", DEFAULT_MODEL).stdout.splitlines() == [
+        "claude:opus",
+        "codex:gpt-example",
+    ]
+    assert _council(dotenv, 1, "claude", DEFAULT_MODEL, "sonnet,opus").stdout == "claude:sonnet\n"
+    assert _council(dotenv, 2, "agy", "main", "example,codex:model").stdout.splitlines() == [
+        "agy:example",
+        "codex:model",
+    ]
+    assert _council(dotenv, 2, "claude", DEFAULT_MODEL, "agy:example").stdout == "agy:example\n"
+
+
+def test_code_finder_council_refuses_to_repeat_a_model(tmp_path):
+    dotenv = tmp_path / ".env"
+    for specs in (
+        "gpt-example,codex:gpt-example",
+        "agy:example,agy:example",
+        "gpt-example,",
+        "bad:example,gpt-example",
+    ):
+        result = _council(dotenv, 2, "codex", "gpt-example", specs)
+        assert result.returncode != 0
+        assert "CODE_FINDER_COUNCIL_MODELS" in result.stderr
+
+
 def _run_resolver(
     fn: str, key: str, dotenv: Path, env: dict | None = None
 ) -> subprocess.CompletedProcess:

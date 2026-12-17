@@ -122,7 +122,7 @@ def _merge_summaries(summaries: list[str]) -> str:
 _SEVERITY_RANK = {"important": 0, "nit": 1, "pre_existing": 2}
 
 
-def _truncate_to_cap(payload: ReviewPayload) -> None:
+def truncate_to_cap(payload: ReviewPayload) -> int:
     """Keep the top max_findings() findings when the merged set exceeds
     the cap, instead of hard-failing the way extract_json.enforce_cap does for
     a single payload. The cap was sized for one generator; a union of up
@@ -138,7 +138,7 @@ def _truncate_to_cap(payload: ReviewPayload) -> None:
     None is still never *gated* elsewhere in the pipeline."""
     cap = extract_json.max_findings()
     if len(payload.comments) <= cap:
-        return
+        return 0
     dropped = len(payload.comments) - cap
     payload.comments.sort(
         key=lambda f: (
@@ -158,6 +158,7 @@ def _truncate_to_cap(payload: ReviewPayload) -> None:
     # at most N, mention the rest as a count in the summary) rather than the
     # drop happening silently past the operator's own view of the review.
     print(f"truncated_count={dropped}", file=sys.stderr)
+    return dropped
 
 
 def merge(
@@ -167,6 +168,7 @@ def merge(
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
     require_all: bool = False,
+    defer_cap: bool = False,
 ) -> ReviewPayload:
     """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
 
@@ -230,20 +232,19 @@ def merge(
         comments=[c for p in payloads for c in p.comments],
     )
     extract_json._drop_low_confidence(merged)
-    _truncate_to_cap(merged)
+    if not defer_cap:
+        truncate_to_cap(merged)
     return merged
 
 
 def _label_from_path(path: str) -> str:
-    """Derive a readable lens name from its raw-output filename, e.g.
-    `.pr-review-raw-perf.txt` -> "perf", `.pr-review-raw.txt`
-    (the code role) -> "code". Best-effort for stderr diagnostics only;
-    an unrecognized name just prints as-is."""
+    """Derive the Finder type from its raw-output filename, not its council slot."""
     name = Path(path).name
     prefix, suffix = ".pr-review-raw", ".txt"
     if name.startswith(prefix) and name.endswith(suffix):
         middle = name[len(prefix) : -len(suffix)]
-        return middle.lstrip("-") or "code"
+        label = middle.lstrip("-") or "code"
+        return "code" if re.fullmatch(r"code-[0-9]+", label) else label
     return name
 
 
@@ -255,7 +256,8 @@ def main() -> int:
     failure category for review-pr.sh's log_failure routing (ADR 0005)."""
     argv = sys.argv[1:]
     require_all = "--require-all" in argv
-    argv = [arg for arg in argv if arg != "--require-all"]
+    defer_cap = "--defer-cap" in argv
+    argv = [arg for arg in argv if arg not in ("--require-all", "--defer-cap")]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -283,6 +285,7 @@ def main() -> int:
             labels=labels,
             session_limit_probe=probe_text,
             require_all=require_all,
+            defer_cap=defer_cap,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)
