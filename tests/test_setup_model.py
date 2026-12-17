@@ -2219,6 +2219,17 @@ def test_usage_errors_exit_2_and_write_nothing(base, args):
     assert dotenv.read_bytes() == ENV_BODY.encode()
 
 
+@pytest.mark.parametrize("harness_line", ["REVIEW_HARNESS=\n", ""])
+def test_step_only_edit_preserves_implicit_claude_defaults(base, harness_line):
+    dotenv = base / ".env"
+    before = harness_line + "REVIEW_MODEL=saved-model\nREVIEW_EFFORT=medium\n"
+    dotenv.write_text(before)
+    result = _run(base, ["--step-model", "security", "chosen", "--no-test-call"], dotenv)
+    assert result.returncode == 0, result.stderr
+    assert dotenv.read_text() == before + "SECURITY_FINDER_MODEL=chosen\n"
+    assert result.stdout == "SECURITY_FINDER_MODEL=chosen\n"
+
+
 def test_help_prints_usage_and_exit_statuses_on_stdout(base):
     result = _run(base, ["--help"], _dotenv(base))
     assert result.returncode == 0

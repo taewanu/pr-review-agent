@@ -1024,6 +1024,9 @@ fi
   fail "${DOTENV} is not writable, so it is unchanged; make it writable with chmod u+w and re-run"
 
 configured_harness="$(REVIEW_HARNESS='' resolve_tunable REVIEW_HARNESS "$DOTENV")"
+if [[ "$mode" == flags && -z "$configured_harness" ]] && ((${#step_keys[@]})); then
+  configured_harness=claude
+fi
 configured=0 partial=0
 [[ ! "$configured_harness" =~ ^(claude|codex|agy)$ ]] || configured=1
 if [[ "$mode" == flags ]] && ((configured)); then
