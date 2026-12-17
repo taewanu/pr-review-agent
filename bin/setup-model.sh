@@ -264,28 +264,30 @@ cli_label() {
 }
 
 offer_resume() {
-  local id data value
+  local id data value council=""
   local fields=()
   id="$(python3 -c 'import hashlib, os, sys
 print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "$DOTENV")"
   resume_file="$(_state_dir)/setup-model-$id.json"
   [[ -f "$resume_file" ]] || return 0
   if data="$(jq -ser 'select(length == 1) | .[0]
-    | [.cli, .model, .effort, .test, .council, .stage]
+    | [.cli, .model, .effort, .test, (.council | strings | gsub("\t"; " ")), .stage]
     | select(all(.[]; type == "string" and (test("[[:cntrl:]]") | not))) | .[]' "$resume_file" 2>/dev/null)"; then
     while IFS= read -r value; do fields+=("$value"); done <<<"$data"
   fi
   if [[ "${fields[0]:-}" != claude && "${fields[0]:-}" != codex && "${fields[0]:-}" != agy ]] ||
-    [[ ! "${fields[1]:-}" =~ $DOTENV_VALUE_RE || ! "${fields[4]//,/}" =~ $DOTENV_VALUE_RE ]] ||
+    [[ ! "${fields[1]:-}" =~ $DOTENV_VALUE_RE ]] ||
     [[ -n "${fields[3]}" && "${fields[3]}" != send && "${fields[3]}" != skip ]] ||
-    [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]]; then
+    [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]] ||
+    { [[ -n "${fields[4]}" ]] && ! council="$(parse_code_finder_models "${fields[4]}" "${fields[0]}" 2>/dev/null)"; }; then
     printf 'Saved setup progress could not be read; starting over.\n' >&2
     rm -f "$resume_file"
     return
   fi
+  council="${council//$'\n'/,}"
   printf 'Saved setup progress\n  CLI: %s\n  Model: %s\n  Effort: %s\n  Test calls: %s\n  Council picks: %s\n' \
     "${fields[0]}" "${fields[1]:-not picked}" "${fields[2]:-not picked}" \
-    "${fields[3]:-not picked}" "${fields[4]:-none}" >&2
+    "${fields[3]:-not picked}" "${council:-none}" >&2
   menu 'Continue setup?' 'Setup progress' resume \
     resume 'Resume where you left off' restart 'Start over'
   if [[ "$prompt_reply" == restart ]]; then
@@ -293,7 +295,7 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
     return
   fi
   saved_cli="${fields[0]}" saved_model="${fields[1]}" saved_effort="${fields[2]}"
-  saved_test="${fields[3]}" saved_council="${fields[4]}" council_stage="${fields[5]}"
+  saved_test="${fields[3]}" saved_council="$council" council_stage="${fields[5]}"
 }
 
 set_cli() {

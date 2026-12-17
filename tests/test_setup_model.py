@@ -1211,6 +1211,24 @@ def test_setup_signal_during_final_write_does_not_leave_resume_draft(base):
     assert not draft.exists()
 
 
+@pytest.mark.parametrize("separator", [", ", ",\t"])
+def test_setup_resumes_council_draft_with_separator_whitespace(base, separator):
+    dotenv = _dotenv(base)
+    env = _env(base)
+    stopped = _run(base, [], dotenv, env, stdin="claude\nsaved-model\nmedium\nskip\nmember\n")
+    assert stopped.returncode == 142, stopped.stderr
+    (draft,) = (base / "state").glob("setup-model-*.json")
+    data = json.loads(draft.read_text())
+    data.update(council=f"claude:first{separator}codex:second", stage="confirmed")
+    draft.write_text(json.dumps(data))
+
+    result = _run(base, [], dotenv, env, stdin="resume\n")
+    assert result.returncode == 0, result.stderr
+    assert "REVIEW_MODEL=saved-model" in result.stdout
+    assert "CODE_FINDER_COUNCIL_MODELS=claude:first,codex:second" in result.stdout
+    assert not draft.exists()
+
+
 def test_flags_can_write_and_clear_a_council_without_test_calls(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
