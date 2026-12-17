@@ -11,6 +11,7 @@ if [[ "$new_findings_total" -gt 0 ]]; then
     --head-sha "$HEAD_OID"
     --head-repo-url "$HEAD_REPO_URL"
     --summary-file "$SUMMARY_FILE"
+    --payload-file "$PAYLOAD_FILE"
     --anchored "$ANCHORED_FILE"
     --file-level "$FILE_LEVEL_FILE"
     --unanchored "$UNANCHORED_FILE"
@@ -22,14 +23,12 @@ fi
 
 if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
   log_info "dry-run: ${new_findings_total} finding(s), posting nothing (per-PR clone kept)"
-  preview="$SCRATCH/.pr-review-preview.json"
-  if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" --dry-run >"$preview" 2>"$POST_ERR"; then
+  if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" --dry-run >/dev/null 2>"$POST_ERR"; then
     cat "$POST_ERR" >&2
     log_failure "$(extract_category "$POST_ERR")" "$PR_URL" "$HEAD_OID" "review preview failed"
     exit 1
   fi
   emit_dryrun_contract "$new_findings_total"
-  printf 'dryrun_preview=%s\n' "$preview"
 elif [[ "$new_findings_total" -gt 0 ]]; then
   log_step "submitting review"
   post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID")

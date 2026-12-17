@@ -117,9 +117,9 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
     routing = review[
         review.index("# Line-numbered diff for the agents") : review.index("GUIDANCE_BASENAME=")
     ]
-    stages = review[review.index("# Wall-clock backstop (#76)") :].replace(
-        'bash "$SCRIPT_DIR/create-review.sh"', "submit_review"
-    )
+    stages = review[review.index("# Wall-clock backstop (#76)") :]
+    if not scenario.startswith("description-note"):
+        stages = stages.replace('bash "$SCRIPT_DIR/create-review.sh"', "submit_review")
     trap = next(line for line in review.splitlines() if line.startswith("trap 'on_exit "))
     good = {
         "summary": "One finding.",
@@ -199,7 +199,7 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
                 }
             )
         )
-    if scenario == "description-note":
+    if scenario.startswith("description-note"):
         path = "src/main.py"
         diff = (
             f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
@@ -306,8 +306,8 @@ elif [[ "$scenario" == security-healthy ]]; then
   NUMBERED_BASENAME=numbered DIFF_FILE="$SCRATCH/diff"
   NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
   RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
-elif [[ "$scenario" == description-note ]]; then
-  DRY_RUN=1
+elif [[ "$scenario" == description-note* ]]; then
+  [[ "$scenario" != description-note ]] || DRY_RUN=1
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
   printf '%s\n' '## PR description' 'Hold arms on all releases.' 'Pen isolation is unfixed.' \
@@ -324,7 +324,8 @@ fi
 NUMBERED_BASENAME="${NUMBERED_BASENAME:-diff}" DIFF_FILE="$SCRATCH/diff"
 AUTHOR_FILE="$SCRATCH/author" EXTRACT_ERR="$SCRATCH/merge.err"
 EDIT_RAW_FILE="$SCRATCH/edit.raw" EDIT_ERR="$SCRATCH/edit.err"
-PAYLOAD_FILE="$SCRATCH/payload" ANCHOR_OUT="$SCRATCH/anchor.out"
+PAYLOAD_FILE="$SCRATCH/.pr-review-payload.json" FINDINGS_FILE="$SCRATCH/.pr-review-findings.json"
+ANCHOR_OUT="$SCRATCH/anchor.out"
 ANCHORED_FILE="$SCRATCH/anchored" FILE_LEVEL_FILE="$SCRATCH/file_level"
 UNANCHORED_FILE="$SCRATCH/unanchored" SUMMARY_FILE="$SCRATCH/summary"
 POST_OUT="$SCRATCH/post.out" POST_ERR="$SCRATCH/post.err"
@@ -343,11 +344,6 @@ release_claude_slot() { :; }
 edit_status_comment() { :; }
 fetch_open_review_threads() { printf '[]'; }
 submit_review() {
-  if [[ "$scenario" == description-note ]]; then
-    [[ " $* " == *" --dry-run "* ]] || return 1
-    bash "$SCRIPT_DIR/create-review.sh" "$@"
-    return
-  fi
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --token-usage ]]; then
       printf '%s\n' "$2" >"$SCRATCH/token-usage"
@@ -360,6 +356,17 @@ run_with_app_token() {
   [[ "$*" == *"gh api -X PATCH repos/owner/repo/check-runs/42 --input -" ]] || return 1
   cat >>"$SCRATCH/check.json"
 }
+if [[ "$scenario" == description-note* ]]; then
+  export _GH_TOKEN_CACHE_2="test-token 9999999999" SCRATCH
+  gh() {
+    [[ "$#" -eq 6 && "$*" == "api --method POST repos/owner/repo/pulls/1/reviews --input "* ]] ||
+      return 1
+    printf '%s\n' "$6" >"$SCRATCH/posted-path"
+    cp "$6" "$SCRATCH/posted.json"
+    printf '{"id":7}'
+  }
+  export -f gh
+fi
 run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
@@ -460,6 +467,29 @@ def test_dry_run_renders_verified_intent_corrections_in_one_body_note(tmp_path):
     assert review["body"].count("Pen ownership is already isolated.") == 1
     assert [comment["line"] for comment in review["comments"]] == [44]
     assert "Picking reuses a stale target." in review["comments"][0]["body"]
+    assert json.loads(Path(contract["dryrun_payload"]).read_text()) == review
+    assert contract["dryrun_preview"] == contract["dryrun_payload"]
+    findings = json.loads(Path(contract["dryrun_findings"]).read_text())
+    assert [finding["line"] for finding in findings["comments"]] == [42, 43, 44]
+    assert not (tmp_path / "posted.json").exists()
+
+
+def test_posting_payload_contains_grouped_intent_corrections_and_no_duplicate_threads(tmp_path):
+    dry_run = _run_review(tmp_path, "codex", "description-note")
+    assert dry_run.returncode == 0, dry_run.stderr
+    path = tmp_path / ".pr-review-payload.json"
+    preview = path.read_bytes()
+
+    result = _run_review(tmp_path, "codex", "description-note-post")
+    assert result.returncode == 0, result.stderr
+    review = json.loads(path.read_text())
+    assert review["body"].startswith("Picking can reuse a stale target.")
+    assert review["body"].count("## PR description corrections") == 1
+    assert review["body"].count("Hold only arms on landing.") == 1
+    assert review["body"].count("Pen ownership is already isolated.") == 1
+    assert [comment["line"] for comment in review["comments"]] == [44]
+    assert (tmp_path / "posted-path").read_text().strip() == str(path)
+    assert path.read_bytes() == (tmp_path / "posted.json").read_bytes() == preview
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
@@ -520,7 +550,7 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     assert candidates[0]["body"] == candidates[1]["body"]
     assert [c["line"] for c in candidates] == [42, 42, 43]
     assert [c["confidence"] for c in candidates] == [100, 85, 75]
-    payload = json.loads((tmp_path / "payload").read_text())
+    payload = json.loads((tmp_path / ".pr-review-findings.json").read_text())
     assert [c["line"] for c in payload["comments"]] == [42]
     assert "1 additional finding omitted" in payload["summary"]
     assert (tmp_path / ".pr-review-raw.txt").read_text() == (tmp_path / "code").read_text()
@@ -545,7 +575,7 @@ def test_code_council_only_verifies_when_all_members_return_and_findings_exist(t
         assert "failure: partial-lenses-failed " in result.stderr
     else:
         assert result.returncode == 0, result.stderr
-        assert json.loads((tmp_path / "payload").read_text())["comments"] == []
+        assert json.loads((tmp_path / ".pr-review-findings.json").read_text())["comments"] == []
 
 
 def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_path):

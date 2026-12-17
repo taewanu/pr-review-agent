@@ -441,15 +441,14 @@ def run_review(fixture: dict) -> dict:
             "stderr_tail": f"review exceeded {_REVIEW_TIMEOUT_SECONDS}s wall-clock; killed",
         }
     contract = parse_dryrun_contract(stdout)
-    payload_path = contract.get("dryrun_payload")
+    findings_path = contract.get("dryrun_findings")
     findings: list[dict] = []
     cost: float | None = None
     tokens = 0
     scratch: Path | None = None
     diff = ""
-    if payload_path and os.path.exists(payload_path):
-        scratch = Path(payload_path).parent
-        payload = json.loads(Path(payload_path).read_text())
+    if findings_path and os.path.exists(findings_path):
+        scratch = Path(findings_path).parent
         if fixture.get("kind") == "labeled":
             for surface in ("anchored", "file-level", "unanchored"):
                 for finding in json.loads((scratch / f".pr-review-{surface}.json").read_text()):
@@ -463,7 +462,7 @@ def run_review(fixture: dict) -> dict:
                         delivery = "description_note"
                     findings.append({**finding, "delivery": delivery})
         else:
-            findings = payload.get("comments", [])
+            findings = json.loads(Path(findings_path).read_text()).get("comments", [])
         cost = sum_cost(scratch)
         tokens = sum_tokens(scratch)
         # The precision judge grades each finding against the diff it was made on,
@@ -473,7 +472,7 @@ def run_review(fixture: dict) -> dict:
         if diff_file.exists():
             diff = diff_file.read_text()
     return {
-        "ok": proc.returncode == 0 and payload_path is not None,
+        "ok": proc.returncode == 0 and findings_path is not None,
         "findings": findings,
         "diff": diff,
         "cost": cost,

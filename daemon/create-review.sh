@@ -12,6 +12,7 @@ OWNER=""
 REPO=""
 NUMBER=""
 SUMMARY_FILE=""
+PAYLOAD_FILE=""
 ANCHORED=""
 FILE_LEVEL=""
 UNANCHORED=""
@@ -37,6 +38,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --summary-file)
       SUMMARY_FILE="$2"
+      shift 2
+      ;;
+    --payload-file)
+      PAYLOAD_FILE="$2"
       shift 2
       ;;
     --anchored)
@@ -137,6 +142,7 @@ fi
 
 WORK="$(mktemp -d -t pr-review-post.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
+PAYLOAD_FILE="${PAYLOAD_FILE:-$WORK/review.json}"
 
 summary="$(cat "$SUMMARY_FILE")"
 
@@ -271,7 +277,7 @@ comments_json="$(jq --argjson sev "$SEV_EMOJI" --argjson typ "$TYPE_EMOJI" '
 ' "$ANCHORED")"
 
 # COMMENT creates and submits the review in one API call.
-payload="$(jq -n \
+jq -n \
   --arg body "$body_with_additional" \
   --argjson comments "$comments_json" \
   --arg commit_id "$HEAD_SHA" \
@@ -280,10 +286,10 @@ payload="$(jq -n \
     comments: $comments,
     event: "COMMENT"
   }
-  + (if $commit_id == "" then {} else {commit_id: $commit_id} end)')"
+  + (if $commit_id == "" then {} else {commit_id: $commit_id} end)' >"$PAYLOAD_FILE"
 
 if [[ $DRY_RUN -eq 1 ]]; then
-  printf '%s\n' "$payload"
+  cat "$PAYLOAD_FILE"
   exit 0
 fi
 
@@ -292,14 +298,12 @@ log_info "submitting review to ${OWNER}/${REPO}#${NUMBER}"
 # Use a file instead of a pipe so the token cache survives in the main shell.
 # Capture stderr with stdout so API failures retain their response body.
 out_file="$WORK/review.out"
-payload_file="$WORK/review.json"
-printf '%s' "$payload" >"$payload_file"
 
 if ! run_with_app_token "$APP_ID" "$INSTALLATION_ID" \
   gh api \
   --method POST \
   "repos/${OWNER}/${REPO}/pulls/${NUMBER}/reviews" \
-  --input "$payload_file" >"$out_file" 2>&1; then
+  --input "$PAYLOAD_FILE" >"$out_file" 2>&1; then
   printf 'category=post-failed\n' >&2
   cat "$out_file" >&2
   exit 1

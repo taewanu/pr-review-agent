@@ -19,7 +19,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "daemon" / "lib.sh"
 
 # Generic scratch path standing in for the run-scoped global the caller sets.
-PATHS = {"PAYLOAD_FILE": "/scratch/.pr-review-payload.json"}
+PATHS = {
+    "PAYLOAD_FILE": "/scratch/.pr-review-payload.json",
+    "FINDINGS_FILE": "/scratch/.pr-review-findings.json",
+}
 
 
 def _emit(count: int) -> subprocess.CompletedProcess:
@@ -37,17 +40,22 @@ def _parse(stdout: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in stdout.splitlines() if "=" in line)
 
 
-def test_emits_payload_and_count_only():
+def test_emits_findings_and_rendered_payload_paths():
     result = _emit(3)
     assert result.returncode == 0, result.stderr
-    assert set(_parse(result.stdout)) == {"dryrun_payload", "dryrun_count"}
+    assert set(_parse(result.stdout)) == {
+        "dryrun_findings",
+        "dryrun_payload",
+        "dryrun_preview",
+        "dryrun_count",
+    }
 
 
 def test_payload_is_the_caller_global_verbatim():
-    # The harness reads the full review payload from this exact path, so the value
-    # must be the global unchanged.
     kv = _parse(_emit(3).stdout)
     assert kv["dryrun_payload"] == PATHS["PAYLOAD_FILE"]
+    assert kv["dryrun_preview"] == PATHS["PAYLOAD_FILE"]
+    assert kv["dryrun_findings"] == PATHS["FINDINGS_FILE"]
 
 
 def test_count_is_reported_verbatim():
@@ -57,7 +65,10 @@ def test_count_is_reported_verbatim():
 def test_zero_count_is_a_first_class_result():
     # A dry-run that finds nothing must still report a zero count (a recall miss
     # the harness records), not stay silent and read as an errored run.
-    assert _parse(_emit(0).stdout)["dryrun_count"] == "0"
+    assert _parse(_emit(0).stdout) == {
+        "dryrun_count": "0",
+        "dryrun_findings": PATHS["FINDINGS_FILE"],
+    }
 
 
 def test_contract_is_stdout_only():

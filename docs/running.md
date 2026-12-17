@@ -206,7 +206,7 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 
 `review-pr.sh` skips a commit it has already reviewed. `--dry-run` reviews it anyway and keeps the per-PR clone, whose path it prints. `--keep-scratch` keeps the per-PR clone on a normal run of either script. The clone sits alone in a directory of its own, so remove that parent directory, not only the clone.
 
-When there are findings, read the rendered review at the path printed as `dryrun_preview=` to see its body and inline comments. File-level findings appear in the preview body instead of being posted separately. The `dryrun_payload=` artifact is the verified findings before placement, not a preview of the posted review.
+When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
 
 ## Forking
 
