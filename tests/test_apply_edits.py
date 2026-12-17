@@ -408,6 +408,28 @@ def test_finalize_gate_rejects_fidelity_corruption_keeps_failing():
     assert exc.value.category == "edit-fidelity"
 
 
+def test_finalize_allows_literal_html_entity_in_verbatim_kept_body():
+    # Kept bodies are passed through verbatim from the author payload (never
+    # re-emitted by the Verifier), so quoting an HTML entity in a kept finding
+    # must not fail edit-fidelity or undo a Verifier drop via fallback.
+    author = _author(
+        "**Unescaped entity.** Template emits literal &amp; instead of escaping.",
+        "**Weak finding.** Should stay dropped.",
+    )
+    edits = _fence(
+        {
+            "summary": "One escaping bug in `f0.py`.",
+            "decisions": [
+                {"index": 0, "action": "keep"},
+                {"index": 1, "action": "drop"},
+            ],
+        }
+    )
+    final = apply_edits.finalize(author, edits)
+    assert len(final["comments"]) == 1
+    assert "&amp;" in final["comments"][0]["body"]
+
+
 def test_finalize_no_edits_is_identity_and_skips_fidelity():
     author = {"summary": "Looks clean.", "comments": []}
     final = apply_edits.finalize(author, None)

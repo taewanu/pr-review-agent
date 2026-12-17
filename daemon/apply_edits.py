@@ -171,7 +171,11 @@ def _gate(payload: dict, *, check_fidelity: bool) -> None:
     """
     summary = payload["summary"]
     bodies = [c["body"] for c in payload["comments"]]
-    if check_fidelity and (corruptions := voice.fidelity_violations(summary, bodies)):
+    # Only the summary is newly emitted by the Verifier; kept finding bodies
+    # pass through verbatim from the author payload by reference, so a body
+    # that legitimately quotes an HTML entity must not fail fidelity and trigger
+    # the post-author fallback (which would restore Verifier-dropped findings).
+    if check_fidelity and (corruptions := voice.fidelity_violations(summary, [])):
         raise ApplyError("edit-fidelity", "; ".join(corruptions))
     style = voice.check_payload(summary, bodies)  # cosmetic only; fidelity handled above
     if style:
