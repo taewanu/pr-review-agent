@@ -4,6 +4,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/../daemon/lib.sh"
 dotenv="${1:-$SCRIPT_DIR/../.env}"
+unset REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS
 jq -n \
   --arg harness "$(resolve_tunable REVIEW_HARNESS "$dotenv")" \
   --arg model "$(resolve_tunable REVIEW_MODEL "$dotenv")" \
