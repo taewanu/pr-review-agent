@@ -160,6 +160,7 @@ def find_semgrep_risks(
                 "--quiet",
                 "--metrics=off",
                 "--disable-version-check",
+                "--disable-nosem",
                 "--",
                 *targets,
             ],

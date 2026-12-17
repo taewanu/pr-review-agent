@@ -372,6 +372,7 @@ def test_semgrep_reports_rules_for_surviving_changed_files(tmp_path, monkeypatch
 
     def run(args, **kwargs):
         assert args[:5] == ["semgrep", "--config", "p/security-audit", "--json", "--quiet"]
+        assert "--disable-nosem" in args[: args.index("--")]
         assert args[args.index("--") + 1 :] == ["./working file.py", "./-option.py"]
         assert kwargs["cwd"] == tmp_path
         return subprocess.CompletedProcess(
