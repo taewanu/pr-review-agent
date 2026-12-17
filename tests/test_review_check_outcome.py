@@ -108,7 +108,14 @@ def _fenced(payload: dict) -> str:
     return f"```json\n{json.dumps(payload)}\n```\n"
 
 
-def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.CompletedProcess:
+def _run_review(
+    tmp_path: Path,
+    harness: str,
+    scenario: str,
+    *,
+    threads: tuple[dict, ...] = (),
+    thread_read_fails: bool = False,
+) -> subprocess.CompletedProcess:
     review = review_script_text(DAEMON / "review-pr.sh")
     handlers = review[
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
@@ -269,6 +276,24 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
             )
         )
     (tmp_path / "diff").write_text(diff)
+    (tmp_path / "threads.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "reviewThreads": {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": threads,
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    )
+    if thread_read_fails:
+        (tmp_path / "threads.FAIL").touch()
     setup = r"""
 set -euo pipefail
 SCRIPT_DIR="$1" SCRATCH="$2" REVIEW_HARNESS="$3" scenario="$4"
@@ -341,8 +366,7 @@ require_real_codex() { :; }
 require_claude_version() { :; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
-edit_status_comment() { :; }
-fetch_open_review_threads() { printf '[]'; }
+edit_status_comment() { printf '%s\n' "$4" >"$SCRATCH/status.txt"; }
 submit_review() {
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --token-usage ]]; then
@@ -353,6 +377,11 @@ submit_review() {
   printf '{}'
 }
 run_with_app_token() {
+  if [[ "$3 $4" == "gh api" && "$5" == graphql ]]; then
+    [[ ! -e "$SCRATCH/threads.FAIL" ]] || return 1
+    cat "$SCRATCH/threads.json"
+    return
+  fi
   [[ "$*" == *"gh api -X PATCH repos/owner/repo/check-runs/42 --input -" ]] || return 1
   cat >>"$SCRATCH/check.json"
 }
@@ -528,6 +557,43 @@ def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, 
         assert check["output"]["title"] == "No findings open on this commit"
         if scenario == "security-healthy":
             assert (tmp_path / "calls").read_text().splitlines().count("editor") == 2
+
+
+@pytest.mark.parametrize(
+    ("scenario", "is_resolved", "thread_read_fails", "conclusion", "title"),
+    [
+        ("healthy", True, False, "success", "No findings open on this commit"),
+        ("healthy", False, False, "failure", "Findings open on this commit"),
+        ("healthy", False, True, "failure", "Could not verify open review threads"),
+        ("council", False, True, "failure", "Could not verify open review threads"),
+    ],
+)
+def test_publish_check_uses_verified_open_threads(
+    tmp_path, scenario, is_resolved, thread_read_fails, conclusion, title
+):
+    older_thread = {
+        "id": "previous-review",
+        "isResolved": is_resolved,
+        "path": "src/main.py",
+        "originalLine": 10,
+        "comments": {"nodes": [{"author": {"login": "app"}}]},
+    }
+    result = _run_review(
+        tmp_path, "claude", scenario, threads=(older_thread,), thread_read_fails=thread_read_fails
+    )
+    assert result.returncode == 0, result.stderr
+    if scenario == "healthy":
+        assert "no new findings" in result.stderr
+    else:
+        assert "submitted review" in result.stderr
+    check = json.loads((tmp_path / "check.json").read_text())
+    assert check["status"] == "completed"
+    assert check["conclusion"] == conclusion
+    assert check["output"]["title"] == title
+    if thread_read_fails:
+        status = (tmp_path / "status.txt").read_text()
+        assert "could not verify open review threads" in status.splitlines()[0]
+        assert "pr-review-agent:sha:deadbeef" in status
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])

@@ -67,6 +67,10 @@ status_scope_link() {
 
 render_status_headline() {
   local slug="$1" state="$2" sha_link="$3" head_sha="${4:-}" idx=0
+  if [[ "$state" == "threads_unavailable" ]]; then
+    printf '⚠️ Reviewed %s, but could not verify open review threads' "$sha_link"
+    return 0
+  fi
   if [[ "$slug" != "youshallnotmerge" ]]; then
     case "$state" in
       reviewing) printf '👀 Reviewing %s…' "$sha_link" ;;
@@ -217,32 +221,39 @@ try_complete_check_run() {
 }
 
 conclude_review_check() {
-  local title="No findings open on this commit"
-  [[ "$4" == "block" ]] && title="Findings open on this commit"
+  local title
+  case "$4" in
+    pass) title="No findings open on this commit" ;;
+    block) title="Findings open on this commit" ;;
+    threads_unavailable) title="Could not verify open review threads" ;;
+    *) title="No review verdict" ;;
+  esac
   try_complete_check_run "$1" "$2" "$3" "$(check_conclusion_for_state "$4")" "$title" \
     "The findings index, the review scope, and the reviewed-SHAs trail are in the review status comment."
 }
 
 count_open_findings() {
-  jq --arg op "$2" \
-    '[.[] | select(.root_author == $op and ((.is_resolved // false) | not))] | length' \
-    "$1" 2>/dev/null || printf 0
+  jq -e --arg op "$2" \
+    'arrays | [.[] | select(.root_author == $op and ((.is_resolved // false) | not))] | length' \
+    "$1" 2>/dev/null
 }
 
 # Authors can't unblock a finding without a thread; severity does not gate merging.
 review_state_for_open_threads() {
-  if [[ "${1:-0}" -gt 0 ]]; then
+  if [[ "${1:-}" == "0" ]]; then
+    printf 'pass'
+  elif [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]; then
     printf 'block'
   else
-    printf 'pass'
+    printf 'threads_unavailable'
   fi
 }
 
-# GitHub counts neutral as passing; use failure for a block and neutral only for no verdict.
+# GitHub counts neutral as passing, so an unverified thread count must use failure.
 check_conclusion_for_state() {
   case "$1" in
     pass) printf 'success' ;;
-    block) printf 'failure' ;;
+    block | threads_unavailable) printf 'failure' ;;
     *) printf 'neutral' ;;
   esac
 }
@@ -262,7 +273,7 @@ refresh_review_verdict() {
 _refresh_review_verdict() {
   local owner="$1" repo="$2" pr="$3" head_sha="$4" head_repo_url="$5"
   local comments status comment_id old_body reviewed_sha threads_file body_file
-  local state new_body current_head rc=0
+  local open_findings state new_body current_head rc=0
   comments="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     gh api --paginate "repos/${owner}/${repo}/issues/${pr}/comments" 2>/dev/null)" || return 1
   status="$(flatten_pages <<<"$comments" |
@@ -282,12 +293,13 @@ _refresh_review_verdict() {
   fi
 
   threads_file="$(mktemp -t pr-review-verdict.XXXXXX)"
-  body_file="$(mktemp -t pr-review-verdict.XXXXXX)"
-  if ! fetch_open_review_threads "$owner" "$repo" "$pr" >"$threads_file"; then
-    rm -f "$threads_file" "$body_file"
+  if ! fetch_open_review_threads "$owner" "$repo" "$pr" >"$threads_file" ||
+    ! open_findings="$(count_open_findings "$threads_file" "$PRA_BOT_LOGIN_GQL")"; then
+    rm -f "$threads_file"
     return 1
   fi
-  state="$(review_state_for_open_threads "$(count_open_findings "$threads_file" "$PRA_BOT_LOGIN_GQL")")"
+  state="$(review_state_for_open_threads "$open_findings")"
+  body_file="$(mktemp -t pr-review-verdict.XXXXXX)"
   printf '%s' "$old_body" >"$body_file"
   new_body="$(python3 "$(dirname "${BASH_SOURCE[0]}")/findings_index.py" \
     --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" --refresh-body "$body_file" \

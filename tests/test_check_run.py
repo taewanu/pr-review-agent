@@ -229,3 +229,9 @@ def test_no_open_thread_passes_however_the_tick_reached_that_state():
     # is the permanent-red state PR #312 hit.
     assert _state("0") == "pass"
     assert _conclusion(_state("0")) in NON_BLOCKING
+
+
+def test_missing_or_invalid_thread_count_does_not_pass():
+    for count in ("", "null", "-1"):
+        assert _state(count) == "threads_unavailable"
+        assert _conclusion(_state(count)) == "failure"
