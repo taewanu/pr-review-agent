@@ -140,7 +140,7 @@ run_agent() {
 )
 def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, category, calls):
     result = _run_review(tmp_path, harness, scenario)
-    assert (tmp_path / "calls").exists(), result.stderr
+    assert (tmp_path / "calls").is_file(), result.stderr
     assert set((tmp_path / "calls").read_text().splitlines()) == calls, result.stderr
     check = json.loads((tmp_path / "check.json").read_text())
     assert check["status"] == "completed"
