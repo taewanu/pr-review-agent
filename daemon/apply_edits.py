@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,6 +50,11 @@ class EditDecision(BaseModel):
     index: int
     action: Literal["keep", "drop"]
     body: str | None = None
+
+    @field_validator("body", mode="before")
+    @classmethod
+    def ignore_non_string_body(cls, value: object) -> str | None:
+        return value if isinstance(value, str) else None
 
 
 class EditorPayload(BaseModel):

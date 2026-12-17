@@ -586,6 +586,23 @@ def test_main_accepts_multiple_edits_flags(tmp_path):
     assert posted["summary"] == "Bug A."
 
 
+def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
+    author = _author("**The check misses null.**", "**Missing fallback.**")
+    edits = _fence(
+        {
+            "summary": "Two findings confirmed.",
+            "decisions": [
+                {"index": 0, "action": "keep", "body": {"text": "Null bypasses validation."}},
+                {"index": 1, "action": "keep", "body": []},
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["comments"] == author["comments"][1:]
+    assert "voice-drop: dropped finding: comments[0].body" in result.stderr
+
+
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):
     author = _author("**A.** one", "**B.** two")
     result = _run_main(tmp_path, author, _miscounting_edits(2), "--on-editor-error", "post-author")
