@@ -1081,6 +1081,102 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
     )
 
 
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop):
+    dotenv = _dotenv(base)
+    env = _env(base, FAKE_CATALOG=_catalog(base), TERM="xterm")
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (20, 70))
+    original = termios.tcgetattr(slave)
+
+    def wait_for(marker, keys=b""):
+        output = b""
+        deadline = time.monotonic() + 8
+        while marker not in output:
+            assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], output
+            output += os.read(master, 4096)
+        if keys:
+            os.write(master, keys)
+        return output
+
+    def run():
+        return subprocess.Popen(
+            ["bash", str(SETUP), str(dotenv)], stdin=slave, stdout=slave, stderr=slave, env=env
+        )
+
+    try:
+        with run() as process:
+            try:
+                wait_for(b"Agent CLI [claude]:", b"claude\ndefault-model\nhigh\nskip\n")
+                wait_for(b"Rows 1-6 of 6", b"jj ")
+                wait_for(b"> [x] 1. example-first", b"k ")
+                wait_for(b"> [x] 2. default-model")
+                process.send_signal(stop)
+                wait_for(b"Setup progress saved.")
+                assert process.wait(timeout=8) == 128 + stop
+                assert termios.tcgetattr(slave) == original
+                assert dotenv.read_bytes() == ENV_BODY.encode()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        with run() as process:
+            try:
+                summary = wait_for(b"Setup progress [resume]:", b"\n")
+                assert b"Council picks: codex:example-first,claude:default-model" in summary
+                wait_for(b"[x] 1. example-first", b"\n")
+                wait_for(b"Wrote these lines to")
+                assert process.wait(timeout=8) == 0
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+    assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == (
+        "codex:example-first,claude:default-model"
+    )
+    assert not list((base / "state").glob("setup-model-*.json"))
+
+
+def test_piped_setup_timeout_saves_partial_answers_and_only_wizard_consumes_them(base):
+    dotenv = _dotenv(base)
+    env = _env(base, PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1", TERM="dumb")
+    stopped = _on_terminal(["bash", str(SETUP), str(dotenv)], env, "claude\nsaved-model\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert "Setup progress saved." in stopped.stderr
+    assert dotenv.read_bytes() == ENV_BODY.encode()
+    (draft,) = (base / "state").glob("setup-model-*.json")
+    assert draft.stat().st_mode & 0o777 == 0o600
+    assert json.loads(draft.read_text())["model"] == "saved-model"
+    assert _run(base, ["--check"], dotenv, env).returncode == 0
+    assert _run(base, ["--model", "other-model", "--no-test-call"], dotenv, env).returncode == 0
+    assert draft.exists()
+
+    resumed = _run(base, [], dotenv, env, stdin="resume\nmedium\nskip\n\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert "Model: saved-model" in resumed.stderr
+    assert "Agent CLI, a number or a name" not in resumed.stderr
+    assert "REVIEW_MODEL=saved-model\nREVIEW_EFFORT=medium\n" in resumed.stdout
+    assert not draft.exists()
+
+
+def test_setup_restart_discards_ordered_council_draft_and_starts_from_first_prompt(base):
+    dotenv = _dotenv(base)
+    env = _env(base)
+    stopped = _run(base, [], dotenv, env, stdin="claude\nfirst-model\nmedium\nskip\nmember\n")
+    assert stopped.returncode == 142, stopped.stderr
+    (draft,) = (base / "state").glob("setup-model-*.json")
+    assert json.loads(draft.read_text())["council"] == "claude:member"
+
+    restarted = _run(base, [], dotenv, env, stdin="restart\n")
+    assert restarted.returncode == 142, restarted.stderr
+    assert "Council picks: claude:member" in restarted.stderr
+    assert "Agent CLI, a number or a name" in restarted.stderr
+    assert not draft.exists()
+    assert dotenv.read_bytes() == ENV_BODY.encode()
+
+
 def test_flags_can_write_and_clear_a_council_without_test_calls(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"

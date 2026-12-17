@@ -1,15 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
-REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
-REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
-log_info "harness: ${REVIEW_HARNESS}"
-
-require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
-require_review_harness "$REVIEW_HARNESS" || exit 1
-# The App key substitutes for gh auth login; the App ID is resolved for the base repo.
-require_app_key || exit 1
-
 KEEP_SCRATCH=0
 DRY_RUN=0
 LAST_SHA=""
@@ -71,7 +62,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $# -ne 1 ]]; then
+  if (($# == 0)); then
+    log_err 'missing PR URL'
+  else
+    printf -v extra_args ' %q' "${@:2}"
+    log_err "$(($# - 1)) extra argument(s) after the PR URL:$extra_args"
+  fi
   log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--at-sha <sha>] [--last-sha <sha>] <pr-url>"
+  printf 'Example: bash daemon/review-pr.sh https://github.com/taewanu/pr-review-agent/pull/374\n' >&2
   exit 1
 fi
 
@@ -84,6 +82,15 @@ fi
 BASE_OWNER="${BASH_REMATCH[1]}"
 BASE_REPO="${BASH_REMATCH[2]}"
 PR_NUMBER="${BASH_REMATCH[3]}"
+
+REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
+REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
+log_info "harness: ${REVIEW_HARNESS}"
+
+require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
+require_review_harness "$REVIEW_HARNESS" || exit 1
+# The App key substitutes for gh auth login; the App ID is resolved for the base repo.
+require_app_key || exit 1
 
 log_set_pr_context "$BASE_REPO" "$PR_NUMBER"
 

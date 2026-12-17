@@ -432,7 +432,7 @@ run_role_agents() {
       slot="$(acquire_claude_slot "$1 role")"
       rc=0
       REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
-      release_claude_slot "$slot"
+      release_claude_slot "$slot" "$$"
       exit "$rc"
     ) &
     pids+=("$!")

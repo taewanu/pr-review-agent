@@ -122,8 +122,51 @@ fi
 
 WORK=""
 OUT=""
-cleanup() { rm -rf "${WORK:+$(dirname "$WORK")}" "$OUT"; }
-trap cleanup EXIT
+resume_file=""
+saved_cli="" saved_model="" saved_effort="" saved_test="" saved_council="" council_stage="pending"
+picker_lines=0 picker_tty=""
+
+clear_picker() {
+  if ((picker_lines)); then
+    printf '\033[%dA\r\033[J' "$picker_lines" >&2
+    picker_lines=0
+  fi
+}
+
+save_progress() (
+  umask 077
+  local dir="${resume_file%/*}" tmp
+  mkdir -p "$dir" && tmp="$(mktemp "$dir/.setup-model.XXXXXX")" || return 1
+  if jq -n --arg cli "$saved_cli" --arg model "$saved_model" --arg effort "$saved_effort" \
+    --arg test "$saved_test" --arg council "$saved_council" --arg stage "$council_stage" \
+    '{cli:$cli, model:$model, effort:$effort, test:$test, council:$council, stage:$stage}' >"$tmp" &&
+    mv -f "$tmp" "$resume_file"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+)
+
+cleanup() {
+  local rc="$1"
+  if [[ -n "$picker_tty" ]]; then
+    stty "$picker_tty" 2>/dev/null || true
+    clear_picker
+  fi
+  if [[ -n "$resume_file" ]] && ((rc == 130 || rc == 143 || rc == TIMEOUT_EXIT)); then
+    if [[ -n "$saved_cli" ]] && ! save_progress; then
+      log_err 'could not save setup progress'
+    elif [[ -f "$resume_file" ]]; then
+      printf '\nSetup progress saved. Run bash bin/setup-model.sh again with the same env file to resume.\n' >&2
+    fi
+  fi
+  rm -rf "${WORK:+$(dirname "$WORK")}" "$OUT"
+}
+trap 'cleanup $?' EXIT
+if [[ "$mode" == wizard ]]; then
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
 
 ANSWER_TIMEOUT_SECONDS="${PR_REVIEW_ANSWER_TIMEOUT_SECONDS:-120}"
 
@@ -134,15 +177,14 @@ fail() {
 
 # Prompts use stderr because callers capture stdout; TIMEOUT_EXIT means no answer.
 ask() {
-  local answer
   printf '%s [%s]: ' "$1" "${3:-$2}" >&2
-  IFS= read -t "$ANSWER_TIMEOUT_SECONDS" -r answer || unanswered
-  printf '%s' "${answer:-$2}"
+  IFS= read -t "$ANSWER_TIMEOUT_SECONDS" -r prompt_reply || unanswered
+  prompt_reply="${prompt_reply:-$2}"
 }
 
 unanswered() {
   printf '\n' >&2
-  log_err "no answer within ${ANSWER_TIMEOUT_SECONDS} seconds, or input ended; nothing was written"
+  log_err "no answer within ${ANSWER_TIMEOUT_SECONDS} seconds, or input ended; nothing was written to the env file"
   exit "$TIMEOUT_EXIT"
 }
 
@@ -176,13 +218,14 @@ menu() {
   printf '%s\n' "$heading" >&2
   print_options "$@"
   while true; do
-    answer="$(ask "$question" "$default")" || exit
+    ask "$question" "$default"
+    answer="$prompt_reply"
     if [[ "$answer" =~ ^[0-9]{1,3}$ ]] && ((10#$answer >= 1 && 10#$answer * 2 <= ${#options[@]})); then
       answer="${options[$((10#$answer * 2 - 2))]}"
     fi
     for ((k = 0; k < ${#options[@]}; k += 2)); do
       [[ "${options[$k]}" != "$answer" ]] || {
-        printf '%s' "$answer"
+        prompt_reply="$answer"
         return
       }
     done
@@ -191,18 +234,16 @@ menu() {
 }
 
 ask_model() {
-  local answer
   while true; do
-    answer="$(ask "$1" "$2")" || exit
-    if [[ -z "$answer" ]]; then
+    ask "$1" "$2"
+    if [[ -z "$prompt_reply" ]]; then
       printf 'A model name is required.\n' >&2
-    elif [[ "$answer" =~ $DOTENV_VALUE_RE ]]; then
-      break
+    elif [[ "$prompt_reply" =~ $DOTENV_VALUE_RE ]]; then
+      return
     else
       printf 'A model name holds only letters, digits, and . _ : / @ [ ] -\n' >&2
     fi
   done
-  printf '%s' "$answer"
 }
 
 cli_label() {
@@ -211,6 +252,39 @@ cli_label() {
     codex) printf 'Codex CLI' ;;
     agy) printf 'Antigravity CLI' ;;
   esac
+}
+
+offer_resume() {
+  local id data value
+  local fields=()
+  id="$(python3 -c 'import hashlib, os, sys
+print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "$DOTENV")"
+  resume_file="$(_state_dir)/setup-model-$id.json"
+  [[ -f "$resume_file" ]] || return 0
+  if data="$(jq -ser 'select(length == 1) | .[0]
+    | [.cli, .model, .effort, .test, .council, .stage]
+    | select(all(.[]; type == "string" and (test("[[:cntrl:]]") | not))) | .[]' "$resume_file" 2>/dev/null)"; then
+    while IFS= read -r value; do fields+=("$value"); done <<<"$data"
+  fi
+  if [[ "${fields[0]:-}" != claude && "${fields[0]:-}" != codex && "${fields[0]:-}" != agy ]] ||
+    [[ ! "${fields[1]:-}" =~ $DOTENV_VALUE_RE || ! "${fields[4]//,/}" =~ $DOTENV_VALUE_RE ]] ||
+    [[ -n "${fields[3]}" && "${fields[3]}" != send && "${fields[3]}" != skip ]] ||
+    [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]]; then
+    printf 'Saved setup progress could not be read; starting over.\n' >&2
+    rm -f "$resume_file"
+    return
+  fi
+  printf 'Saved setup progress\n  CLI: %s\n  Model: %s\n  Effort: %s\n  Test calls: %s\n  Council picks: %s\n' \
+    "${fields[0]}" "${fields[1]:-not picked}" "${fields[2]:-not picked}" \
+    "${fields[3]:-not picked}" "${fields[4]:-none}" >&2
+  menu 'Continue setup?' 'Setup progress' resume \
+    resume 'Resume where you left off' restart 'Start over'
+  if [[ "$prompt_reply" == restart ]]; then
+    rm -f "$resume_file"
+    return
+  fi
+  saved_cli="${fields[0]}" saved_model="${fields[1]}" saved_effort="${fields[2]}"
+  saved_test="${fields[3]}" saved_council="${fields[4]}" council_stage="${fields[5]}"
 }
 
 set_cli() {
@@ -390,8 +464,9 @@ test_council() {
 }
 
 choose_council() {
-  local current="$1" p model_slug levels size parsed
+  local current="$1" p model_slug levels size parsed="" initial="$1"
   local choices=()
+  if [[ "$council_stage" == picking ]]; then initial="$saved_council"; fi
   for p in claude codex agy; do
     if command -v "$p" >/dev/null 2>&1; then
       while IFS=$'\t' read -r model_slug levels; do
@@ -408,7 +483,7 @@ choose_council() {
   if ((terminal_wizard)) && size="$(stty size 2>/dev/null)" &&
     [[ "$size" =~ ^([0-9]+)\ ([0-9]+)$ ]] &&
     ((BASH_REMATCH[1] >= 9 && BASH_REMATCH[2] >= 44)) &&
-    { [[ -z "$current" ]] || parsed="$(parse_code_finder_models "$current" "$cli" 2>/dev/null)"; }; then
+    { [[ -z "$initial" ]] || parsed="$(parse_code_finder_models "$initial" "$cli" 2>/dev/null)"; }; then
     council_picker "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${parsed:-}" "${choices[@]}"
   else
     council_numbered "$current" "${choices[@]}"
@@ -416,7 +491,7 @@ choose_council() {
 }
 
 council_numbered() {
-  local current="$1" default answer entry picked batch parsed selection="" spec
+  local current="$1" default answer entry picked batch parsed spec
   shift
   local options=("done" "Finish; no selections uses the default review model") entries specs
   [[ -z "$current" ]] || options+=(keep "Keep the existing council")
@@ -430,8 +505,9 @@ council_numbered() {
 
   while true; do
     default="done"
-    [[ -z "$current" || -n "$selection" ]] || default=keep
-    answer="$(ask "Council models" "$default")" || return $?
+    [[ -z "$current" || "$council_stage" == picking ]] || default=keep
+    ask 'Council models' "$default"
+    answer="$prompt_reply"
     if [[ "$answer" == *, ]]; then
       printf 'Enter a model in each position of the list.\n' >&2
       continue
@@ -463,32 +539,38 @@ council_numbered() {
           case "$picked" in
             done) break 2 ;;
             keep)
-              if [[ -n "$current" && -z "$selection" ]]; then
-                printf '%s' "$current"
+              if [[ -n "$current" && "$council_stage" != picking ]]; then
+                saved_council="$current"
                 return
               fi
               printf 'Choose keep before adding models, or press Enter to finish.\n' >&2
               continue 2
               ;;
-            custom) picked="$(ask_model "Council model name" "")" || return $? ;;
+            custom)
+              ask_model 'Council model name' ''
+              picked="$prompt_reply"
+              ;;
           esac
           ;;
       esac
       specs+="${specs:+,}$picked"
     done
-    spec="${selection:+$selection,}$specs"
+    spec="${saved_council:+$saved_council,}$specs"
     parsed="$(parse_code_finder_models "$spec" "$cli")" || continue
-    selection="${parsed//$'\n'/,}"
+    saved_council="${parsed//$'\n'/,}"
+    council_stage=picking
     ((batch == 0)) || break
   done
-  printf '%s' "$selection"
 }
 
 council_picker() {
   local height="$1" width="$2" current="$3"
   shift 3
-  local p entry key suffix i j order marker line visible label top=0 focus=1 drawn=0 custom_at=0
+  local p entry key suffix i j order marker line visible label top=0 focus=1 custom_at=0
   local rows=() selected=("")
+  picker_tty="$(stty -g)"
+  council_stage=picking
+  saved_council="${current//$'\n'/,}"
   while IFS= read -r entry; do
     [[ -z "$entry" ]] || selected+=("$entry")
   done <<<"$current"
@@ -509,7 +591,7 @@ council_picker() {
     if ((focus == top && top > 0)) && [[ "${rows[$((top - 1))]}" != *:* ]]; then
       top=$((top - 1))
     fi
-    if ((drawn)); then printf '\033[%dA\r\033[J' "$drawn" >&2; fi
+    clear_picker
     printf 'Code Finder council (%d selected)\n' "$((${#selected[@]} - 1))" >&2
     printf 'Up/Down or j/k: move   Space: toggle\nEnter: confirm   c: add a custom model\n' >&2
     for ((i = top; i < top + visible; i++)); do
@@ -530,12 +612,12 @@ council_picker() {
       printf '%s\n' "${line:0:width-1}" >&2
     done
     printf 'Rows %d-%d of %d; none = review model\n' "$((top + 1))" "$((top + visible))" "${#rows[@]}" >&2
-    drawn=$((visible + 4))
+    picker_lines=$((visible + 4))
 
-    if ! IFS= read -rsn1 -t "$ANSWER_TIMEOUT_SECONDS" key; then
-      printf '\033[%dA\r\033[J' "$drawn" >&2
+    IFS= read -rsn1 -t "$ANSWER_TIMEOUT_SECONDS" key || {
+      clear_picker
       unanswered
-    fi
+    }
     if [[ "$key" == $'\e' ]]; then
       IFS= read -rsn1 -t 1 suffix || continue
       [[ "$suffix" == '[' || "$suffix" == O ]] || continue
@@ -556,11 +638,10 @@ council_picker() {
       ' ' | c)
         entry="${rows[$focus]}"
         if [[ "$key" == c ]]; then
-          printf '\033[%dA\r\033[J' "$drawn" >&2
-          drawn=0
+          clear_picker
           while true; do
-            entry="$(ask_model 'Add council model (name or harness:model)' '')" || return $?
-            entry="$(parse_code_finder_models "$entry" "$cli")" && break
+            ask_model 'Add council model (name or harness:model)' ''
+            entry="$(parse_code_finder_models "$prompt_reply" "$cli")" && break
           done
           if [[ " ${rows[*]} " != *" $entry "* ]]; then
             if ((custom_at == 0)); then
@@ -576,16 +657,18 @@ council_picker() {
             if [[ "$key" == ' ' ]]; then
               unset 'selected[j]'
               selected=("${selected[@]}")
+              printf -v saved_council '%s,' "${selected[@]:1}"
+              saved_council="${saved_council%,}"
             fi
             continue 2
           fi
         done
         selected+=("$entry")
+        saved_council+="${saved_council:+,}$entry"
         ;;
       '' | $'\r')
-        printf '\033[%dA\r\033[J' "$drawn" >&2
-        local IFS=,
-        printf '%s' "${selected[*]:1}"
+        clear_picker
+        picker_tty=""
         return
         ;;
     esac
@@ -726,9 +809,13 @@ if ! current_harness="$(resolve_review_harness "$DOTENV" 2>/dev/null)"; then
   current_harness=claude
 fi
 if [[ "$mode" == wizard ]]; then
-  cli="$(menu "Agent CLI:" "Agent CLI" "$current_harness" \
-    claude "$(cli_label claude)" codex "$(cli_label codex)" agy "$(cli_label agy)")"
-  set_cli "$cli"
+  offer_resume
+  if [[ -z "$saved_cli" ]]; then
+    menu 'Agent CLI:' 'Agent CLI' "$current_harness" \
+      claude "$(cli_label claude)" codex "$(cli_label codex)" agy "$(cli_label agy)"
+    saved_cli="$prompt_reply"
+  fi
+  set_cli "$saved_cli"
 else
   set_cli "${harness_arg:-$current_harness}"
   [[ -z "$model_arg" || "$model_arg" =~ $DOTENV_VALUE_RE ]] ||
@@ -763,9 +850,12 @@ if [[ "$cli" != claude ]]; then
   load_catalog || true
   if [[ "$mode" == flags ]]; then
     model="$model_arg"
+  elif [[ -n "$saved_model" ]]; then
+    model="$saved_model"
   elif ((${#slugs[@]} == 0)); then
     printf '\n%s listed no models, so type a model name the %s CLI accepts.\n' "$(catalog_command)" "$cli" >&2
-    model="$(ask_model "Model" "$current_model")"
+    ask_model 'Model' "$current_model"
+    model="$prompt_reply"
   else
     printf '\nModels your %s account lists:\n' "$cli" >&2
     model_options=()
@@ -775,14 +865,16 @@ if [[ "$cli" != claude ]]; then
     print_options "${model_options[@]}"
     printf '  %d) type a model name\n' "$((${#slugs[@]} + 1))" >&2
     while true; do
-      model="$(ask_model "$(choice_question Model)" "${current_model:-1}")"
+      ask_model "$(choice_question Model)" "${current_model:-1}"
+      model="$prompt_reply"
       [[ "$model" =~ ^[0-9]+$ ]] || break
       pick=$((10#$model))
       if ((pick >= 1 && pick <= ${#slugs[@]})); then
         model="${slugs[$((pick - 1))]}"
         break
       elif ((pick == ${#slugs[@]} + 1)); then
-        model="$(ask_model "Model name" "$current_model")"
+        ask_model 'Model name' "$current_model"
+        model="$prompt_reply"
         break
       fi
       printf 'Choose a number or a name from the list.\n' >&2
@@ -794,11 +886,14 @@ else
   daemon_model="$(REVIEW_MODEL='' resolve_review_model /dev/null)"
   if [[ "$mode" == flags ]]; then
     model="${model_arg:-$daemon_model}"
+  elif [[ -n "$saved_model" ]]; then
+    model="$saved_model"
   else
     printf '\nModel the claude CLI runs; the default is %s. From claude --help:\n' "$daemon_model" >&2
     claude --help 2>/dev/null | awk '/^ +--model /{on=1; print; next} on && /^   /{print; next} {on=0}' |
       LC_ALL=C tr -d '\000-\011\013-\037\177' >&2 || true
-    model="$(ask_model "Model" "${current_model:-$daemon_model}")"
+    ask_model 'Model' "${current_model:-$daemon_model}"
+    model="$prompt_reply"
   fi
   model_out="$model"
   if [[ "$model" == "$daemon_model" ]]; then
@@ -808,6 +903,7 @@ else
     printf '%s is not a full model name; if it is an alias, the model it names can change when the claude CLI updates.\n' "$model" >&2
   fi
 fi
+[[ "$mode" != wizard ]] || saved_model="$model"
 
 levels="$(usable_levels "$model")"
 [[ -n "$levels" ]] || fail "$model supports none of the effort levels the daemon accepts ($REVIEW_EFFORT_LEVELS); nothing was written"
@@ -819,6 +915,8 @@ if [[ "$mode" == flags ]]; then
       fail "$model on $cli takes effort ${levels// /, }, not ${effort}; nothing was written"
     fail "$model on $cli takes effort ${levels// /, }, not the default ${effort}; pass --effort with one of them; nothing was written"
   fi
+elif [[ -n "$saved_effort" && " $levels " == *" $saved_effort "* ]]; then
+  effort="$saved_effort"
 else
   default_effort="$(resolve_review_effort "$DOTENV" 2>/dev/null)"
   [[ " $levels " == *" $default_effort "* ]] || default_effort="${levels%% *}"
@@ -831,8 +929,10 @@ else
     effort_options+=("$level" "$description")
   done
   printf '\n' >&2
-  effort="$(menu "Effort levels $model takes:" "Effort" "$default_effort" "${effort_options[@]}")"
+  menu "Effort levels $model takes:" 'Effort' "$default_effort" "${effort_options[@]}"
+  effort="$prompt_reply"
 fi
+[[ "$mode" != wizard ]] || saved_effort="$effort"
 effort_out="$effort"
 # Pin effort for codex and agy: a future default might not suit the pinned model.
 if [[ "$cli" == claude && "$effort" == "$daemon_effort" ]]; then
@@ -852,11 +952,18 @@ printf '\n' >&2
 
 if [[ "$mode" == wizard ]]; then
   test_call=0
-  answer="$(menu 'Test call (the prompt "Reply with OK"):' "Test call" send \
-    send "Check that ${model} answers on ${cli}" skip "Write the settings without checking")"
-  [[ "$answer" != send ]] || test_call=1
+  if [[ -z "$saved_test" ]]; then
+    menu 'Test call (the prompt "Reply with OK"):' 'Test call' send \
+      send "Check that ${model} answers on ${cli}" skip "Write the settings without checking"
+    saved_test="$prompt_reply"
+  fi
+  [[ "$saved_test" != send ]] || test_call=1
   current_council="$(CODE_FINDER_COUNCIL_MODELS='' resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
-  council_arg="$(choose_council "$current_council")"
+  if [[ "$council_stage" != confirmed ]]; then
+    choose_council "$current_council"
+    council_stage=confirmed
+  fi
+  council_arg="$saved_council"
   if [[ -n "$current_council" || -n "$council_arg" ]]; then
     council_write=1
   fi
@@ -889,6 +996,10 @@ if [[ "$council_write" == 1 ]]; then
   settings+=("CODE_FINDER_COUNCIL_MODELS=${council//$'\n'/,}")
 fi
 set_dotenv_keys "$DOTENV" "${settings[@]}" || exit 1
+if [[ -n "$resume_file" ]]; then
+  rm -f "$resume_file" || log_err 'could not remove saved setup progress'
+  resume_file=""
+fi
 printf '%s\n' "${settings[@]}"
 printf 'Wrote these lines to %s.\n' "$DOTENV" >&2
 for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
