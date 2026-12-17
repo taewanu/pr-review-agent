@@ -20,6 +20,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from review_script_fixture import review_script_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
@@ -29,7 +30,7 @@ AGENTS = REPO_ROOT / ".claude" / "agents"
 
 def _array(name: str) -> list[str]:
     """The first `NAME=(...)` literal in review-pr.sh, split into elements."""
-    body = REVIEW_PR.read_text()
+    body = review_script_text(REVIEW_PR)
     m = re.search(rf"(?ms)^{name}=\((.*?)\)$", body)
     assert m, f"{name} array not found in review-pr.sh"
     return m.group(1).split()
@@ -52,7 +53,7 @@ def test_every_role_label_has_an_agent():
 
 
 def _routing_source() -> str:
-    routing = REVIEW_PR.read_text().split("# Line-numbered diff for the agents", 1)[1]
+    routing = review_script_text(REVIEW_PR).split("# Line-numbered diff for the agents", 1)[1]
     return routing.split("\n", 1)[1].split("GUIDANCE_BASENAME=", 1)[0]
 
 
@@ -63,7 +64,7 @@ def _intent_setup_source(source: str) -> str:
 
 
 def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
-    source = REVIEW_PR.read_text()
+    source = review_script_text(REVIEW_PR)
     intent = _intent_setup_source(source)
     dispatch = source[
         source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
@@ -136,7 +137,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
 
 
 def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
-    source = REVIEW_PR.read_text()
+    source = review_script_text(REVIEW_PR)
     intent = _intent_setup_source(source)
     dispatch = source[
         source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
@@ -349,7 +350,7 @@ def test_intent_file_carries_the_commit_messages_rung():
     # ADR 0038: commit messages joined the intent ladder for the refactor-claim
     # check. The builder must emit the section even when the fetch came back
     # empty, so the role reads a named gap instead of guessing.
-    body = REVIEW_PR.read_text()
+    body = review_script_text(REVIEW_PR)
     assert "## Commit messages" in body, (
         "build_intent_file no longer writes the commit-messages section"
     )

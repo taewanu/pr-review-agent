@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from review_script_fixture import review_script_text
 
 DAEMON = Path(__file__).resolve().parent.parent / "daemon"
 
@@ -16,7 +17,7 @@ def _fenced(payload: dict) -> str:
 
 
 def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.CompletedProcess:
-    review = (DAEMON / "review-pr.sh").read_text()
+    review = review_script_text(DAEMON / "review-pr.sh")
     handlers = review[
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
     ]

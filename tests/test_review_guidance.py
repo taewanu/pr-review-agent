@@ -64,7 +64,7 @@ def test_only_applicable_base_guidance_reaches_each_finder(base_repo, tmp_path, 
     _git(
         scratch, "config", f"url.{base_repo.as_uri()}.insteadOf", "https://github.com/base/repo.git"
     )
-    dispatch = (DAEMON / "review-pr.sh").read_text()
+    dispatch = (DAEMON / "review-stage-find.sh").read_text()
     load_start = dispatch.index("GUIDANCE_BASENAME=")
     load_end = dispatch.index("# Post (or reuse)", load_start)
     dispatch_start = dispatch.index('role_count="${#LENS_LABELS[@]}"')

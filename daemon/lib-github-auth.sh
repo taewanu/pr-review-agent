@@ -4,6 +4,13 @@
 
 APP_KEY_PATH="${APP_KEY_PATH:-$HOME/.pr-review-agent/app.pem}"
 
+require_app_key() {
+  if [[ ! -r "$APP_KEY_PATH" ]]; then
+    log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
+    return 1
+  fi
+}
+
 _b64url() {
   openssl base64 -A | tr '+/' '-_' | tr -d '='
 }
