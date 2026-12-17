@@ -13,12 +13,14 @@ other's raw file.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
+LIB = REPO_ROOT / "daemon" / "lib.sh"
 AGENTS = REPO_ROOT / ".claude" / "agents"
 
 
@@ -48,13 +50,57 @@ def test_every_role_label_has_an_agent():
         )
 
 
-def test_intent_is_the_only_role_given_the_intent_file():
-    body = REVIEW_PR.read_text()
-    for match in re.finditer(r'INTENT_BASENAME"?\s*$', body, re.M):
-        window = body[: match.start()].rsplit("\n", 6)[-6:]
-        assert any("intent" in line for line in window), (
-            "the intent file is passed outside an intent-only branch"
+def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
+    source = REVIEW_PR.read_text()
+    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("# The editor agent")]
+    dispatch = source[
+        source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
+            "# Confidence gate threshold"
         )
+    ]
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRATCH="$(make_clone_dir pr-review-test)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    NUMBERED_BASENAME=diff.txt
+    REVIEW_AGENT_TIMEOUT=10
+    PRA_APP_ID=1
+    PRA_INSTALLATION_ID=2
+    meta='{{"body":"private-pr-description","closingIssuesReferences":[
+      {{"number":123,"repository":{{"name":"repo","owner":{{"login":"owner"}}}}}}
+    ]}}'
+    run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
+    run_agent() {{
+      case "$6" in
+        review-agent-code)
+          if rg --hidden 'private-pr-description|private-linked-issue' .; then
+            return 1
+          fi
+          printf '%s' code >"$4"
+          ;;
+        review-agent-intent)
+          if [[ "$3" == "$PWD/"* ]]; then
+            return 1
+          fi
+          rg -q private-pr-description "$3" && rg -q private-linked-issue "$3" || return 1
+          printf '%s' intent >"$4"
+          ;;
+      esac
+    }}
+    {intent}
+    {dispatch}
+    [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
@@ -141,6 +187,6 @@ def test_intent_file_carries_the_commit_messages_rung():
 
 def test_editor_verifies_intent_findings_against_the_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
-    assert "intent" in editor and ".pr-review-intent.md" in editor, (
+    assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
         "the editor's drop rule would delete every intent finding (ADR 0035)"
     )

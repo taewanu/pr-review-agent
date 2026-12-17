@@ -22,6 +22,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from agent_fixture import GITHUB_ENV
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DAEMON = REPO_ROOT / "daemon"
@@ -33,6 +34,7 @@ AGENTS = REPO_ROOT / ".claude" / "agents"
 
 sys.path.insert(0, str(DAEMON))
 import codex_exec  # noqa: E402
+from agent_isolation import github_cli_paths  # noqa: E402
 
 TIMEOUT_EXIT = 142
 MODEL = "example-model"
@@ -48,6 +50,8 @@ argv, stdin = sys.argv[1:], sys.stdin.read()
 with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
     f.write(json.dumps({"exe": sys.argv[0], "argv": argv, "stdin": stdin,
                         "cwd": os.getcwd(), "codex_home": os.environ.get("CODEX_HOME"),
+                        "github_credentials": [k for k in os.environ if "TOKEN" in k
+                                               and k.startswith(("GH_", "GITHUB_", "_GH_"))],
                         "api_key": "OPENAI_API_KEY" in os.environ}) + "\\n")
 # Like codex, a flag or config key it does not know fails before the prompt is read.
 rejects = os.environ.get("FAKE_CODEX_REJECTS")
@@ -514,11 +518,30 @@ def test_refuses_a_clone_under_a_system_temp_root(base):
     assert _calls(base) == []
 
 
-def test_orchestrate_refuses_and_says_to_run_each_role_read_only(base):
+def test_orchestrate_mode_is_no_longer_available(base):
     result, _ = _run_agent(base, mode="orchestrate", agent=None)
     assert result.returncode == 1
-    assert "each review role as its own read-only agent" in result.stderr
+    assert "unknown mode" in result.stderr
     assert _calls(base) == []
+
+
+@pytest.mark.parametrize("role", ["code", "intent"])
+def test_codex_finder_github_isolation(base, role):
+    bindir = _install_fake(base)
+    real = bindir / "github-cli"
+    real.write_text("#!/bin/sh\nexit 0\n")
+    real.chmod(0o755)
+    shim = bindir / "gh"
+    shim.symlink_to(real)
+    result, _ = _run_agent(base, agent=f"review-agent-{role}", env=GITHUB_ENV)
+    assert result.returncode == 0, result.stderr
+    [call] = _calls(base)
+    fs = _config(call["argv"])["permissions.pr-review-agent"]["filesystem"]
+    assert (fs.get(str(shim)) == "deny") == (role == "code")
+    assert (fs.get(str(real)) == "deny") == (role == "code")
+    assert set(call["github_credentials"]) & GITHUB_ENV.keys() == (
+        set() if role == "code" else GITHUB_ENV.keys()
+    )
 
 
 def _plant_shim(base: Path) -> Path:
@@ -669,46 +692,28 @@ def test_a_role_past_the_cap_is_named_and_surfaces_as_a_timeout(base):
 
 
 @pytest.mark.parametrize("role", ["code", "intent"])
-def test_each_harness_tells_the_role_where_its_payload_goes(role):
-    def prompt(harness: str) -> str:
-        result = subprocess.run(
-            [
-                "bash",
-                "-c",
-                f'source "{LIB}"; print_role_task "$@"',
-                "_",
-                role,
-                harness,
-                "diff.txt",
-                "intent.md",
-                "payload.txt",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout
-
-    claude, codex = prompt("claude"), prompt("codex")
-    # A read-only sandbox cannot write the file the orchestrated role writes.
-    assert "payload.txt" in claude and "payload.txt" not in codex
-    assert "Your final message is your payload" in codex
-    for text in (claude, codex):
-        assert "diff.txt" in text
-        assert ("intent.md" in text) == (role == "intent")
+def test_each_finder_returns_the_payload_in_its_final_message(tmp_path, role):
+    intent = tmp_path / "intent.md"
+    intent.write_text("The PR description.")
+    result = subprocess.run(
+        ["bash", "-c", f'source "{LIB}"; print_role_task "$@"', "_", role, "diff.txt", str(intent)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Your final message is your payload" in result.stdout
+    assert "diff.txt" in result.stdout
+    assert ("The PR description." in result.stdout) == (role == "intent")
 
 
-@pytest.mark.parametrize("where", ["role payloads", "orchestrator transcript"])
 @pytest.mark.parametrize(("harness", "pauses"), [("codex", False), ("claude", True)])
-def test_session_limit_text_pauses_polling_only_under_claude(tmp_path, where, harness, pauses):
+def test_session_limit_text_pauses_polling_only_under_claude(tmp_path, harness, pauses):
     # A Codex quota hit never writes Claude's sentence, so under codex the text can
     # only be the PR's doing, and one PR must not stop the daemon reviewing others.
     sentence = "You've hit your session limit · resets 5pm"
-    transcript = tmp_path / ".pr-review-orchestrator.txt"
-    transcript.write_text(sentence if where == "orchestrator transcript" else "")
     raws = [tmp_path / f".pr-review-raw-{role}.txt" for role in ("code", "intent")]
     for raw in raws:
-        raw.write_text(sentence if where == "role payloads" else "")
+        raw.write_text(sentence)
     state = tmp_path / "state"
     result = subprocess.run(
         [
@@ -718,7 +723,6 @@ def test_session_limit_text_pauses_polling_only_under_claude(tmp_path, where, ha
             'printf "%s\\n" "$MERGE_CATEGORY" "${STATUS_PAUSE_UNTIL:-}"; exit "$rc"',
             "_",
             harness,
-            str(transcript),
             str(tmp_path / "author.json"),
             str(tmp_path / "merge.err"),
             *map(str, raws),
@@ -783,7 +787,16 @@ def test_the_profile_confines_real_commands(base):
     subprocess.run(["git", "init", "-q", str(clone)], check=True)
     (clone / "in.txt").write_text("workspace\n")
     (base / "sibling.txt").write_text("sibling\n")
-    argv = codex_exec.build_argv(codex, str(clone), str(clone / "raw"), MODEL, EFFORT, None)
+    bindir = base / "gh-install"
+    bindir.mkdir()
+    gh = bindir / "gh"
+    gh.write_text("#!/bin/sh\necho gh fixture\n")
+    gh.chmod(0o755)
+    search_path = f"{bindir}{os.pathsep}{os.environ['PATH']}"
+    gh_denies = tuple(github_cli_paths(search_path))
+    argv = codex_exec.build_argv(
+        codex, str(clone), str(clone / "raw"), MODEL, EFFORT, None, gh_denies
+    )
     config = [x for i, a in enumerate(argv) if a == "-c" for x in ("-c", argv[i + 1])]
 
     def sh(command: str) -> subprocess.CompletedProcess:
@@ -793,7 +806,7 @@ def test_the_profile_confines_real_commands(base):
             capture_output=True,
             text=True,
             cwd=clone,
-            env={**os.environ, "PRA_ENV_MARKER": "leaked"},
+            env={**os.environ, "PATH": search_path, "PRA_ENV_MARKER": "leaked"},
             timeout=60,
         )
 
@@ -811,6 +824,9 @@ def test_the_profile_confines_real_commands(base):
         for path in temp_files:
             path.unlink(missing_ok=True)
     assert sh(f"cat {base / 'sibling.txt'}").returncode != 0
+    assert sh("gh --version").returncode != 0, gh_denies
+    for entry in gh_denies:
+        assert sh(f'"{entry}" --version').returncode != 0, entry
     assert sh("cat in.txt").stdout == "workspace\n"
     assert sh("touch written.txt").returncode != 0
     assert not (clone / "written.txt").exists()

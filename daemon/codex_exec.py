@@ -83,7 +83,13 @@ def find_codex(search_path: str) -> tuple[str, str | None]:
 
 
 def build_argv(
-    codex_on_path: str, workdir: str, raw_out: str, model: str, effort: str, system: str | None
+    codex_on_path: str,
+    workdir: str,
+    raw_out: str,
+    model: str,
+    effort: str,
+    system: str | None,
+    gh_denies: tuple[str, ...] = (),
 ) -> list[str]:
     codex_bin = real_codex(codex_on_path)
     # Codex re-executes its own binary inside the sandbox, so the profile must let
@@ -109,7 +115,7 @@ def build_argv(
         workdir,
         "-m",
         model,
-        *sandbox_config(install_root),
+        *sandbox_config(install_root, gh_denies),
         # Never --sandbox: passing it makes codex ignore default_permissions.
         "-c",
         f'default_permissions="{PROFILE}"',
@@ -193,7 +199,7 @@ def check_accepts_argv(codex_bin: str) -> None:
         raise SystemExit(f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'")
 
 
-def sandbox_config(install_root: str) -> list[str]:
+def sandbox_config(install_root: str, gh_denies: tuple[str, ...] = ()) -> list[str]:
     """The `-c` pairs that bound what the agent's shell commands can reach."""
     # One inline table: codex rejects the profile as dotted keys. Read is limited
     # to the platform minimum, the codex install, and the clone; nothing is
@@ -210,8 +216,16 @@ def sandbox_config(install_root: str) -> list[str]:
     else:
         # The path deny is safe only because Linux :minimal never mounts the temp roots.
         raise SystemExit(f"the codex sandbox is untested on {sys.platform}; use macOS or Linux")
+    # A gh under an already denied temp root is already hidden. On Linux
+    # mounting a file there just to deny it again can break sandbox setup.
+    gh_denies = tuple(
+        path
+        for path in gh_denies
+        if not any(Path(path).is_relative_to(root) for root in TEMP_ROOTS)
+    )
+    tool_denies = "".join(f'{_toml_string(path)}="deny", ' for path in gh_denies)
     profile = (
-        f'permissions.{PROFILE}={{filesystem={{":minimal"="read", {temp_denies}'
+        f'permissions.{PROFILE}={{filesystem={{":minimal"="read", {temp_denies}{tool_denies}'
         f'{_toml_string(install_root)}="read", ":workspace_roots"={{"."="read"}}}}, '
         f"network={{enabled=false}}}}"
     )
@@ -323,6 +337,7 @@ def main() -> int:
     argv_p.add_argument("--model", required=True)
     argv_p.add_argument("--effort", required=True)
     argv_p.add_argument("--system")
+    argv_p.add_argument("--gh-denies", default="[]")
     fmt_p = sub.add_parser("format")
     fmt_p.add_argument("--events", type=Path, required=True)
     fmt_p.add_argument("--while-pid", type=int, required=True)
@@ -338,7 +353,15 @@ def main() -> int:
         if skipped:
             print(f"codex: using {codex}; {skipped} comes first on PATH but is a shim")
         return 0
-    argv = build_argv(codex, args.workdir, args.raw_out, args.model, args.effort, args.system)
+    argv = build_argv(
+        codex,
+        args.workdir,
+        args.raw_out,
+        args.model,
+        args.effort,
+        args.system,
+        tuple(json.loads(args.gh_denies)),
+    )
     sys.stdout.write("".join(f"{a}\0" for a in argv))
     return 0
 

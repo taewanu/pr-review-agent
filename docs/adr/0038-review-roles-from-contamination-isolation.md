@@ -46,6 +46,10 @@ The organizing question changes. Not "which lens set is optimal", which is unans
 
 7. **Merge, gate, and posting are untouched.** Two generators' findings union, dedup, confidence-gate, and post exactly as five lenses' did (the pipeline was lens-count-agnostic by design, ADR 0023). Per-axis reporting in the posted review is out of scope here and stays a candidate follow-up.
 
+### Finder isolation (#349)
+
+The Code and Intent finders run as separate read-only processes on both harnesses. A shared Claude session cannot give its subagents different environments and sandbox policies. Each finder holds its own slot and returns its payload in its final message. The Code finder has no GitHub token, GitHub CLI access, or web tool. The daemon keeps the PR claims and the Intent finder's artifacts outside the shared clone during generation. It supplies claims in the Intent finder's prompt and, after the finders exit, in the editor's prompt only if there are intent findings to verify.
+
 ## Considered and rejected
 
 - **One reviewer reading everything.** The simplest shape, and the null hypothesis this ADR starts from. Rejected on the one ground decision 1 accepts: it hands the author's claims to the only pair of eyes reading the code, and an agent told "this restores the playing context" reads the code looking for confirmation. The two-generator split is the minimal isolation, not an ensemble bet.

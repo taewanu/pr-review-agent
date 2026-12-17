@@ -24,6 +24,21 @@ MODEL = "fixture-model"
 EFFORT = "fixture-effort"
 PROMPT = "the prompt body\nsecond line\n"
 RESULT = "the agent's final text"
+GITHUB_ENV = dict.fromkeys(
+    (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GITHUB_APP_TOKEN",
+        "GH_APP_TOKEN",
+        "GITHUB_APP_INSTALLATION_TOKEN",
+        "GH_APP_INSTALLATION_TOKEN",
+        "_GH_TOKEN_VALUE",
+        "_GH_TOKEN_CACHE_123",
+    ),
+    "fixture-token",
+)
 
 _FAKE_CLAUDE = """#!/usr/bin/env python3
 import json, os, sys, time
@@ -32,6 +47,8 @@ env = {k: v for k, v in os.environ.items() if k.startswith(kept)}
 tmp = env.get("CLAUDE_CODE_TMPDIR")
 with open(os.environ["FAKE_CLAUDE_LOG"], "w") as f:
     json.dump({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": env,
+               "github_credentials": [k for k in os.environ if "TOKEN" in k
+                                      and k.startswith(("GH_", "GITHUB_", "_GH_"))],
                "tmp_existed": bool(tmp) and os.path.isdir(tmp),
                "xcrun_db_existed": os.path.isfile(env.get("xcrun_db", ""))}, f)
 time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "0")))
@@ -49,6 +66,7 @@ class AgentRun:
     raw: Path
     stderr: str
     env: dict[str, str] | None = None
+    github_credentials: list[str] | None = None
     tmp_existed: bool | None = None
     xcrun_db_existed: bool | None = None
 
@@ -132,6 +150,7 @@ def run_agent(
         raw=raw,
         stderr=stderr,
         env=call.get("env"),
+        github_credentials=call.get("github_credentials"),
         tmp_existed=call.get("tmp_existed"),
         xcrun_db_existed=call.get("xcrun_db_existed"),
     )

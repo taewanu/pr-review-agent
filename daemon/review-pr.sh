@@ -168,8 +168,10 @@ CHECK_RUN_CONCLUDED=0
 
 # Per-PR lock path (#67); set once acquired, released by cleanup().
 LOCK_FILE=""
+INTENT_DIR=""
+INTENT_FILE=""
 
-# Sum every claude -p cost sidecar (generation orchestrator, editor, judge-fix)
+# Sum every claude -p cost sidecar (finders, editor, judge-fix)
 # and log the total, on success or failure (ADR 0023 dogfood follow-up): each
 # was only ever visible as one line per call in the live log, so seeing what a
 # review actually cost, or a FAILED review had already burned before it failed,
@@ -208,6 +210,9 @@ log_total_review_cost() {
 # reads default to empty, so it no-ops cleanly if the run dies before they're set.
 cleanup() {
   release_pr_lock "${LOCK_FILE:-}"
+  if [[ -n "$INTENT_DIR" ]]; then
+    rm -rf "$INTENT_DIR"
+  fi
   if [[ $KEEP_SCRATCH -eq 0 && -n "${SCRATCH:-}" ]]; then
     rm -rf "$(dirname "$SCRATCH")"
   fi
@@ -584,12 +589,6 @@ LENS_RAW_FILES=(
   "$RAW_FILE"
   "$SCRATCH/.pr-review-raw-intent.txt"
 )
-# ADR 0035: the intent role reads the change's stated intent alongside the diff,
-# so unlike the code role it needs an input file. Bare name like the diff,
-# since the role reads it from the scratch cwd.
-INTENT_BASENAME=".pr-review-intent.md"
-INTENT_FILE="$SCRATCH/$INTENT_BASENAME"
-
 # ADR 0035, extended by ADR 0038: assemble what the change says it does, for the
 # intent role to read against the diff. Three rungs. The PR's own title, body,
 # and commit messages come free with the metadata fetch above (commit messages
@@ -599,7 +598,7 @@ INTENT_FILE="$SCRATCH/$INTENT_BASENAME"
 # is named in the file rather than left blank, so the role reads a gap as less
 # evidence instead of as license to guess.
 build_intent_file() {
-  local n owner repo issue_rc
+  local n owner repo issue_json
   {
     printf '# What this change says it does\n\n'
     printf '## PR title\n\n%s\n\n' "$(jq -r '.title // ""' <<<"$meta")"
@@ -615,13 +614,10 @@ build_intent_file() {
 
   while read -r n owner repo; do
     [[ -z "$n" ]] && continue
-    issue_rc=0
     # Each closing reference carries its own repo, so a cross-repo `Closes` is
     # fetched from where the issue actually lives, not from the PR's base.
-    run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
-      gh issue view "$n" --repo "$owner/$repo" --json title,body \
-      >"$SCRATCH/.pr-review-issue-$n.json" 2>/dev/null || issue_rc=$?
-    if [[ "$issue_rc" -ne 0 ]]; then
+    if ! issue_json="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+      gh issue view "$n" --repo "$owner/$repo" --json title,body 2>/dev/null)"; then
       printf '\n## Linked issue %s/%s#%s\n\n(unreadable: private, deleted, or the fetch failed)\n' \
         "$owner" "$repo" "$n" >>"$INTENT_FILE"
       log_info "intent: ${owner}/${repo}#${n} unreadable, continuing without it"
@@ -629,10 +625,10 @@ build_intent_file() {
     fi
     {
       printf '\n## Linked issue %s/%s#%s: ' "$owner" "$repo" "$n"
-      jq -r '.title // ""' "$SCRATCH/.pr-review-issue-$n.json"
+      jq -r '.title // ""' <<<"$issue_json"
       printf '\n'
       jq -r 'if (.body // "") == "" then "(empty)" else .body end' \
-        "$SCRATCH/.pr-review-issue-$n.json"
+        <<<"$issue_json"
       printf '\n'
     } >>"$INTENT_FILE"
   done < <(jq -r '.closingIssuesReferences[]? |
@@ -651,6 +647,8 @@ intent_body_len="$(jq -r '.body // ""' <<<"$meta" |
   python3 -c 'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))')"
 intent_issue_count="$(jq '.closingIssuesReferences | length' <<<"$meta")"
 if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
+  INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
+  INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
   build_intent_file
 else
   LENS_LABELS=(code)
@@ -735,8 +733,8 @@ fi
 
 # Observation only, no behaviour change (#219). Whether routing the code role
 # away from prose-only diffs is worth building is undecided: the roles run in
-# parallel inside one orchestrator, so dropping one saves tokens but almost no
-# wall-clock, and on the eval corpus only one of five deliberately-trivial PRs
+# parallel, so dropping one saves tokens but almost no wall-clock, and on
+# the eval corpus only one of five deliberately-trivial PRs
 # even qualifies. Recording the classification against real PRs is what decides
 # it, and it costs nothing to record. Read the count of these lines against the
 # per-review cost logged below before acting on them.
@@ -824,12 +822,7 @@ fi
 # to 600s after dogfooding the multi-lens design (ADR 0023): even in isolation
 # several lenses on a real PR took 178-262s, some genuinely exceeded 300s (not
 # stuck, just slow generate-verify-score work), and concurrent slot contention
-# can push this further. Under Shape C (#299) this bounds the whole orchestrator
-# session, not one role: the roles run in parallel inside it, so the budget is
-# still sized to the slowest role plus the orchestrator's own dispatch overhead,
-# and the CLI offers no per-subagent cap to restore the per-role bound. A role's
-# payload written before the timeout survives it (see the orchestrator exit
-# handling below).
+# can push this further. This bounds each independently launched role.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
 # Global claude_slot pool size (ADR 0023 revision): resolve from env, then
@@ -853,107 +846,29 @@ log_info "model: ${REVIEW_MODEL}"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 log_info "effort: ${REVIEW_EFFORT}"
 
-# ADR 0038 amended: the roles run as parallel subagents inside ONE
-# orchestrator `claude -p` session, spawned via the Agent tool from the
-# daemon's own agent definitions, which run_agent hands to the session. The
-# roles stay unaware of each other (each subagent gets its own context and its
-# own task prompt), but the process-level fan-out is gone, and with it three
-# things this block used to give per role: its own timeout (REVIEW_AGENT_TIMEOUT
-# now bounds the whole orchestrator; the CLI has no per-subagent cap), its own
-# .cost sidecar (stream-json exposes only the session aggregate), and its own
-# phase in the activity lines (one phase covers the stage).
-#
-# Each role writes its own fenced payload to its named scratch file, so
-# merge_findings.py keeps reading N raw files exactly as under the process
-# fan-out, and no payload round-trips through the orchestrator's generation
-# (a re-emission would risk truncation or paraphrase on a long review). The
-# orchestrator is told to spawn, wait, and report: never to review, retry, or
-# touch a payload file.
-#
-# Slot accounting: the orchestrator is one process running role_count hidden
-# API sessions, so it charges one slot per role (acquire_claude_slots,
-# all-or-nothing to avoid hold-and-wait deadlock between concurrent
-# orchestrators, clamped to the pool size). MAX_PARALLEL still only bounds
-# review-pr.sh *processes*; the slot pool keeps bounding concurrent sessions.
 role_count="${#LENS_LABELS[@]}"
-
-ORCH_RAW="$SCRATCH/.pr-review-orchestrator.txt"
-orch_rc=0
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
-if [[ "$REVIEW_HARNESS" == codex ]]; then
-  orch_stage="review roles"
-  # Codex's subagents are disabled, because a spawned session would hold no
-  # slot, so each role runs as its own read-only process (run_role_agents), the
-  # shape this stage had before the orchestrator. Its
-  # sandbox cannot write, so the role's final message, which codex lands in the
-  # role's raw file, is the payload.
-  role_args=()
-  role_i=0
-  while [[ "$role_i" -lt "$role_count" ]]; do
-    role_label="${LENS_LABELS[$role_i]}"
-    role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
-    print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
-      "$(basename "${LENS_RAW_FILES[$role_i]}")" >"$role_prompt"
-    role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
-    role_i=$((role_i + 1))
+role_args=()
+for role_i in "${!LENS_LABELS[@]}"; do
+  role_label="${LENS_LABELS[$role_i]}"
+  role_dir="$SCRATCH"
+  [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
+  role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
+  role_raw="$role_dir/$(basename "${LENS_RAW_FILES[$role_i]}")"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" >"$role_prompt"
+  role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label")
+done
+(
+  cd "$SCRATCH" || exit 1
+  run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
+) || log_info "continuing with whatever role payloads landed"
+
+# Publish the Intent finder's payload and sidecars only after both roles exit.
+if [[ -n "$INTENT_DIR" ]]; then
+  for artifact in "$INTENT_DIR"/.pr-review-raw-intent.txt*; do
+    [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
   done
-  (
-    cd "$SCRATCH" || exit 1
-    run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
-  ) || orch_rc=$?
-else
-  orch_stage="review orchestrator"
-  ORCH_PROMPT="$SCRATCH/.pr-review-orchestrator-prompt.txt"
-  {
-    printf 'You are a dispatch orchestrator. Spawn one subagent per role listed below with the Agent tool, issuing ALL the Agent calls in a single message so the roles run in parallel. Pass each role its task prompt verbatim, exactly as written between the BEGIN/END markers.\n\n'
-    printf 'Do not review the PR yourself, do not read the diff, and never read, summarize, or write any payload file a role owns.\n\n'
-    role_i=0
-    while [[ "$role_i" -lt "$role_count" ]]; do
-      role_label="${LENS_LABELS[$role_i]}"
-      role_raw_basename="$(basename "${LENS_RAW_FILES[$role_i]}")"
-      # shellcheck disable=SC2016  # the backticks are a markdown code span in the prompt, not a command substitution
-      printf -- '--- Role %d: agent type `review-agent-%s` ---\n' "$((role_i + 1))" "$role_label"
-      printf 'BEGIN TASK PROMPT\n'
-      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" "$role_raw_basename"
-      printf 'END TASK PROMPT\n\n'
-      role_i=$((role_i + 1))
-    done
-    printf 'Wait for every role to complete. A role that errors or writes nothing is tolerated: never retry it, never write its file yourself, and let its siblings finish. When all roles are done, reply with one line per role: <label>: ok or failed.\n'
-  } >"$ORCH_PROMPT"
-
-  (
-    # One slot per hidden role session; released together after the stage.
-    slots="$(acquire_claude_slots "$role_count" review)"
-    # Explicit exit: the `( ... ) || orch_rc=$?` wrapper suppresses errexit inside
-    # this subshell, so an unguarded failed cd would run claude in the daemon's
-    # own repo and the roles would write payloads there.
-    cd "$SCRATCH" || {
-      release_claude_slots "$slots"
-      exit 1
-    }
-    rc=0
-    # The payload files are deliberately NOT pre-created: Write refuses to
-    # overwrite an existing file it has not Read.
-    # No agent name: the roles' system prompts come from the definitions
-    # run_agent hands to orchestrate, and the prompt file above is the
-    # orchestrator's whole instruction.
-    run_agent orchestrate "$REVIEW_AGENT_TIMEOUT" "$ORCH_PROMPT" "$ORCH_RAW" \
-      review ||
-      rc=$?
-    release_claude_slots "$slots"
-    exit "$rc"
-  ) || orch_rc=$?
-fi
-
-# A bad orchestrator exit is not fatal by itself: a role that finished writing
-# its payload before a timeout still counts, exactly as a surviving lens did
-# under the process fan-out. The per-role check logs what is missing, and
-# merge_findings.py rolls a total loss up to all-lenses-failed (ADR 0023).
-if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" ]]; then
-  log_info "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s; continuing with whatever payloads landed"
-elif [[ "$orch_rc" -ne 0 ]]; then
-  log_info "${orch_stage} exited ${orch_rc}; continuing with whatever payloads landed"
 fi
 role_i=0
 while [[ "$role_i" -lt "$role_count" ]]; do
@@ -985,11 +900,10 @@ log_step "merging role findings"
 # --no-style: the voice gate moved behind the editor (ADR 0016). This union
 # only schema-validates each lens's draft, dedupes, and shapes the result to
 # hand to the editor; the final gate runs in apply_edits.py, on what is posted.
-# On a quota hit the roles' payload files stay empty and the sentinel lands in
-# the orchestrator transcript, so merge probes it; a pause it writes reaches the
+# On a quota hit the sentinel lands in the role output; a pause reaches the
 # failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
 # resume time rather than the default promise of a retry next cycle.
-if ! merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+if ! merge_role_payloads "$REVIEW_HARNESS" "$AUTHOR_FILE" "$EXTRACT_ERR" \
   "${LENS_RAW_FILES[@]}"; then
   log_failure "$MERGE_CATEGORY" "$PR_URL" "$HEAD_OID" "merge_findings.py exited non-zero"
   exit 1
@@ -1049,11 +963,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
       cat "$NUMBERED_BASENAME"
       # ADR 0035: an intent finding is verified against the change's stated
       # intent, not against the code, so the editor needs that side too. The
-      # file exists only when the role ran, and only that role emits a finding
-      # needing it, so an empty test covers both.
-      if [[ -s "$INTENT_FILE" ]]; then
+      # file exists only when the role ran, and only its findings need it.
+      if [[ -s "$INTENT_FILE" ]] && jq -e 'any(.comments[]; .type == "intent")' "$AUTHOR_FILE" >/dev/null; then
         printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
-        cat "$INTENT_BASENAME"
+        cat "$INTENT_FILE"
       fi
     } >"$editor_prompt"
     run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$editor_prompt" "$EDIT_RAW_FILE" \
