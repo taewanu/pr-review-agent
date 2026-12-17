@@ -113,28 +113,14 @@ def test_checkout_progress_wraps_real_commands_and_never_completes_failed_work(
 ):
     feed = tmp_path / "events"
     feed.touch()
-    stage = (ROOT / "daemon/review-stage-checkout.sh").read_text()
-    commands = stage.split("ui_event phase-start --name clone", 1)[1]
-    commands = (
-        "ui_event phase-start --name clone"
-        + commands.split("ui_event phase-start --name diff", 1)[0]
-    )
     script = f'''set -euo pipefail
 source "{ROOT / "daemon/lib-logging.sh"}"
-make_clone_dir() {{ printf '%s' "$CLONE_DIR"; }}
-log_info() {{ :; }}
+source "{ROOT / "daemon/lib-github-pr.sh"}"
 arm_git_stall_timeout() {{ :; }}
-clear_reserved_names() {{ :; }}
-run_with_app_token() {{ return "$CLONE_RC"; }}
-git() {{ if [[ "$1" == checkout ]]; then return "$CHECKOUT_RC"; fi; }}
-KEEP_SCRATCH=1
-PRA_APP_ID=app
-PRA_INSTALLATION_ID=installation
-HEAD_REPO=owner/repo
-PR_NUMBER=42
-AT_SHA=""
-HEAD_OID=abc
-{commands}
+git() {{ :; }}
+fetch_pr_ref() {{ return "$CLONE_RC"; }}
+git_with_app_token() {{ return "$CHECKOUT_RC"; }}
+checkout_pr_head "$CLONE_DIR" owner/repo 42 abc
 '''
     result = subprocess.run(
         ["bash", "-c", script],
@@ -148,7 +134,7 @@ HEAD_OID=abc
         capture_output=True,
         text=True,
     )
-    assert result.returncode == (clone_rc or checkout_rc), result.stderr
+    assert result.returncode == (1 if clone_rc else checkout_rc), result.stderr
     events = [(e["event"], e["name"]) for e in map(json.loads, feed.read_text().splitlines())]
     expected = [("phase-start", "clone")]
     if not clone_rc:
