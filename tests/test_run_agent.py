@@ -9,7 +9,6 @@ review still reads like a review, so nothing else would notice.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -19,6 +18,7 @@ from pathlib import Path
 import pytest
 from agent_fixture import (
     EFFORT,
+    GITHUB_ENV,
     MODEL,
     PROMPT,
     RESULT,
@@ -65,29 +65,6 @@ def _read_only_argv(raw: Path) -> list[str]:
     ]
 
 
-def _orchestrate_argv(raw: Path) -> list[str]:
-    return [
-        "-p",
-        "--model",
-        MODEL,
-        "--effort",
-        EFFORT,
-        "--tools",
-        "Agent",
-        "Read",
-        "Write",
-        "Bash",
-        "Grep",
-        "Glob",
-        "WebFetch",
-        "--permission-mode",
-        "acceptEdits",
-        "--agents",
-        f"{raw}.agents.json",
-        *_COMMON_TAIL,
-    ]
-
-
 def _site(script: Path, phase: str) -> CallSite:
     matches = [s for s in map(call_site, run_agent_calls(script)) if s.phase == phase]
     assert len(matches) == 1, f"{script.name}: expected one run_agent call for phase {phase}"
@@ -118,9 +95,6 @@ _READ_ONLY_SITES = [
             (script, phase, "read-only", agent, _read_only_argv)
             for script, phase, agent in _READ_ONLY_SITES
         ),
-        # The orchestrator alone names no agent: its roles' prompts come from
-        # the definitions handed over with --agents.
-        (REVIEW_PR, "review", "orchestrate", None, _orchestrate_argv),
     ],
 )
 def test_each_call_site_sends_its_exact_argv(tmp_path, script, phase, mode, agent, argv):
@@ -135,10 +109,7 @@ def test_each_call_site_sends_its_exact_argv(tmp_path, script, phase, mode, agen
     assert Path(f"{run.raw}.cost").read_text() == "0.25"
 
 
-@pytest.mark.parametrize(
-    ("mode", "agent"), [("read-only", "review-agent-editor"), ("orchestrate", None)]
-)
-def test_daemon_asks_for_a_fail_closed_sandbox_bounded_to_the_clone(tmp_path, mode, agent):
+def test_daemon_asks_for_a_fail_closed_sandbox_bounded_to_the_clone(tmp_path):
     clone = clone_dir(tmp_path)
     clone.mkdir(parents=True)
     real = tmp_path.resolve() / "real"
@@ -152,8 +123,8 @@ def test_daemon_asks_for_a_fail_closed_sandbox_bounded_to_the_clone(tmp_path, mo
         (links / name).symlink_to(clone if name == "clone" else real / name)
     run = run_agent(
         tmp_path,
-        mode,
-        agent=agent,
+        "read-only",
+        agent="review-agent-reply",
         cwd=links / "clone",
         env={
             "TMPDIR": str(links / "tmp"),
@@ -214,6 +185,36 @@ def test_an_empty_tmpdir_still_denies_the_user_temp_directory_once(tmp_path):
     deny = run.split_settings()[1]["sandbox"]["filesystem"]["denyRead"]
     assert _user_temp_dir() in deny
     assert len(deny) == len(set(deny))
+
+
+@pytest.mark.parametrize("role", ["code", "intent", "editor"])
+def test_claude_review_role_github_isolation(tmp_path, role, monkeypatch):
+    bindir = tmp_path / "gh-install"
+    bindir.mkdir()
+    real = bindir / "github-cli"
+    real.write_text("#!/bin/sh\nexit 0\n")
+    real.chmod(0o755)
+    shim = bindir / "gh"
+    shim.symlink_to(real)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+    run = run_agent(tmp_path, "read-only", agent=f"review-agent-{role}", env=GITHUB_ENV)
+    assert run.rc == 0, run.stderr
+    argv, settings = run.split_settings()
+    denies = settings["sandbox"]["filesystem"]["denyRead"]
+    if role == "editor":
+        fs = settings["sandbox"]["filesystem"]
+        assert str(Path("/tmp").resolve()) in denies
+        assert fs["allowRead"] == [
+            str(clone_dir(tmp_path).resolve()),
+            str(Path(run.env["CLAUDE_CODE_TMPDIR"]).resolve()),
+        ]
+    assert (str(shim) in denies) == (role != "intent")
+    assert (str(real) in denies) == (role != "intent")
+    assert ("WebFetch" in argv) == (role == "intent")
+    assert set(run.github_credentials or ()) & GITHUB_ENV.keys() == (
+        GITHUB_ENV.keys() if role == "intent" else set()
+    )
 
 
 @pytest.mark.parametrize("rc", [0, 3])
@@ -317,50 +318,40 @@ def test_read_only_system_prompt_is_the_daemon_definitions_body(tmp_path, script
     assert system.strip() == _definition(AGENTS / f"{agent}.md")[1].strip()
 
 
-def test_orchestrator_roles_are_the_daemon_definitions(tmp_path):
-    # The clone is the PR head, so a definition it carries is the PR author's.
-    planted = clone_dir(tmp_path) / ".claude" / "agents" / "review-agent-code.md"
+@pytest.mark.parametrize("role", ["code", "intent"])
+def test_claude_finder_uses_only_its_daemon_definition_and_guide_section(tmp_path, role):
+    agent = f"review-agent-{role}"
+    clone = clone_dir(tmp_path)
+    planted = clone / ".claude" / "agents" / f"{agent}.md"
     planted.parent.mkdir(parents=True)
-    planted.write_text("---\nname: review-agent-code\ntools: Read\n---\nPLANTED INSTRUCTIONS\n")
+    planted.write_text("---\nname: planted\n---\nPLANTED INSTRUCTIONS\n")
     guide = REPO_ROOT / "docs" / "review-guide.md"
-    planted_guide = clone_dir(tmp_path) / guide.relative_to(REPO_ROOT)
+    planted_guide = clone / guide.relative_to(REPO_ROOT)
     planted_guide.parent.mkdir()
     planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
-    run = run_agent(tmp_path, "orchestrate")
+
+    run = run_agent(tmp_path, "read-only", agent=agent)
     assert run.rc == 0, run.stderr
-    handed = json.loads(_flag_value(run.argv, "--agents").read_text())
+    system = _flag_value(run.argv, "--append-system-prompt-file").read_text()
     guide_sections = {
         section.splitlines()[0]: f"## {section.strip()}"
         for section in guide.read_text().split("\n## ")[1:]
     }
-    headings = {"review-agent-code": "Code", "review-agent-intent": "Intent"}
-    expected = {}
-    for path in sorted(AGENTS.glob("review-agent-*.md")):
-        meta, body = _definition(path)
-        if meta["name"] in headings:
-            body = f"{body.strip()}\n\n{guide_sections[headings[meta['name']]]}"
-        expected[meta["name"]] = {
-            "description": meta["description"],
-            "prompt": body.strip(),
-            "tools": [t.strip() for t in meta["tools"].split(",")],
-        }
-    assert {name: {**d, "prompt": d["prompt"].strip()} for name, d in handed.items()} == expected
+    _, body = _definition(AGENTS / f"{agent}.md")
+    assert system.strip() == f"{body.strip()}\n\n{guide_sections[role.title()]}"
 
 
-@pytest.mark.parametrize(
-    ("mode", "agent", "flag"),
-    [
-        ("read-only", "review-agent-editor", "--append-system-prompt-file"),
-        ("orchestrate", None, "--agents"),
-    ],
-)
-def test_definition_file_replaces_a_directory_left_at_its_path(tmp_path, mode, agent, flag):
+def test_definition_file_replaces_a_directory_left_at_its_path(tmp_path):
     # Reserved names are cleared once after the checkout, but an earlier agent
     # in the same review can still create one.
-    suffix = ".system.md" if mode == "read-only" else ".agents.json"
-    run = run_agent(tmp_path, mode, agent=agent, dirs_left=(f".pr-review-raw.txt{suffix}",))
+    run = run_agent(
+        tmp_path,
+        "read-only",
+        agent="review-agent-editor",
+        dirs_left=(".pr-review-raw.txt.system.md",),
+    )
     assert run.rc == 0, run.stderr
-    assert _flag_value(run.argv, flag).read_text().strip()
+    assert _flag_value(run.argv, "--append-system-prompt-file").read_text().strip()
 
 
 def test_unknown_agent_refuses_without_running_claude(tmp_path):

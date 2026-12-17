@@ -7,6 +7,8 @@ Status: Accepted. Amended 2026-11-12: the daemon no longer copies its definition
 
 The [default review guide](../review-guide.md) follows the same trust boundary as the agent definitions. The daemon adds the matching section to the Code and Intent Finder prompts before passing them to Claude or Codex. Neither Finder loads the guide from the PR clone.
 
+The Finder isolation change (#349) supersedes the `--agents` dispatch described above. Both harnesses launch the Finders directly with their rendered system prompts.
+
 `claude -p "/review-pr ..."` runs with cwd set to the daemon's per-PR clone (the `$SCRATCH` directory in `review-pr.sh`), and claude loads slash commands + subagents from `cwd/.claude/`. Until now this forced target repos to carry `.claude/agents/review-agent-default.md` + `.claude/commands/review-pr.md` at PR HEAD. Only self-hosting worked out of the box.
 
 Three deployments break under this constraint:
