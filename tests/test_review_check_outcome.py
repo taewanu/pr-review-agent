@@ -199,6 +199,75 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
                 }
             )
         )
+    if scenario == "description-note":
+        path = "src/main.py"
+        diff = (
+            f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            "@@ -42,3 +42,3 @@\n-old_hold()\n-old_owner()\n-old_pick()\n"
+            "+landing_hold()\n+pen_owner()\n+pick_last()\n"
+        )
+        (tmp_path / "code").write_text(_fenced({"summary": "", "comments": []}))
+        (tmp_path / "intent").write_text(
+            _fenced(
+                {
+                    "summary": "Landing and pointer behavior differ from the PR claims.",
+                    "comments": [
+                        {
+                            "path": path,
+                            "line": line,
+                            "quote": quote,
+                            "type": "intent",
+                            "severity": "nit",
+                            "confidence": 95,
+                            "verification_gap": "Checked the supplied claims against HEAD.",
+                            "body": body,
+                            **classification,
+                        }
+                        for line, quote, body, classification in [
+                            (
+                                42,
+                                "landing_hold()",
+                                "**Hold only arms on landing.** Correct the PR description.",
+                                {"description_only": True},
+                            ),
+                            (
+                                43,
+                                "pen_owner()",
+                                "**Pen ownership is already isolated.** Update the PR description.",
+                                {},
+                            ),
+                            (
+                                44,
+                                "pick_last()",
+                                "**Picking reuses a stale target.** Pick the current target.",
+                                {"description_only": False},
+                            ),
+                        ]
+                    ],
+                }
+            )
+        )
+        (tmp_path / "editor").write_text(
+            _fenced(
+                {
+                    "summary": "Picking can reuse a stale target.",
+                    "decisions": [
+                        {
+                            "index": index,
+                            "action": "keep",
+                            "changed_path": {
+                                "path": path,
+                                "side": "new",
+                                "line": 42 + index,
+                                "reason": "HEAD behavior contradicts the cited PR claim here.",
+                            },
+                            **({"description_only": True} if index == 1 else {}),
+                        }
+                        for index in range(3)
+                    ],
+                }
+            )
+        )
     (tmp_path / "diff").write_text(diff)
     setup = r"""
 set -euo pipefail
@@ -237,6 +306,14 @@ elif [[ "$scenario" == security-healthy ]]; then
   NUMBERED_BASENAME=numbered DIFF_FILE="$SCRATCH/diff"
   NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
   RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
+elif [[ "$scenario" == description-note ]]; then
+  DRY_RUN=1
+  INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
+  INTENT_FILE="$INTENT_DIR/intent-input"
+  printf '%s\n' '## PR description' 'Hold arms on all releases.' 'Pen isolation is unfixed.' \
+    'Always pick the current target.' >"$INTENT_FILE"
+  LENS_LABELS+=(intent)
+  LENS_RAW_FILES=("$SCRATCH/.pr-review-raw.txt" "$INTENT_DIR/.pr-review-raw-intent.txt")
 elif [[ "$scenario" != code-only ]]; then
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
@@ -266,6 +343,11 @@ release_claude_slot() { :; }
 edit_status_comment() { :; }
 fetch_open_review_threads() { printf '[]'; }
 submit_review() {
+  if [[ "$scenario" == description-note ]]; then
+    [[ " $* " == *" --dry-run "* ]] || return 1
+    bash "$SCRIPT_DIR/create-review.sh" "$@"
+    return
+  fi
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --token-usage ]]; then
       printf '%s\n' "$2" >"$SCRATCH/token-usage"
@@ -364,6 +446,20 @@ run_agent() {
         text=True,
         timeout=20,
     )
+
+
+def test_dry_run_renders_verified_intent_corrections_in_one_body_note(tmp_path):
+    result = _run_review(tmp_path, "codex", "description-note")
+    assert result.returncode == 0, result.stderr
+    contract = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    assert contract["dryrun_count"] == "3"
+    review = json.loads(Path(contract["dryrun_preview"]).read_text())
+    assert review["body"].startswith("Picking can reuse a stale target.")
+    assert review["body"].count("## PR description corrections") == 1
+    assert review["body"].count("Hold only arms on landing.") == 1
+    assert review["body"].count("Pen ownership is already isolated.") == 1
+    assert [comment["line"] for comment in review["comments"]] == [44]
+    assert "Picking reuses a stale target." in review["comments"][0]["body"]
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])

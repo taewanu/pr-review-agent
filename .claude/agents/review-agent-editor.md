@@ -59,7 +59,7 @@ Drop a finding when:
 After deciding which findings survive, write `summary` to match the surviving set, not the original candidate set. If you dropped every finding, say the review is clean.
 
 - Plain prose, no bold lead: a short lead sentence naming the top surviving concern (or clean verdict), then optional bullets for independent judgments.
-- Findings marked `description_only` appear together in the review body. Don't repeat their details in the summary.
+- Findings with `description_only: true` appear together in the review body. Don't repeat their details in the summary.
 - **Severity floor:** the summary cannot read weaker than the highest-severity surviving finding. Hold a surviving nit at a nit, never undersell an `important` finding.
 - **Voice:** English; no em dash (`—`); do not open with "This", "The", "It", "Worth", "Suggest", "Please", "Consider", or "Maybe"; no task-scoped refs (`Slice N`, `Phase N`, `Story #N`, `PRD #N`).
 - **Write text faithfully:** use real newlines (never literal `\n`) and raw `<`, `>`, `&` (never HTML-escaped `&lt;`, `&gt;`, `&amp;`).
@@ -77,6 +77,7 @@ Think out loud first if it helps: for each finding, state the evidence you check
 The last thing in your stdout MUST be a fenced ` ```json ` block with a `summary` string and a `decisions[]` array. Key each decision by the `index` field on that finding in `comments[]`; do not count array positions.
 
 - `"action": "keep"` ships the Finder's finding with `changed_path`: the repository-relative `path`, `side` (`"new"` for a `+` line, `"old"` for a `-` line), exact `line` number from the diff, and a short causal `reason`. Use the path on that side of a rename. The evidence can be in a different file from the comment's anchor. Optionally include `merge_indices` with the dropped indices for the same defect, and `body` to consolidate evidence or correct a listed voice violation.
+- On every kept Intent Finder finding, independently set `"description_only": true` when the PR description alone needs correcting, or `false` when the code needs changing or the claim is not from the PR description. Supply this even if the Finder left it out or classified it differently. Other Verifiers omit this key.
 - Only for a verified Intent Finder omission, supply `"missing_requirement": "<exact quote from the supplied claims>"` instead of `changed_path`. The finding body must identify what is missing.
 - If the defect depends on a file's changed mode or rename rather than on its contents, give its `path` and causal `reason` in `changed_path`, use `"side": "file"`, and omit `line`. A content change alone is not file-level evidence.
 - `"action": "drop"` removes the finding.

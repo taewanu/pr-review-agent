@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError, field_validator
 
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -67,11 +67,17 @@ class EditDecision(BaseModel):
     merge_indices: list[StrictInt] = Field(default_factory=list)
     changed_path: ChangedPath | None = None
     missing_requirement: str | None = None
+    description_only: StrictBool | None = None
 
     @field_validator("body", "missing_requirement", mode="before")
     @classmethod
     def ignore_non_string(cls, value: object) -> str | None:
         return value if isinstance(value, str) else None
+
+    @field_validator("description_only", mode="before")
+    @classmethod
+    def ignore_non_boolean(cls, value: object) -> bool | None:
+        return value if isinstance(value, bool) else None
 
     @field_validator("changed_path", mode="before")
     @classmethod
@@ -247,16 +253,15 @@ def apply_edits(
             comment, i, decision.body, merged=bool(decision.merge_indices)
         )
         if checked is not None:
-            if (
-                checked.get("finder") == "intent"
-                and checked.get("type") == "intent"
-                and any(
+            if checked.get("finder") == "intent" and checked.get("type") == "intent":
+                if decision.description_only is not None:
+                    checked = {**checked, "description_only": decision.description_only}
+                elif any(
                     comments[duplicate].get("type") == "intent"
                     and comments[duplicate].get("description_only") is True
                     for duplicate in decision.merge_indices
-                )
-            ):
-                checked = {**checked, "description_only": True}
+                ):
+                    checked = {**checked, "description_only": True}
             survivors.append(checked)
         else:
             gate_dropped.add(i)
