@@ -42,7 +42,7 @@ export function diagramRows(steps: WorkflowStep[], columns: number, now: number)
       <Text
         key={id}
         dimColor={inactive(step)}
-        color={step.status === 'running' ? 'cyan' : undefined}
+        color={inactive(step) ? 'gray' : step.status === 'running' ? 'cyan' : undefined}
         wrap="truncate-end"
       >
         {rootIndent}
@@ -81,7 +81,7 @@ export function diagramRows(steps: WorkflowStep[], columns: number, now: number)
           <Text
             key={step.id}
             dimColor={inactive(step)}
-            color={step.status === 'running' ? 'cyan' : undefined}
+            color={inactive(step) ? 'gray' : step.status === 'running' ? 'cyan' : undefined}
             wrap="truncate-end"
           >
             {'    '}
@@ -111,7 +111,7 @@ export function diagramRows(steps: WorkflowStep[], columns: number, now: number)
               <Text
                 key={lane.name}
                 dimColor={dim}
-                color={step?.status === 'running' ? 'cyan' : undefined}
+                color={dim ? 'gray' : step?.status === 'running' ? 'cyan' : undefined}
               >
                 {(text.length > width ? `${text.slice(0, width - 1)}…` : text).padEnd(width)}
               </Text>

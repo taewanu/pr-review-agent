@@ -45,6 +45,14 @@ export type Review = {
 export type DashboardState = { reviews: Review[]; messages: string[] };
 export const emptyState = (): DashboardState => ({ reviews: [], messages: [] });
 
+export function costSummary(agents: Agent[]): string {
+  if (!agents.length) return '—';
+  const reported = agents.reduce((sum, agent) => sum + (agent.cost ?? 0), 0);
+  if (agents.some((agent) => agent.cost === undefined))
+    return reported > 0 ? `unknown ($${reported.toFixed(3)} reported)` : 'unknown';
+  return `$${reported.toFixed(3)}`;
+}
+
 export function clean(text: string): string {
   return text
     .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g, '')

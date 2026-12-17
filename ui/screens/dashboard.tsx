@@ -3,6 +3,7 @@ import { Box, Text, useInput } from 'ink';
 import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
 import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
+import { costSummary } from '../domain/review.js';
 import { diagramRows } from './workflow-diagram.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
@@ -33,7 +34,6 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const review = state.reviews[Math.max(0, Math.min(index, state.reviews.length - 1))];
   const route = review?.route;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
-  const cost = review?.agents.reduce((sum, a) => sum + (a.cost ?? 0), 0) ?? 0;
   const displayLogs = showLogs || (exitCode !== undefined && exitCode !== 0);
   const logRows = Math.max(1, Math.min(3, terminal.rows - 20));
   const visibleSteps = Math.max(
@@ -102,17 +102,21 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
               : rows.map((step) => {
                   const a = step.agent;
                   const activity = step.phase ?? a;
+                  const inactive = step.status === 'skipped' || step.status === 'not run';
                   return (
                     <Text
                       key={step.id}
+                      dimColor={inactive}
                       color={
-                        step.status === 'failed'
-                          ? 'red'
-                          : step.status === 'done'
-                            ? 'green'
-                            : step.status === 'running'
-                              ? 'cyan'
-                              : undefined
+                        inactive
+                          ? 'gray'
+                          : step.status === 'failed'
+                            ? 'red'
+                            : step.status === 'done'
+                              ? 'green'
+                              : step.status === 'running'
+                                ? 'cyan'
+                                : undefined
                       }
                       wrap="truncate-end"
                     >
@@ -130,7 +134,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
                   );
                 })}
             <Text bold wrap="truncate-end">
-              Tokens {tokens.toLocaleString()} · Cost ${cost.toFixed(3)}
+              Tokens {tokens.toLocaleString()} · Cost {costSummary(review.agents)}
             </Text>
             <Text dimColor wrap="truncate-end">
               Reported at call end; missing usage —.

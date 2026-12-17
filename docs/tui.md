@@ -65,6 +65,11 @@ Usage totals still include every call. Tokens and cost appear only when the CLI
 reports them at the end of a call. Missing metrics are shown as unavailable, never
 estimated. An interrupted call is not shown as successful.
 
+Cost is `unknown` if any started model call has no reported cost, including
+models without pricing. A known subtotal is labeled `reported`, never presented
+as the full cost. Missing cost is never replaced with `$0.000`; before any call
+starts, cost is `—`.
+
 ## Workflow and models
 
 Settings are read through `bin/tui-settings.sh` using the daemon's existing

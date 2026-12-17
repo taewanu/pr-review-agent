@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   agentLabel,
   clean,
+  costSummary,
   emptyState,
   interruptReviews,
   parseEvent,
@@ -17,6 +18,25 @@ const event = (extra: Partial<ProgressEvent>): ProgressEvent => ({
   event: 'message',
   review: 'a/repo#1',
   ...extra,
+});
+
+test('unknown model prices remain unknown and a reported zero stays zero', () => {
+  let state = emptyState();
+  assert.equal(costSummary([]), '—');
+  for (const [id, harness, model, tokens] of [
+    ['risk', 'agy', 'gemini-4-neon', 393869],
+    ['code', 'codex', 'gpt-6.2-sol', 1000000],
+  ] as const) {
+    state = reduceEvent(state, event({ event: 'agent-start', id, harness, model }));
+    state = reduceEvent(state, event({ event: 'agent-end', id, code: 0, tokens }));
+  }
+  assert.equal(costSummary(state.reviews[0].agents), 'unknown');
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'risk', cost: 0.25 }));
+  assert.equal(costSummary(state.reviews[0].agents), 'unknown ($0.250 reported)');
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'code', cost: 0 }));
+  assert.equal(costSummary(state.reviews[0].agents), '$0.250');
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'risk', cost: 0 }));
+  assert.equal(costSummary(state.reviews[0].agents), '$0.000');
 });
 
 test('invalid or future event shapes cannot reach the renderer', () => {

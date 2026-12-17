@@ -8,6 +8,7 @@ import { Home } from '../screens/home.js';
 import { Dashboard } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
+import { demoEvents } from '../domain/demo.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -173,4 +174,11 @@ test('diagram connects each Verifier to its own branch at wide and narrow sizes'
     assert.match(frame, /Verifier · security · skipped/);
     await act(async () => app.unmount());
   }
+});
+
+test('dashboard never presents partial reported costs as the full review cost', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  await act(async () => t.mock.timers.tick(600 * demoEvents(0).length));
+  assert.match(app.lastFrame() ?? '', /Tokens 68,140 · Cost unknown \(\$0\.362 reported\)/);
 });
