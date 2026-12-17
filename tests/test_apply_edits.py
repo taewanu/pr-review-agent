@@ -646,14 +646,21 @@ def _miscounting_edits(n: int) -> str:
 
 
 def _run_main(
-    tmp_path: Path, author: dict, edits_raw: str | list[str] | None, *flags: str
+    tmp_path: Path,
+    author: dict,
+    edits_raw: str | list[str] | None,
+    *flags: str,
+    diff_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     author_path = tmp_path / "author.json"
     author_path.write_text(json.dumps(author))
     diff = tmp_path / "diff.txt"
-    diff.write_text(
-        "--- a/trigger.py\n+++ b/trigger.py\n@@ -4,2 +8,2 @@\n-removed()\n+added()\n context()\n"
-    )
+    if diff_text is None:
+        diff_text = (
+            "--- a/trigger.py\n+++ b/trigger.py\n@@ -4,2 +8,2 @@\n"
+            "-removed()\n+added()\n context()\n"
+        )
+    diff.write_text(diff_text)
     argv = ["python3", str(APPLY_PATH), "--author", str(author_path), "--diff", str(diff), *flags]
     if isinstance(edits_raw, str):
         edits_path = tmp_path / "edits.txt"
@@ -740,6 +747,50 @@ def test_cli_drops_unsubstantiated_keeps_without_dropping_other_findings(tmp_pat
     assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][1:]}
     assert "editor-drop: finding 0 has no valid changed-path evidence" in result.stderr
     assert "editor-bypassed" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("diff", "filename"),
+    [
+        (
+            "diff --git a/bin/start here b/bin/start here\nold mode 100755\nnew mode 100644\n",
+            "bin/start here",
+        ),
+        (
+            "diff --git a/old.py b/new.py\nsimilarity index 100%\n"
+            "rename from old.py\nrename to new.py\n",
+            "old.py",
+        ),
+        (
+            "diff --git a/old.py b/new.py\nsimilarity index 100%\n"
+            "rename from old.py\nrename to new.py\n",
+            "new.py",
+        ),
+    ],
+)
+def test_cli_keeps_file_level_evidence_only_for_metadata_changes(tmp_path, diff, filename):
+    author = _author("**Metadata regression.**", "**Unrelated content change.**")
+    edits = _fence(
+        {
+            "summary": "Two findings confirmed.",
+            "decisions": [
+                {
+                    "index": index,
+                    "action": "keep",
+                    "changed_path": {"path": path, "side": "file", "reason": "Changes invocation."},
+                }
+                for index, path in enumerate((filename, "content.py"))
+            ],
+        }
+    )
+    diff += (
+        "diff --git a/content.py b/content.py\n--- a/content.py\n+++ b/content.py\n"
+        "@@ -1 +1 @@\n-a\n+b\n"
+    )
+    result = _run_main(tmp_path, author, edits, diff_text=diff)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
+    assert "editor-drop: finding 1 has no valid changed-path evidence" in result.stderr
 
 
 def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):

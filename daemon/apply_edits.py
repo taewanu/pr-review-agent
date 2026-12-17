@@ -48,9 +48,16 @@ class ApplyError(Exception):
 
 class ChangedPath(BaseModel):
     path: str
-    side: Literal["new", "old"]
-    line: StrictInt = Field(gt=0)
+    side: Literal["new", "old", "file"]
+    line: StrictInt | None = Field(default=None, gt=0)
     reason: str
+
+    def matches(self, diff: Diff) -> bool:
+        if not self.reason.strip():
+            return False
+        if self.side == "file":
+            return self.line is None and self.path in diff.metadata_paths
+        return self.line is not None and (self.path, self.side, self.line) in diff.changed_lines
 
 
 class EditDecision(BaseModel):
@@ -230,11 +237,7 @@ def apply_edits(
                 and bool(requirement)
                 and requirement in intent_claims
             )
-            if (
-                evidence is None
-                or not evidence.reason.strip()
-                or (evidence.path, evidence.side, evidence.line) not in diff.changed_lines
-            ) and not has_intent_evidence:
+            if not has_intent_evidence and (evidence is None or not evidence.matches(diff)):
                 print(
                     f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
                 )

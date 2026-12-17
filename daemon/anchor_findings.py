@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_paths import parse_diff_path  # noqa: E402
+from diff_paths import metadata_changed_paths, parse_diff_path  # noqa: E402
 
 HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
@@ -102,10 +102,11 @@ class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     changed_lines: set[tuple[str, str, int]] = field(default_factory=set)
+    metadata_paths: set[str] = field(default_factory=set)
 
     @classmethod
     def parse(cls, text: str) -> "Diff":
-        d = cls()
+        d = cls(metadata_paths=metadata_changed_paths(text))
         current_path: str | None = None
         old_path: str | None = None
         for dl in _iter_diff_lines(text):
