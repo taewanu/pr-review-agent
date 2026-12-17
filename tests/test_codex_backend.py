@@ -525,8 +525,8 @@ def test_orchestrate_mode_is_no_longer_available(base):
     assert _calls(base) == []
 
 
-@pytest.mark.parametrize("role", ["code", "intent"])
-def test_codex_finder_github_isolation(base, role):
+@pytest.mark.parametrize("role", ["code", "intent", "editor"])
+def test_codex_review_role_github_isolation(base, role):
     bindir = _install_fake(base)
     real = bindir / "github-cli"
     real.write_text("#!/bin/sh\nexit 0\n")
@@ -536,11 +536,16 @@ def test_codex_finder_github_isolation(base, role):
     result, _ = _run_agent(base, agent=f"review-agent-{role}", env=GITHUB_ENV)
     assert result.returncode == 0, result.stderr
     [call] = _calls(base)
-    fs = _config(call["argv"])["permissions.pr-review-agent"]["filesystem"]
-    assert (fs.get(str(shim)) == "deny") == (role == "code")
-    assert (fs.get(str(real)) == "deny") == (role == "code")
+    config = _config(call["argv"])
+    fs = config["permissions.pr-review-agent"]["filesystem"]
+    assert (fs.get(str(shim)) == "deny") == (role != "intent")
+    assert (fs.get(str(real)) == "deny") == (role != "intent")
+    assert config["web_search"] == "disabled"
+    if role == "editor":
+        tmp_deny = "/tmp*" if sys.platform == "darwin" else "/tmp"
+        assert fs[tmp_deny] == "deny"
     assert set(call["github_credentials"]) & GITHUB_ENV.keys() == (
-        set() if role == "code" else GITHUB_ENV.keys()
+        GITHUB_ENV.keys() if role == "intent" else set()
     )
 
 

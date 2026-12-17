@@ -48,7 +48,7 @@ The organizing question changes. Not "which lens set is optimal", which is unans
 
 ### Finder isolation (#349)
 
-The Code and Intent finders run as separate read-only processes on both harnesses. A shared Claude session cannot give its subagents different environments and sandbox policies. Each finder holds its own slot and returns its payload in its final message. The Code finder has no GitHub token, GitHub CLI access, or web tool. The daemon keeps the PR claims and the Intent finder's artifacts outside the shared clone during generation. It supplies claims in the Intent finder's prompt and, after the finders exit, in the editor's prompt only if there are intent findings to verify.
+The Code and Intent finders run as separate read-only processes on both harnesses. A shared Claude session cannot give its subagents different environments and sandbox policies. Each finder holds its own slot and returns its payload in its final message. Neither the Code finder nor the Verifier (editor) has GitHub tokens, GitHub CLI access, or a web tool. The daemon keeps PR claims, Intent payloads and transcripts, and the Verifier's input files outside the clone and in a temp directory the agents' tools cannot read. It supplies claims in the Intent finder's prompt and in the Verifier's prompt only if there are intent findings to verify.
 
 ## Considered and rejected
 

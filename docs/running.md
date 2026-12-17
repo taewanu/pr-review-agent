@@ -68,6 +68,8 @@ On later commits, the daemon reviews only the new changes. It resolves threads w
 
 Role definitions come from `.claude/agents/` in the daemon's checkout, not from the per-PR clone ([ADR 0007](adr/0007-operator-bundled-agents.md)). To change how reviews behave, edit those files.
 
+On both harnesses, the Code finder and the Verifier (editor) run without GitHub tokens, `gh`, or web tools. The daemon keeps PR claims outside the clone and supplies them to the Verifier only in its prompt, when there are intent findings to verify.
+
 ## Codex
 
 With `REVIEW_HARNESS=codex` in `.env`, every agent call runs on the Codex CLI instead of Claude Code.

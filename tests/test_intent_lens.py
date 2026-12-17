@@ -52,7 +52,7 @@ def test_every_role_label_has_an_agent():
 
 def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     source = REVIEW_PR.read_text()
-    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("# The editor agent")]
+    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("AUTHOR_FILE=")]
     dispatch = source[
         source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
             "# Confidence gate threshold"
@@ -92,6 +92,79 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     {intent}
     {dispatch}
     [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
+    source = REVIEW_PR.read_text()
+    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("EDIT_RAW_FILE=")]
+    dispatch = source[
+        source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
+            "# Confidence gate threshold"
+        )
+    ]
+    editor = source[source.index("EDIT_ARGS=(") : source.index('log_step "applying edits"')]
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRIPT_DIR="{LIB.parent}"
+    SCRATCH="$(make_clone_dir pr-review-test)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
+    NUMBERED_BASENAME=diff.txt
+    touch "$SCRATCH/$NUMBERED_BASENAME"
+    REVIEW_AGENT_TIMEOUT=10
+    TRUNCATED_COUNT=0
+    meta='{{"body":"private-pr-description"}}'
+    INTENT_DIR=""
+    INTENT_FILE=""
+    run_agent() {{
+      case "$6" in
+        review-agent-code) printf '%s' code >"$4" ;;
+        review-agent-intent)
+          printf '%s' private-pr-description >"$4"
+          printf '%s' private-pr-description >"$4.events"
+          printf '%s' 0.25 >"$4.cost"
+          ;;
+        review-agent-editor)
+          [[ "$3" != "$PWD/"* && "$3" == /tmp/* ]] || return 1
+          if grep -rF private-pr-description .; then
+            return 1
+          elif [[ "$?" -ne 1 ]]; then
+            return 1
+          fi
+          case "$finding_type" in
+            intent)
+              grep -qF 'WHAT THE CHANGE SAYS IT DOES' "$3" || return 1
+              grep -qF private-pr-description "$3" || return 1
+              ;;
+            *)
+              if grep -qF private-pr-description "$3"; then return 1; fi
+              ;;
+          esac
+          printf '%s' decisions >"$4"
+          ;;
+      esac
+    }}
+    {intent}
+    {dispatch}
+    [[ -f "$SCRATCH/.pr-review-raw-intent.txt.cost" ]]
+    for finding_type in bug intent; do
+      jq -n --arg type "$finding_type" \
+        '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
+      rm -f "$EDIT_RAW_FILE"
+      {editor}
+      [[ "$(<"$EDIT_RAW_FILE")" == decisions ]]
+    done
     """
     result = subprocess.run(
         ["bash", "-c", script],

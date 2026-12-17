@@ -124,7 +124,7 @@ def test_daemon_asks_for_a_fail_closed_sandbox_bounded_to_the_clone(tmp_path):
     run = run_agent(
         tmp_path,
         "read-only",
-        agent="review-agent-editor",
+        agent="review-agent-reply",
         cwd=links / "clone",
         env={
             "TMPDIR": str(links / "tmp"),
@@ -187,8 +187,8 @@ def test_an_empty_tmpdir_still_denies_the_user_temp_directory_once(tmp_path):
     assert len(deny) == len(set(deny))
 
 
-@pytest.mark.parametrize("role", ["code", "intent"])
-def test_claude_finder_github_isolation(tmp_path, role, monkeypatch):
+@pytest.mark.parametrize("role", ["code", "intent", "editor"])
+def test_claude_review_role_github_isolation(tmp_path, role, monkeypatch):
     bindir = tmp_path / "gh-install"
     bindir.mkdir()
     real = bindir / "github-cli"
@@ -202,11 +202,18 @@ def test_claude_finder_github_isolation(tmp_path, role, monkeypatch):
     assert run.rc == 0, run.stderr
     argv, settings = run.split_settings()
     denies = settings["sandbox"]["filesystem"]["denyRead"]
-    assert (str(shim) in denies) == (role == "code")
-    assert (str(real) in denies) == (role == "code")
+    if role == "editor":
+        fs = settings["sandbox"]["filesystem"]
+        assert str(Path("/tmp").resolve()) in denies
+        assert fs["allowRead"] == [
+            str(clone_dir(tmp_path).resolve()),
+            str(Path(run.env["CLAUDE_CODE_TMPDIR"]).resolve()),
+        ]
+    assert (str(shim) in denies) == (role != "intent")
+    assert (str(real) in denies) == (role != "intent")
     assert ("WebFetch" in argv) == (role == "intent")
     assert set(run.github_credentials or ()) & GITHUB_ENV.keys() == (
-        set() if role == "code" else GITHUB_ENV.keys()
+        GITHUB_ENV.keys() if role == "intent" else set()
     )
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Installed GitHub CLI paths to mask in the Code finder's shell sandbox."""
+"""Installed GitHub CLI paths to mask in review agent shell sandboxes."""
 
 import json
 import os

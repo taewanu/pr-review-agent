@@ -587,7 +587,7 @@ RAW_FILE="$SCRATCH/.pr-review-raw.txt"
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=(
   "$RAW_FILE"
-  "$SCRATCH/.pr-review-raw-intent.txt"
+  ".pr-review-raw-intent.txt"
 )
 # ADR 0035, extended by ADR 0038: assemble what the change says it does, for the
 # intent role to read against the diff. Three rungs. The PR's own title, body,
@@ -649,6 +649,7 @@ intent_issue_count="$(jq '.closingIssuesReferences | length' <<<"$meta")"
 if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
   INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
+  LENS_RAW_FILES[1]="$INTENT_DIR/${LENS_RAW_FILES[1]}"
   build_intent_file
 else
   LENS_LABELS=(code)
@@ -656,10 +657,7 @@ else
   log_info "intent role skipped: no description and no linked issue"
 fi
 
-# The editor agent reads the draft from cwd by basename (like the diff), so the
-# author payload lives in the scratch under a bare name (#133).
-AUTHOR_BASENAME=".pr-review-author.json"
-AUTHOR_FILE="$SCRATCH/$AUTHOR_BASENAME"
+AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"
 EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
 PAYLOAD_FILE="$SCRATCH/.pr-review-payload.json"
 ANCHORED_FILE="$SCRATCH/.pr-review-anchored.json"
@@ -855,7 +853,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   role_dir="$SCRATCH"
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
-  role_raw="$role_dir/$(basename "${LENS_RAW_FILES[$role_i]}")"
+  role_raw="${LENS_RAW_FILES[$role_i]}"
   print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" >"$role_prompt"
   role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label")
 done
@@ -864,9 +862,9 @@ done
   run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
 ) || log_info "continuing with whatever role payloads landed"
 
-# Publish the Intent finder's payload and sidecars only after both roles exit.
+# Preserve only accounting sidecars from the Intent finder in the clone.
 if [[ -n "$INTENT_DIR" ]]; then
-  for artifact in "$INTENT_DIR"/.pr-review-raw-intent.txt*; do
+  for artifact in "${LENS_RAW_FILES[1]}.cost" "${LENS_RAW_FILES[1]}.tokens"; do
     [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
   done
 fi
@@ -934,9 +932,20 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   # Stamp an explicit index onto each finding so the editor reads it rather than
   # counting array positions, a fragile cue it miscounted (#258). apply_edits
   # still reads the clean $AUTHOR_FILE, so the extra key never reaches a post.
-  AUTHOR_INDEXED_BASENAME=".pr-review-author-indexed.json"
-  AUTHOR_INDEXED_FILE="$SCRATCH/$AUTHOR_INDEXED_BASENAME"
-  python3 "$SCRIPT_DIR/index_findings.py" <"$AUTHOR_FILE" >"$AUTHOR_INDEXED_FILE"
+  if [[ -z "$INTENT_DIR" ]]; then
+    INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
+  fi
+  editor_needs_intent=0
+  if [[ -s "$INTENT_FILE" ]] && jq -e 'any(.comments[]; .type == "intent")' "$AUTHOR_FILE" >/dev/null; then
+    editor_needs_intent=1
+  fi
+  AUTHOR_INDEXED_FILE="$INTENT_DIR/.pr-review-author-indexed.json"
+  if [[ -s "$INTENT_FILE" && "$editor_needs_intent" -eq 0 ]]; then
+    jq '.summary = ""' "$AUTHOR_FILE" |
+      python3 "$SCRIPT_DIR/index_findings.py" >"$AUTHOR_INDEXED_FILE"
+  else
+    python3 "$SCRIPT_DIR/index_findings.py" <"$AUTHOR_FILE" >"$AUTHOR_INDEXED_FILE"
+  fi
   log_step "editor: running"
   # Same unbounded `claude -p` shape and backstop as the review agent, raised
   # to 600s for the same dogfood-observed reason. Not backgrounded (nothing to
@@ -954,17 +963,17 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     # editor subagent). It keeps its tools because ADR 0016's verify-at-HEAD
     # step needs them, and because a tools-free editor could not reliably emit
     # its decisions JSON on a complex draft.
-    editor_prompt="$SCRATCH/.pr-review-single-editor-prompt.txt"
+    editor_prompt="$INTENT_DIR/.pr-review-single-editor-prompt.txt"
     {
       printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
       printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
-      cat "$AUTHOR_INDEXED_BASENAME"
+      cat "$AUTHOR_INDEXED_FILE"
       printf '\n\n=== DIFF (line-numbered) ===\n'
       cat "$NUMBERED_BASENAME"
       # ADR 0035: an intent finding is verified against the change's stated
       # intent, not against the code, so the editor needs that side too. The
       # file exists only when the role ran, and only its findings need it.
-      if [[ -s "$INTENT_FILE" ]] && jq -e 'any(.comments[]; .type == "intent")' "$AUTHOR_FILE" >/dev/null; then
+      if [[ "$editor_needs_intent" -eq 1 ]]; then
         printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
         cat "$INTENT_FILE"
       fi
