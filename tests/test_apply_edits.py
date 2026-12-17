@@ -99,6 +99,26 @@ def test_merge_cannot_use_a_finding_from_another_finder():
         apply_edits.apply_edits(author, edits)
 
 
+def test_merge_preserves_description_routing_if_only_duplicate_was_marked():
+    author = _author("**Stale claim.**", "**Same stale claim.**", "**Unrelated bug.**")
+    author["comments"][0].update(finder="intent", type="intent", description_only=True)
+    author["comments"][1].update(finder="intent", type="intent")
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "Two findings stand.",
+            "decisions": [
+                {"index": 0, "action": "drop"},
+                {"index": 1, "action": "keep", "merge_indices": [0]},
+                {"index": 2, "action": "keep"},
+            ],
+        }
+    )
+    assert apply_edits.apply_edits(author, edits)["comments"] == [
+        {**author["comments"][1], "description_only": True},
+        author["comments"][2],
+    ]
+
+
 @pytest.mark.parametrize(
     "decision",
     [

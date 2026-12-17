@@ -182,8 +182,6 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
                     or duplicate in merged_indices
                     or verifier_prompt.finder_of(comments[decision.index])
                     != verifier_prompt.finder_of(comments[duplicate])
-                    or (comments[decision.index].get("description_only") is True)
-                    != (comments[duplicate].get("description_only") is True)
                 ):
                     raise ApplyError(
                         "edit-coverage",
@@ -202,6 +200,16 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
             comment, i, decision.body, merged=bool(decision.merge_indices)
         )
         if checked is not None:
+            if (
+                checked.get("finder") == "intent"
+                and checked.get("type") == "intent"
+                and any(
+                    comments[duplicate].get("type") == "intent"
+                    and comments[duplicate].get("description_only") is True
+                    for duplicate in decision.merge_indices
+                )
+            ):
+                checked = {**checked, "description_only": True}
             survivors.append(checked)
         else:
             voice_dropped.add(i)
