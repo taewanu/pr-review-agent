@@ -79,6 +79,44 @@ def _run_create_review(
     return json.loads(result.stdout)
 
 
+def test_stale_description_findings_share_one_note_instead_of_threads(tmp_path):
+    findings = json.loads((FIXTURE / "anchored.json").read_text())
+    for line, body in [(10, "**Hold only arms on landing.**"), (11, "**Pointer owners differ.**")]:
+        findings.append(
+            {
+                "finder": "intent",
+                "type": "intent",
+                "severity": "nit",
+                "description_only": True,
+                "path": "changed.py",
+                "line": line,
+                "body": body,
+            }
+        )
+    findings.append(
+        {**findings[-1], "description_only": False, "body": "**Code violates intent.**"}
+    )
+    diff = tmp_path / "diff"
+    diff.write_text("--- a/changed.py\n+++ b/changed.py\n@@ -10,2 +10,2 @@\n-old\n+new\n same\n")
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps({"comments": findings}))
+    anchored, file_level, unanchored = [
+        str(tmp_path / name) for name in ("inline.json", "file.json", "body.json")
+    ]
+    split = ["--anchored", anchored, "--file-level", file_level, "--unanchored", unanchored]
+    subprocess.run(
+        ["python3", str(DAEMON / "anchor_findings.py"), "split", str(payload), str(diff), *split],
+        check=True,
+        capture_output=True,
+    )
+    review = _run_create_review(*split)
+    assert review["body"].count("## PR description corrections") == 1
+    for finding in findings[-3:-1]:
+        assert review["body"].count(finding["body"]) == 1
+        assert all(finding["body"] not in comment["body"] for comment in review["comments"])
+    assert any("Code violates intent." in comment["body"] for comment in review["comments"])
+
+
 def test_dry_run_payload_matches_snapshot():
     actual = _run_create_review()
     expected = json.loads((FIXTURE / "expected_payload.json").read_text())

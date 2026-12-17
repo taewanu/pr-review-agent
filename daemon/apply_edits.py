@@ -12,9 +12,8 @@ draft, assembles the final `{summary, comments[]}`, and runs the voice-plus-
 fidelity gate. Its stdout is the final payload the rest of the pipeline
 (`anchor_findings.py`, `create-review.sh`) consumes.
 
-Kept findings carry the Finder's body verbatim unless it fails the voice check.
-Only then can a Verifier supply a replacement body; findings without a valid
-body are omitted.
+Kept findings carry the Finder's body verbatim unless the Verifier consolidates
+duplicates or fixes a voice violation. Findings without a valid body are omitted.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
 
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,6 +49,7 @@ class EditDecision(BaseModel):
     index: int
     action: Literal["keep", "drop"]
     body: str | None = None
+    merge_indices: list[StrictInt] = Field(default_factory=list)
 
     @field_validator("body", mode="before")
     @classmethod
@@ -107,21 +107,27 @@ def _combine_summaries(batches: list[EditorPayload]) -> str:
 
 
 def _voice_checked_comment(
-    comment: dict, index: int, replacement: str | None = None
+    comment: dict, index: int, replacement: str | None = None, *, merged: bool = False
 ) -> dict | None:
     label = f"comments[{index}].body"
     violations = voice.check_artifact(voice.INLINE_COMMENT, comment["body"], label=label)
-    if not violations:
+    if not violations and not merged:
         return comment
     if replacement is not None:
         if not replacement.strip():
-            violations = [f"{label} replacement is blank"]
+            replacement_violations = [f"{label} replacement is blank"]
         else:
-            violations = voice.check_artifact(voice.INLINE_COMMENT, replacement, label=label)
+            replacement_violations = voice.check_artifact(
+                voice.INLINE_COMMENT, replacement, label=label
+            )
             if corruption := voice.fidelity_violation(replacement):
-                violations.append(f"{label} {corruption}")
-        if not violations:
+                replacement_violations.append(f"{label} {corruption}")
+        if not replacement_violations:
             return {**comment, "body": replacement}
+        if violations:
+            violations = replacement_violations
+    if not violations:
+        return comment
     print(f"voice-drop: dropped finding: {'; '.join(violations)}", file=sys.stderr)
     return None
 
@@ -133,7 +139,7 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
     payloads. Every draft finding must be covered by exactly one decision across
     the payload(s), keyed by its 0-based index; a missing, duplicated, or
     out-of-range index is an error rather than a silent drop. Survivors keep
-    the draft's order. Only a voice-breaking body can be replaced.
+    the draft's order and anchor. A body can be replaced for voice or a merge.
     """
     batches = [edits] if isinstance(edits, EditorPayload) else list(edits)
     comments = author.get("comments", [])
@@ -165,6 +171,25 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
                     f"expected {expected_indices}",
                 )
     by_index = {d.index: d for d in all_decisions}
+    merged_indices: set[int] = set()
+    for batch in batches:
+        dropped_indices = {d.index for d in batch.decisions if d.action == "drop"}
+        for decision in batch.decisions:
+            for duplicate in decision.merge_indices:
+                if (
+                    decision.action != "keep"
+                    or duplicate not in dropped_indices
+                    or duplicate in merged_indices
+                    or verifier_prompt.finder_of(comments[decision.index])
+                    != verifier_prompt.finder_of(comments[duplicate])
+                    or (comments[decision.index].get("description_only") is True)
+                    != (comments[duplicate].get("description_only") is True)
+                ):
+                    raise ApplyError(
+                        "edit-coverage",
+                        f"invalid merge from finding {duplicate} into {decision.index}",
+                    )
+                merged_indices.add(duplicate)
     survivors = []
     dropped = []
     voice_dropped = set()
@@ -173,7 +198,10 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
         if decision.action == "drop":
             dropped.append(i)
             continue
-        if (checked := _voice_checked_comment(comment, i, decision.body)) is not None:
+        checked = _voice_checked_comment(
+            comment, i, decision.body, merged=bool(decision.merge_indices)
+        )
+        if checked is not None:
             survivors.append(checked)
         else:
             voice_dropped.add(i)

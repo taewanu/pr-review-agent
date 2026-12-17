@@ -64,6 +64,41 @@ def test_keep_ignores_any_body_the_verifier_sends():
     assert final["comments"][0]["body"] == "**Original.** Author wrote this."
 
 
+def test_merge_combines_evidence_across_files_without_changing_anchor():
+    author = _author(
+        "**Stale value.** Writer delays publication.", "**Stale value.** Reader races."
+    )
+    combined = "**Stale value.** Reader can run before the writer publishes."
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "Publication races with reads.",
+            "decisions": [
+                {"index": 0, "action": "drop"},
+                {"index": 1, "action": "keep", "merge_indices": [0], "body": combined},
+            ],
+        }
+    )
+    assert apply_edits.apply_edits(author, edits)["comments"] == [
+        {**author["comments"][1], "body": combined}
+    ]
+
+
+def test_merge_cannot_use_a_finding_from_another_finder():
+    author = _author("**First claim.** Evidence.", "**Second claim.** Evidence.")
+    author["comments"][1]["finder"] = "security"
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "One finding stands.",
+            "decisions": [
+                {"index": 0, "action": "keep", "merge_indices": [1]},
+                {"index": 1, "action": "drop"},
+            ],
+        }
+    )
+    with pytest.raises(ApplyError, match="invalid merge"):
+        apply_edits.apply_edits(author, edits)
+
+
 @pytest.mark.parametrize(
     "decision",
     [

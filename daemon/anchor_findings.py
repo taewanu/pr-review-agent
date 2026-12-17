@@ -196,9 +196,15 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
 
     Returns `(surface, finding)`. On INLINE the finding comes back with its
     `line`/`end_line` corrected to the quoted location; on FILE_LEVEL and BODY it
-    comes back untouched, since neither surface reads a line. Never anchors inline
+    comes back untouched, since neither surface needs a verified anchor. Never anchors inline
     on a guess, and never invents a line for the file-level comment either.
     """
+    if (
+        finding.get("finder") == "intent"
+        and finding.get("type") == "intent"
+        and finding.get("description_only") is True
+    ):
+        return BODY, finding
     path = finding.get("path", "")
     line = finding.get("line", 0)
     end_line = finding.get("end_line")

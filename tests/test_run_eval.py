@@ -8,8 +8,10 @@ spend tokens and are exercised by a real operator-triggered run, not here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,6 +116,72 @@ def test_no_review_runs_when_the_judge_cannot(monkeypatch, capsys, tmp_path):
     assert run_eval.main([]) == 2
     assert run_eval.main(["--check-judge"]) == 2
     assert "claude is not on PATH" in capsys.readouterr().err
+
+
+def test_pr561_baseline_scores_human_labels():
+    [fixture] = run_eval.load_fixtures(
+        REPO_ROOT / "eval/labeled_fixtures.jsonl", "sounds-abroad-561"
+    )
+    baseline = [{**f, "body": f["summary"], "delivery": "anchored"} for f in fixture["findings"]]
+    score = run_eval.score_labeled(fixture, baseline, list(range(1, 9)))
+    assert score["bugs_found"] == score["bugs_expected"] == 3
+    assert score["duplicate_count"] == score["overcall_count"] == 1
+    assert (
+        score["description_mismatches_found"] == score["description_mismatches_outside_note"] == 3
+    )
+    assert score["description_mismatches_in_note"] == score["unclassified_count"] == 0
+
+
+def test_labeled_rerun_scores_distinct_bugs_and_summary_delivery(monkeypatch, tmp_path, capsys):
+    _put_claude_on_path(monkeypatch, tmp_path / "bin")
+    manifest = REPO_ROOT / "eval/labeled_fixtures.jsonl"
+    [fixture] = run_eval.load_fixtures(manifest, "sounds-abroad-561")
+    matches = [1, 7, 8, 3, 5, 6, None]
+    findings = [
+        {
+            **label,
+            "body": label["summary"],
+            "delivery": "description_note" if label["id"] in (3, 5, 6) else "anchored",
+        }
+        for label in fixture["findings"]
+        if label["id"] in matches
+    ]
+    findings += [{"body": "An unrelated finding.", "delivery": "anchored"}]
+    payload = SimpleNamespace(
+        returncode=0, stdout=json.dumps({"matches": [1, 3, 5, 6, 7, 8, None]})
+    )
+    monkeypatch.setattr(run_eval.subprocess, "run", lambda *args, **kwargs: payload)
+    monkeypatch.setattr(
+        run_eval,
+        "run_review",
+        lambda _fixture: {
+            "ok": True,
+            "findings": findings,
+            "cost": None,
+            "tokens": 0,
+            "clone_holder": None,
+        },
+    )
+    out = tmp_path / "scores.json"
+    assert run_eval.main(["--fixtures", str(manifest), "--out", str(out)]) == 0
+    [result] = json.loads(out.read_text())["results"]
+    [score] = result["verdicts"]
+    assert result["mode"] == "labeled"
+    assert score["bugs_found"] == score["bugs_expected"] == 3
+    assert score["duplicate_count"] == score["overcall_count"] == 0
+    assert score["description_mismatches_in_note"] == 3
+    assert score["description_mismatches_outside_note"] == 0
+    assert score["unclassified_count"] == 1
+    assert "bugs=3/3 duplicates=0 overcalls=0" in capsys.readouterr().err
+
+
+def test_labeled_judge_excludes_invalid_matches(monkeypatch):
+    [fixture] = run_eval.load_fixtures(
+        REPO_ROOT / "eval/labeled_fixtures.jsonl", "sounds-abroad-561"
+    )
+    payload = SimpleNamespace(returncode=0, stdout='{"matches": [true]}')
+    monkeypatch.setattr(run_eval.subprocess, "run", lambda *args, **kwargs: payload)
+    assert run_eval.judge_labeled(fixture, [{"body": "A finding."}])["error"] is True
 
 
 def test_the_config_record_reads_dotenv_dials_the_way_review_pr_sh_does(tmp_path):
