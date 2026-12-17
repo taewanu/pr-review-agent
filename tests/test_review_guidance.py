@@ -68,7 +68,7 @@ def test_only_applicable_base_guidance_reaches_each_finder(base_repo, tmp_path, 
     load_start = dispatch.index("GUIDANCE_BASENAME=")
     load_end = dispatch.index("# Post (or reuse)", load_start)
     dispatch_start = dispatch.index('ORCH_RAW="$SCRATCH/')
-    dispatch_end = dispatch.index("# A bad orchestrator exit", dispatch_start)
+    dispatch_end = dispatch.index("\nrole_i=0\n", dispatch_start)
     shell = f"""
 set -euo pipefail
 SCRIPT_DIR=$1 SCRATCH=$2 BASE_OID=$3 DIFF_FILE=$4 REVIEW_HARNESS=$5
