@@ -1,9 +1,10 @@
-"""Tests for daemon/apply_edits.py — apply Editor decisions, gate, emit (#133)."""
+"""Tests for daemon/apply_edits.py — apply Verifier keep/drop decisions, gate, emit (#133, #353)."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,14 @@ def _author(*bodies: str) -> dict:
     return {
         "summary": "Two helpers renamed.",
         "comments": [
-            {"path": f"f{i}.py", "line": i + 1, "severity": "nit", "type": "polish", "body": b}
+            {
+                "path": f"f{i}.py",
+                "line": i + 1,
+                "severity": "nit",
+                "type": "polish",
+                "body": b,
+                "finder": "code",
+            }
             for i, b in enumerate(bodies)
         ],
     }
@@ -31,7 +39,7 @@ def _fence(obj: dict) -> str:
     return f"thinking out loud\n\n```json\n{json.dumps(obj)}\n```\n"
 
 
-# --- apply_edits: the three levers -------------------------------------------
+# --- apply_edits: keep or drop only ------------------------------------------
 
 
 def test_keep_carries_author_body_by_reference():
@@ -44,7 +52,7 @@ def test_keep_carries_author_body_by_reference():
     assert final["summary"] == "One finding stands."
 
 
-def test_keep_ignores_any_body_the_editor_sends():
+def test_keep_ignores_any_body_the_verifier_sends():
     author = _author("**Original.** Author wrote this.")
     edits = apply_edits.EditorPayload.model_validate(
         {
@@ -56,25 +64,24 @@ def test_keep_ignores_any_body_the_editor_sends():
     assert final["comments"][0]["body"] == "**Original.** Author wrote this."
 
 
-def test_rewrite_swaps_body_keeps_other_fields():
-    author = _author("**Vague.** Could break.")
-    edits = apply_edits.EditorPayload.model_validate(
-        {
-            "summary": "s",
-            "decisions": [
-                {"index": 0, "action": "rewrite", "body": "**Sharp.** It throws on null."}
-            ],
-        }
-    )
-    final = apply_edits.apply_edits(author, edits)
-    c = final["comments"][0]
-    assert c["body"] == "**Sharp.** It throws on null."
-    assert c["path"] == "f0.py" and c["line"] == 1 and c["severity"] == "nit"
+@pytest.mark.parametrize(
+    "decision",
+    [
+        {"index": 0, "action": "rewrite", "body": "**Sharp.** It throws on null."},
+        {"index": 0, "action": "rewrite"},
+    ],
+)
+def test_rewrite_action_is_schema_invalid(decision):
+    # #353: the Verifier output schema allows only keep and drop; rewrite is
+    # rejected even when a body is supplied.
+    with pytest.raises(ApplyError) as exc:
+        apply_edits._parse_edits(_fence({"summary": "s", "decisions": [decision]}))
+    assert exc.value.category == "edit-schema-invalid"
 
 
-def test_quote_rides_through_keep_and_rewrite_untouched():
-    # ADR 0018 boundary: the Editor names a decision by index and never touches
-    # `quote`, so it survives both keep and rewrite via the by-reference contract.
+def test_quote_and_finder_ride_through_keep_untouched():
+    # ADR 0018 boundary: the Verifier names a decision by index and never touches
+    # `quote` or `finder`, so they survive via the by-reference contract.
     author = {
         "summary": "s",
         "comments": [
@@ -85,36 +92,19 @@ def test_quote_rides_through_keep_and_rewrite_untouched():
                 "type": "polish",
                 "body": "**Keep.**",
                 "quote": "    keep_me = 1",
-            },
-            {
-                "path": "b.py",
-                "line": 2,
-                "severity": "nit",
-                "type": "polish",
-                "body": "**Rewrite.**",
-                "quote": "    rewrite_me = 2",
+                "finder": "code",
             },
         ],
     }
     edits = apply_edits.EditorPayload.model_validate(
-        {
-            "summary": "s",
-            "decisions": [
-                {"index": 0, "action": "keep"},
-                {"index": 1, "action": "rewrite", "body": "**Sharper.** Now clear."},
-            ],
-        }
+        {"summary": "s", "decisions": [{"index": 0, "action": "keep"}]}
     )
     final = apply_edits.apply_edits(author, edits)
     assert final["comments"][0]["quote"] == "    keep_me = 1"
-    assert final["comments"][1]["quote"] == "    rewrite_me = 2"
-    assert final["comments"][1]["body"] == "**Sharper.** Now clear."
+    assert final["comments"][0]["finder"] == "code"
 
 
-def test_verification_gap_rides_through_keep_and_rewrite_untouched():
-    # The Editor rewrites prose and never re-scores, so the reason behind a score
-    # has to reach the final payload with the score it explains (#302). A rewrite
-    # that dropped it would leave an 82 the results file cannot account for.
+def test_verification_gap_rides_through_keep_untouched():
     author = {
         "summary": "s",
         "comments": [
@@ -126,31 +116,16 @@ def test_verification_gap_rides_through_keep_and_rewrite_untouched():
                 "body": "**Keep.**",
                 "confidence": 72,
                 "verification_gap": "no caller reaching the branch",
-            },
-            {
-                "path": "b.py",
-                "line": 2,
-                "severity": "nit",
-                "type": "polish",
-                "body": "**Rewrite.**",
-                "confidence": 64,
-                "verification_gap": "the config path was outside the clone",
+                "finder": "code",
             },
         ],
     }
     edits = apply_edits.EditorPayload.model_validate(
-        {
-            "summary": "s",
-            "decisions": [
-                {"index": 0, "action": "keep"},
-                {"index": 1, "action": "rewrite", "body": "**Sharper.** Now clear."},
-            ],
-        }
+        {"summary": "s", "decisions": [{"index": 0, "action": "keep"}]}
     )
     final = apply_edits.apply_edits(author, edits)
     assert final["comments"][0]["verification_gap"] == "no caller reaching the branch"
-    assert final["comments"][1]["verification_gap"] == "the config path was outside the clone"
-    assert final["comments"][1]["confidence"] == 64
+    assert final["comments"][0]["confidence"] == 72
 
 
 def test_drop_omits_and_survivors_keep_order():
@@ -161,12 +136,12 @@ def test_drop_omits_and_survivors_keep_order():
             "decisions": [
                 {"index": 0, "action": "keep"},
                 {"index": 1, "action": "drop"},
-                {"index": 2, "action": "rewrite", "body": "**C2.** sharper"},
+                {"index": 2, "action": "keep"},
             ],
         }
     )
     final = apply_edits.apply_edits(author, edits)
-    assert [c["body"] for c in final["comments"]] == ["**A.** one", "**C2.** sharper"]
+    assert [c["body"] for c in final["comments"]] == ["**A.** one", "**C.** three"]
 
 
 def test_drop_prints_editor_drop_line_to_stderr(capsys):
@@ -198,6 +173,145 @@ def test_no_drop_prints_nothing(capsys):
     )
     apply_edits.apply_edits(author, edits)
     assert "editor-drop" not in capsys.readouterr().err
+
+
+# --- multi-batch Verifier decisions (per Finder type, #353) ------------------
+
+
+def test_multi_batch_merges_decisions_and_keeps_original_order():
+    author = {
+        "summary": "draft",
+        "comments": [
+            {
+                "path": "a.py",
+                "line": 10,
+                "severity": "important",
+                "type": "bug",
+                "body": "**Code A.** SQL injection.",
+                "finder": "code",
+            },
+            {
+                "path": "a.py",
+                "line": 10,
+                "severity": "important",
+                "type": "intent",
+                "body": "**Intent A.** PR says parameterized queries.",
+                "finder": "intent",
+            },
+            {
+                "path": "a.py",
+                "line": 10,
+                "severity": "important",
+                "type": "bug",
+                "body": "**Code duplicate.** SQL injection via f-string.",
+                "finder": "code",
+            },
+        ],
+    }
+    code_batch = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "SQL injection in `a.py`.",
+            "decisions": [
+                {"index": 0, "action": "keep"},
+                {"index": 2, "action": "drop"},
+            ],
+        }
+    )
+    intent_batch = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "PR description claims parameterized queries, but raw SQL runs.",
+            "decisions": [
+                {"index": 1, "action": "keep"},
+            ],
+        }
+    )
+    final = apply_edits.apply_edits(author, [code_batch, intent_batch])
+    assert [(c["finder"], c["body"]) for c in final["comments"]] == [
+        ("code", "**Code A.** SQL injection."),
+        ("intent", "**Intent A.** PR says parameterized queries."),
+    ]
+    assert "SQL injection in `a.py`." in final["summary"]
+    assert "PR description claims parameterized queries" in final["summary"]
+
+
+def test_multi_batch_summary_prefers_batches_with_survivors():
+    author = _author("**Code A.** one", "**Intent B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
+    code_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "Real bug in `f0.py`.", "decisions": [{"index": 0, "action": "keep"}]}
+    )
+    intent_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "Clean review.", "decisions": [{"index": 1, "action": "drop"}]}
+    )
+    final = apply_edits.apply_edits(author, [code_batch, intent_batch])
+    assert final["summary"] == "Real bug in `f0.py`."
+
+
+def test_multi_batch_summary_falls_back_when_all_dropped():
+    author = _author("**Code A.** one", "**Intent B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
+    code_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "No findings survive.", "decisions": [{"index": 0, "action": "drop"}]}
+    )
+    intent_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "Intent clean.", "decisions": [{"index": 1, "action": "drop"}]}
+    )
+    final = apply_edits.apply_edits(author, [code_batch, intent_batch])
+    assert final["comments"] == []
+    assert final["summary"] == "No findings survive."
+
+
+def test_multi_batch_rejects_decisions_crossing_finder_boundaries():
+    # A Verifier batch for `code` must only decide `code` indices; returning an
+    # `intent` index even when global coverage matches is an error.
+    author = _author("**Code A.** one", "**Code B.** two", "**Intent C.** three")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "code"
+    author["comments"][2]["finder"] = "intent"
+    # Swapped/mixed indices across batches: [0, 2] and [1] still cover [0, 1, 2]
+    # globally, but each batch crossed into the other Finder's indices.
+    bad_code_batch = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "s1",
+            "decisions": [{"index": 0, "action": "keep"}, {"index": 2, "action": "drop"}],
+        }
+    )
+    bad_intent_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "s2", "decisions": [{"index": 1, "action": "keep"}]}
+    )
+    with pytest.raises(ApplyError) as exc:
+        apply_edits.apply_edits(author, [bad_code_batch, bad_intent_batch])
+    assert exc.value.category == "edit-coverage"
+
+
+def test_multi_batch_rejects_swapped_finder_batches():
+    author = _author("**Code A.** one", "**Intent B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
+    intent_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "s2", "decisions": [{"index": 1, "action": "keep"}]}
+    )
+    code_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "s1", "decisions": [{"index": 0, "action": "keep"}]}
+    )
+    with pytest.raises(ApplyError) as exc:
+        apply_edits.apply_edits(author, [intent_batch, code_batch])
+    assert exc.value.category == "edit-coverage"
+
+
+def test_multi_batch_duplicate_index_across_batches_is_coverage_error():
+    author = _author("**A.** one", "**B.** two")
+    b1 = apply_edits.EditorPayload.model_validate(
+        {"summary": "s1", "decisions": [{"index": 0, "action": "keep"}]}
+    )
+    b2 = apply_edits.EditorPayload.model_validate(
+        {"summary": "s2", "decisions": [{"index": 0, "action": "drop"}]}
+    )
+    with pytest.raises(ApplyError) as exc:
+        apply_edits.apply_edits(author, [b1, b2])
+    assert exc.value.category == "edit-coverage"
 
 
 # --- coverage and schema -----------------------------------------------------
@@ -236,14 +350,6 @@ def test_out_of_range_index_is_a_coverage_error():
     assert exc.value.category == "edit-coverage"
 
 
-def test_rewrite_without_body_is_schema_invalid():
-    with pytest.raises(ApplyError) as exc:
-        apply_edits._parse_edits(
-            _fence({"summary": "s", "decisions": [{"index": 0, "action": "rewrite"}]})
-        )
-    assert exc.value.category == "edit-schema-invalid"
-
-
 def test_no_fence_is_edit_no_fence():
     with pytest.raises(ApplyError) as exc:
         apply_edits._parse_edits("just prose, no fence")
@@ -260,49 +366,41 @@ def test_bad_json_is_edit_parse_error():
 
 
 def test_finalize_applies_and_gates_clean(capsys):
-    author = _author("**Vague.** Could break.")
+    author = _author("**Sharp.** It throws on null.")
     edits = _fence(
         {
             "summary": "One finding stands.",
-            "decisions": [
-                {"index": 0, "action": "rewrite", "body": "**Sharp.** It throws on null."}
-            ],
+            "decisions": [{"index": 0, "action": "keep"}],
         }
     )
     final = apply_edits.finalize(author, edits)
     assert final["comments"][0]["body"] == "**Sharp.** It throws on null."
-    # The downgrade warns only on a miss; clean text must stay silent, or a gate
-    # that warned on every payload would still pass this suite.
     assert "voice-warning" not in capsys.readouterr().err
 
 
-def test_finalize_posts_despite_cosmetic_voice_miss_in_rewrite(capsys):
+def test_finalize_posts_despite_cosmetic_voice_miss_in_summary(capsys):
     # A cosmetic voice miss (em dash) must not discard a review that found a real
     # bug; it posts with a stderr warning instead. Style is polished, not gated.
-    author = _author("**Vague.** Could break.")
+    author = _author("**Sharp.** It throws on null.")
     edits = _fence(
         {
-            "summary": "s",
-            "decisions": [
-                {"index": 0, "action": "rewrite", "body": "**Sharp.** It breaks — here."}
-            ],
+            "summary": "One bug — check the null path.",
+            "decisions": [{"index": 0, "action": "keep"}],
         }
     )
     final = apply_edits.finalize(author, edits)
-    assert final["comments"][0]["body"] == "**Sharp.** It breaks — here."
+    assert final["summary"] == "One bug — check the null path."
     assert "voice-warning" in capsys.readouterr().err
 
 
-def test_finalize_gate_rejects_fidelity_corruption_keeps_failing(capsys):
-    # Corruption (HTML-escaped char) malforms what the reader sees, so it stays
-    # fail-closed even as cosmetic misses are downgraded to warnings.
-    author = _author("**Vague.** Could break.")
+def test_finalize_gate_rejects_fidelity_corruption_keeps_failing():
+    # Corruption (HTML-escaped char) in the emitted summary malforms what the
+    # reader sees, so it stays fail-closed even as cosmetic misses warn.
+    author = _author("**Sharp.** It throws on null.")
     edits = _fence(
         {
-            "summary": "s",
-            "decisions": [
-                {"index": 0, "action": "rewrite", "body": "**Cover `a &lt;= b`.** Untested."}
-            ],
+            "summary": "Cover `a &lt;= b` before merge.",
+            "decisions": [{"index": 0, "action": "keep"}],
         }
     )
     with pytest.raises(ApplyError) as exc:
@@ -310,17 +408,35 @@ def test_finalize_gate_rejects_fidelity_corruption_keeps_failing(capsys):
     assert exc.value.category == "edit-fidelity"
 
 
+def test_finalize_allows_literal_html_entity_in_verbatim_kept_body():
+    # Kept bodies are passed through verbatim from the author payload (never
+    # re-emitted by the Verifier), so quoting an HTML entity in a kept finding
+    # must not fail edit-fidelity or undo a Verifier drop via fallback.
+    author = _author(
+        "**Unescaped entity.** Template emits literal &amp; instead of escaping.",
+        "**Weak finding.** Should stay dropped.",
+    )
+    edits = _fence(
+        {
+            "summary": "One escaping bug in `f0.py`.",
+            "decisions": [
+                {"index": 0, "action": "keep"},
+                {"index": 1, "action": "drop"},
+            ],
+        }
+    )
+    final = apply_edits.finalize(author, edits)
+    assert len(final["comments"]) == 1
+    assert "&amp;" in final["comments"][0]["body"]
+
+
 def test_finalize_no_edits_is_identity_and_skips_fidelity():
-    # Zero-finding skip path: author body with an escaped entity is NOT re-emitted
-    # by an Editor, so fidelity is off here and the author payload passes through.
     author = {"summary": "Looks clean.", "comments": []}
     final = apply_edits.finalize(author, None)
     assert final == author
 
 
 def test_finalize_no_edits_posts_despite_summary_voice_miss(capsys):
-    # Even on the zero-edit path, a cosmetic summary miss warns rather than fails:
-    # the review still posts. (No findings here, but the gate must not raise.)
     author = {"summary": "This change is risky.", "comments": []}
     final = apply_edits.finalize(author, None)
     assert final == author
@@ -350,8 +466,6 @@ def test_append_truncation_note_plural():
 
 
 def test_append_truncation_note_makes_no_severity_claim():
-    # The dropped tail can be important when a PR exceeds the cap in important
-    # findings, so the note must not call the omitted findings low-severity (#194).
     payload = {"summary": "Clean diff.", "comments": []}
     result = apply_edits.append_truncation_note(payload, 12)
     assert "severity" not in result["summary"]
@@ -364,9 +478,6 @@ def test_append_truncation_note_does_not_mutate_the_comments():
 
 
 def test_append_truncation_note_skips_the_voice_gate():
-    # The note is fixed chrome appended after finalize()'s gate already ran, so
-    # a payload that would otherwise fail the gate (e.g. a forbidden opener) is
-    # untouched here; this function only appends, it never re-validates.
     payload = {"summary": "This change is risky.", "comments": []}
     result = apply_edits.append_truncation_note(payload, 3)
     assert result["summary"].startswith("This change is risky.")
@@ -380,40 +491,51 @@ def test_append_editor_bypass_note_marks_the_summary():
     payload = {"summary": "Two helpers renamed.", "comments": []}
     result = apply_edits.append_editor_bypass_note(payload)
     assert result["summary"].startswith("Two helpers renamed.\n\n")
-    # A reader must be able to tell a bypassed review from a clean one.
     assert "editorial" in result["summary"].lower()
 
 
 def test_append_editor_bypass_note_is_voice_clean():
-    # Appended after the gate, so it is hand-kept em-dash-free like the other note.
     result = apply_edits.append_editor_bypass_note({"summary": "s", "comments": []})
     assert "—" not in result["summary"]
 
 
-# --- main(): the post-author fallback ----------------------------------------
-
-import subprocess  # noqa: E402
+# --- main(): single, multi-batch, and post-author fallback -------------------
 
 
 def _miscounting_edits(n: int) -> str:
-    """Editor output with one decision too many: covers 0..n instead of 0..n-1.
-
-    This is the #258 failure: a phantom decision shifts the coverage set past the
-    draft, and apply_edits rejects the whole batch as edit-coverage.
-    """
     decisions = [{"index": i, "action": "keep"} for i in range(n + 1)]
     return _fence({"summary": "reconciled", "decisions": decisions})
 
 
-def _run_main(tmp_path: Path, author: dict, edits_raw: str | None, *flags: str):
+def _run_main(
+    tmp_path: Path, author: dict, edits_raw: str | list[str] | None, *flags: str
+) -> subprocess.CompletedProcess[str]:
     author_path = tmp_path / "author.json"
     author_path.write_text(json.dumps(author))
     argv = ["python3", str(APPLY_PATH), "--author", str(author_path), *flags]
-    if edits_raw is not None:
+    if isinstance(edits_raw, str):
         edits_path = tmp_path / "edits.txt"
         edits_path.write_text(edits_raw)
         argv += ["--edits", str(edits_path)]
+    elif isinstance(edits_raw, list):
+        for i, raw in enumerate(edits_raw):
+            edits_path = tmp_path / f"edits-{i}.txt"
+            edits_path.write_text(raw)
+            argv += ["--edits", str(edits_path)]
     return subprocess.run(argv, capture_output=True, text=True)
+
+
+def test_main_accepts_multiple_edits_flags(tmp_path):
+    author = _author("**A.** one", "**B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
+    e0 = _fence({"summary": "Bug A.", "decisions": [{"index": 0, "action": "keep"}]})
+    e1 = _fence({"summary": "Bug B.", "decisions": [{"index": 1, "action": "drop"}]})
+    result = _run_main(tmp_path, author, [e0, e1])
+    assert result.returncode == 0, result.stderr
+    posted = json.loads(result.stdout)
+    assert [c["body"] for c in posted["comments"]] == ["**A.** one"]
+    assert posted["summary"] == "Bug A."
 
 
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):
@@ -421,12 +543,8 @@ def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path
     result = _run_main(tmp_path, author, _miscounting_edits(2), "--on-editor-error", "post-author")
     assert result.returncode == 0, result.stderr
     posted = json.loads(result.stdout)
-    # The author bodies survive unchanged: this is a full bypass, not a partial
-    # apply of the miscounted decisions onto the wrong findings.
     assert [c["body"] for c in posted["comments"]] == ["**A.** one", "**B.** two"]
     assert "editorial" in posted["summary"].lower()
-    # The internal category is logged to stderr for the operator, never leaked
-    # into the summary a PR author reads.
     assert "warning=editor-bypassed category=edit-coverage" in result.stderr
     assert "edit-coverage" not in posted["summary"]
 
@@ -439,12 +557,8 @@ def test_discard_is_the_default_and_still_fails(tmp_path):
 
 
 def test_post_author_fallback_composes_with_the_voice_warning(tmp_path):
-    # The fallback re-gates the author draft with fidelity off, so a cosmetic
-    # voice miss warns and still posts (the same fail-open the zero-finding skip
-    # gets). The bug the editor would have caught was real, so a style slip is no
-    # reason to now discard it. Both the voice warning and the bypass note appear.
     author = {
-        "summary": "This change is risky.",  # forbidden opener: a voice miss, not a hard fail
+        "summary": "This change is risky.",
         "comments": [{"path": "a.py", "line": 1, "severity": "nit", "type": "polish", "body": "b"}],
     }
     result = _run_main(tmp_path, author, _miscounting_edits(1), "--on-editor-error", "post-author")

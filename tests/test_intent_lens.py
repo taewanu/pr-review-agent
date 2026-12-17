@@ -57,7 +57,7 @@ def _routing_source() -> str:
 
 
 def _intent_setup_source(source: str) -> str:
-    return source[source.index("build_intent_file()") : source.index("EDIT_RAW_FILE=")] + (
+    return source[source.index("build_intent_file()") : source.index("PAYLOAD_FILE=")] + (
         _routing_source()
     )
 
@@ -138,7 +138,6 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     SCRATCH="$(make_clone_dir pr-review-test)"
     trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
-    EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
     NUMBERED_BASENAME=diff.txt
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
@@ -159,6 +158,7 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
           ;;
         review-agent-editor)
           [[ "$3" != "$PWD/"* && "$3" == /tmp/* ]] || return 1
+          [[ "$4" != "$PWD/"* && "$4" == /tmp/* ]] || return 1
           if grep -rF private-pr-description .; then
             return 1
           elif [[ "$?" -ne 1 ]]; then
@@ -183,9 +183,8 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     for finding_type in bug intent; do
       jq -n --arg type "$finding_type" \
         '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
-      rm -f "$EDIT_RAW_FILE"
       {editor}
-      [[ "$(<"$EDIT_RAW_FILE")" == decisions ]]
+      [[ "$(<"$INTENT_DIR/.pr-review-edit-raw-0.txt")" == decisions ]]
     done
     """
     result = subprocess.run(
@@ -324,5 +323,5 @@ def test_intent_file_carries_the_commit_messages_rung():
 def test_editor_verifies_intent_findings_against_the_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
     assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
-        "the editor's drop rule would delete every intent finding (ADR 0035)"
+        "the Verifier's drop rule would delete every intent finding (ADR 0035)"
     )
