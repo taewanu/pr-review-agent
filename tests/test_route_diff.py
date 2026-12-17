@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -369,9 +370,11 @@ def test_semgrep_reports_rules_for_surviving_changed_files(tmp_path, monkeypatch
     (tmp_path / "-option.py").touch()
     (tmp_path / "not-changed.py").touch()
     (tmp_path / "symlink.py").symlink_to(tmp_path / "not-changed.py")
+    binary = str(tmp_path / "bin" / "semgrep")
+    monkeypatch.setattr(route_diff, "_resolve_semgrep_binary", lambda: binary)
 
     def run(args, **kwargs):
-        assert args[:5] == ["semgrep", "--config", "p/security-audit", "--json", "--quiet"]
+        assert args[:5] == [binary, "--config", "p/security-audit", "--json", "--quiet"]
         assert "--disable-nosem" in args[: args.index("--")]
         assert args[args.index("--") + 1 :] == ["./working file.py", "./-option.py"]
         assert kwargs["cwd"] == tmp_path
@@ -399,6 +402,7 @@ def test_semgrep_errors_disable_the_signal_without_aborting(
     tmp_path, monkeypatch, capsys, failure, warning
 ):
     (tmp_path / "main.py").touch()
+    monkeypatch.setattr(route_diff, "_resolve_semgrep_binary", lambda: "/usr/local/bin/semgrep")
 
     def run(*args, **kwargs):
         if isinstance(failure, Exception):
@@ -410,6 +414,46 @@ def test_semgrep_errors_disable_the_signal_without_aborting(
     assert result["semgrep_findings"] == []
     assert result["run_security_finder"] is False
     assert warning in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("executable_locations", "expected"),
+    [
+        (("sibling", "venv", "path"), ["sibling"]),
+        (("venv", "path"), ["venv"]),
+        (("path",), ["path"]),
+        ((), []),
+    ],
+)
+def test_semgrep_uses_installed_binary_in_preference_order(
+    tmp_path, monkeypatch, capsys, executable_locations, expected
+):
+    operator_checkout = tmp_path / "operator"
+    monkeypatch.setattr(route_diff, "__file__", str(operator_checkout / "daemon/route_diff.py"))
+    python_bin = tmp_path / "active-env/bin/python"
+    monkeypatch.setattr(sys, "executable", str(python_bin))
+    locations = {
+        "sibling": python_bin.parent,
+        "venv": operator_checkout / ".venv/bin",
+        "path": tmp_path / "path",
+    }
+    monkeypatch.setenv("PATH", str(locations["path"]))
+
+    for location, directory in locations.items():
+        directory.mkdir(parents=True)
+        binary = directory / "semgrep"
+        binary.write_text(
+            "#!/bin/sh\nprintf '%s' '" + json.dumps({"results": [{"check_id": location}]}) + "'\n"
+        )
+        if location in executable_locations:
+            binary.chmod(0o755)
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "main.py").touch()
+    assert route_diff.find_semgrep_risks(["main.py"], scratch) == expected
+    if not expected:
+        assert "executable not found" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("paths", [(), ("deleted.py",), ("auth.py",), ("README.md",)])
@@ -431,14 +475,17 @@ def test_route_cli_scans_the_checkout_with_config_from_env_or_cli(
     (tmp_path / "main.py").touch()
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(_diff("main.py"))
-    semgrep = tmp_path / "semgrep"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.symlink_to(sys.executable)
+    semgrep = fake_bin / "semgrep"
     semgrep.write_text(
         '#!/bin/sh\ntest -f ./main.py || exit 2\nprintf \'{"results":[{"check_id":"%s"}]}\' "$2"\n'
     )
     semgrep.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     monkeypatch.setenv("SEMGREP_CONFIG", "p/test-env")
-    args = ["python3", str(MODULE_PATH), "route", str(diff_file), "--repo-dir", str(tmp_path)]
+    args = [str(python), str(MODULE_PATH), "route", str(diff_file), "--repo-dir", str(tmp_path)]
     if cli_override:
         args += ["--semgrep-config", "p/test-cli"]
     result = subprocess.run(args, capture_output=True, text=True, check=True)
