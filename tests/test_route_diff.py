@@ -326,6 +326,11 @@ def test_routes_paths_to_security_finder():
     assert result["code_finder_models"] == 2
 
 
+@pytest.mark.parametrize("path", ["src/TLSConfig.java", "src/JWTFilter.java"])
+def test_risky_paths_recognize_acronym_prefixes(path):
+    assert route_diff.find_risky_paths([path, "src/HTTPConfig.java"]) == [path]
+
+
 def test_risky_patterns_only_come_from_added_lines():
     diff = _diff("eval(example).py").replace(
         "-old\n+new",

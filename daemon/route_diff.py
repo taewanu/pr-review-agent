@@ -133,7 +133,10 @@ def find_risky_paths(paths: list[str]) -> list[str]:
     for path in paths:
         normalized = path.lower()
         filename = normalized.rsplit("/", 1)[-1]
-        words = re.split(r"[/._ -]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", path).lower())
+        words = [
+            word.lower()
+            for word in re.split(r"[/._ -]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", path)
+        ]
         if (
             "/.github/workflows/" in f"/{normalized}"
             or filename in RISKY_PATH_NAMES
