@@ -712,12 +712,26 @@ agent_body() {
   awk 'done { print; next } NR > 1 && $0 == "---" { done = 1 }' "$1"
 }
 
+# review_guide_section <heading>
+review_guide_section() {
+  local guide section
+  guide="$(dirname "${BASH_SOURCE[0]}")/../docs/review-guide.md"
+  if ! section="$(awk -v heading="## $1" '
+    /^## / { in_section = ($0 == heading) }
+    in_section && $0 == heading { count++; print; next }
+    in_section { print; if ($0 ~ /[^[:space:]]/) body = 1 }
+    END { if (count != 1 || !body) exit 1 }
+  ' "$guide")"; then
+    log_err "review guide ${guide}: expected one nonempty '$1' section"
+    return 1
+  fi
+  printf '%s\n' "$section"
+}
+
 # agent_definition <agent-file>
-# Prints one agent file as the `{<name>: {description, prompt, tools}}` entry
-# `claude --agents` takes, or logs where the file breaks the shape agent_fields
-# reads and fails.
+# Renders the agent definition with the Finder's section from the operator's guide.
 agent_definition() {
-  local fields name description tools
+  local fields name description tools prompt heading section
   if ! fields="$(agent_fields "$1")"; then
     log_err "agent definition ${fields}"
     return 1
@@ -727,8 +741,18 @@ agent_definition() {
     IFS= read -r description
     IFS= read -r tools
   } <<<"$fields"
+  prompt="$(agent_body "$1")" || return 1
+  case "$name" in
+    review-agent-code) heading=Code ;;
+    review-agent-intent) heading=Intent ;;
+    *) heading="" ;;
+  esac
+  if [[ -n "$heading" ]]; then
+    section="$(review_guide_section "$heading")" || return 1
+    prompt+=$'\n\n'"$section"
+  fi
   jq -n --arg name "$name" --arg description "$description" --arg tools "$tools" \
-    --arg prompt "$(agent_body "$1")" \
+    --arg prompt "$prompt" \
     '{($name): {description: $description, prompt: $prompt,
       tools: ($tools | split(",") | map(gsub("^\\s+|\\s+$"; "")))}}'
 }
@@ -843,17 +867,17 @@ physical_path() {
 }
 
 # agent_system_prompt <agent-name> <out>
-# Writes the body of this checkout's .claude/agents/<agent-name>.md to <out> as
-# a directly-prompted agent's system prompt, or logs why it cannot and fails.
+# Writes this checkout's rendered agent prompt to <out> for a direct call.
 agent_system_prompt() {
-  local agent_file
+  local agent_file definition prompt
   agent_file="$(dirname "${BASH_SOURCE[0]}")/../.claude/agents/${1}.md"
   if [[ ! -r "$agent_file" ]]; then
     log_err "run_agent: no agent definition '${1}'"
     return 1
   fi
-  agent_definition "$agent_file" >/dev/null || return 1
-  write_run_file "$2" "$(agent_body "$agent_file")"
+  definition="$(agent_definition "$agent_file")" || return 1
+  prompt="$(jq -r '.[].prompt' <<<"$definition")" || return 1
+  write_run_file "$2" "$prompt"
 }
 
 # run_agent <mode> <timeout-secs> <prompt-file> <raw-out> <phase> [agent-name]
@@ -869,8 +893,8 @@ agent_system_prompt() {
 #
 # <mode> says what the agent may do:
 #   read-only    inspect the clone and answer in its final message, with the body
-#                of this checkout's .claude/agents/<agent-name>.md as its system
-#                prompt (written to <raw-out>.system.md).
+#                of this checkout's .claude/agents/<agent-name>.md and any
+#                matching guide section as its system prompt (<raw-out>.system.md).
 #
 # Every definition comes from this checkout, never the clone, because the clone
 # holds the PR head and its author controls it.

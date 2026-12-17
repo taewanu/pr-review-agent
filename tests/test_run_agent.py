@@ -311,6 +311,29 @@ def test_read_only_system_prompt_is_the_daemon_definitions_body(tmp_path, script
     assert system.strip() == _definition(AGENTS / f"{agent}.md")[1].strip()
 
 
+@pytest.mark.parametrize("role", ["code", "intent"])
+def test_claude_finder_uses_only_its_daemon_definition_and_guide_section(tmp_path, role):
+    agent = f"review-agent-{role}"
+    clone = clone_dir(tmp_path)
+    planted = clone / ".claude" / "agents" / f"{agent}.md"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("---\nname: planted\n---\nPLANTED INSTRUCTIONS\n")
+    guide = REPO_ROOT / "docs" / "review-guide.md"
+    planted_guide = clone / guide.relative_to(REPO_ROOT)
+    planted_guide.parent.mkdir()
+    planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
+
+    run = run_agent(tmp_path, "read-only", agent=agent)
+    assert run.rc == 0, run.stderr
+    system = _flag_value(run.argv, "--append-system-prompt-file").read_text()
+    guide_sections = {
+        section.splitlines()[0]: f"## {section.strip()}"
+        for section in guide.read_text().split("\n## ")[1:]
+    }
+    _, body = _definition(AGENTS / f"{agent}.md")
+    assert system.strip() == f"{body.strip()}\n\n{guide_sections[role.title()]}"
+
+
 def test_definition_file_replaces_a_directory_left_at_its_path(tmp_path):
     # Reserved names are cleared once after the checkout, but an earlier agent
     # in the same review can still create one.
