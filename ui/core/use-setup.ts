@@ -8,7 +8,17 @@ import {
   writeDraft,
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
-import { harnesses, saveArguments, type Settings } from '../domain/setup.js';
+import {
+  changeHarness,
+  isHarness,
+  saveArguments,
+  type Effort,
+  type Harness,
+  type Settings,
+} from '../domain/setup.js';
+
+type SetupScreen =
+  'summary' | 'harness' | 'effort' | 'model' | 'council' | 'models' | 'confirm' | 'saving' | 'done';
 
 export function useSetup() {
   const [configuration] = useState(() => {
@@ -24,10 +34,10 @@ export function useSetup() {
   });
   const [draft] = useState(readDraft);
   const [settings, setSettings] = useState<Settings>(draft ?? configuration.settings);
-  const [screen, setScreen] = useState('summary');
+  const [screen, setScreen] = useState<SetupScreen>('summary');
   const [notice, setNotice] = useState(
     configuration.error ||
-      (!harnesses.includes(configuration.settings.harness)
+      (!isHarness(configuration.settings.harness)
         ? 'The saved CLI is invalid. Choose a supported CLI to repair it.'
         : '') ||
       (draft
@@ -54,7 +64,15 @@ export function useSetup() {
       }
   }, [settings, saved, configuration.settings]);
   useEffect(() => () => operation.current?.abort(), []);
-  const update = (field: keyof Settings, value: string) => {
+  const selectHarness = (harness: Harness) => {
+    setSettings((s) => changeHarness(s, harness));
+    setScreen('summary');
+  };
+  const selectEffort = (effort: Effort) => {
+    setSettings((s) => ({ ...s, effort }));
+    setScreen('summary');
+  };
+  const update = (field: 'model' | 'council', value: string) => {
     setSettings((s) => ({ ...s, [field]: value }));
     setScreen('summary');
   };
@@ -130,13 +148,14 @@ export function useSetup() {
   };
   return {
     settings,
-    setSettings,
     screen,
     setScreen,
     notice,
     setNotice,
     models,
     busy,
+    selectHarness,
+    selectEffort,
     update,
     discover,
     save,

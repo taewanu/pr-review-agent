@@ -1,18 +1,21 @@
-import React from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Field, Menu, Panel } from '../components/primitives.js';
 import { useSetup } from '../core/use-setup.js';
+import { efforts, harnesses } from '../domain/setup.js';
+
+type SummaryChoice = 'harness' | 'model' | 'effort' | 'council' | 'confirm' | 'discover' | 'back';
 
 export function Setup({ onBack }: { onBack: () => void }) {
   const {
     settings,
-    setSettings,
     screen,
     setScreen,
     notice,
     setNotice,
     models,
     busy,
+    selectHarness,
+    selectEffort,
     update,
     discover,
     save,
@@ -45,7 +48,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </Text>
       )}
       {!busy && screen === 'summary' && (
-        <Menu
+        <Menu<SummaryChoice>
           onSelect={(value) => {
             setNotice('Changes stay in a draft until you save.');
             if (value === 'back') onBack();
@@ -56,7 +59,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
             { label: 'Change CLI', value: 'harness' },
             { label: 'Change model', value: 'model' },
             ...(settings.harness !== 'claude'
-              ? [{ label: 'Discover available models', value: 'discover' }]
+              ? [{ label: 'Discover available models', value: 'discover' } as const]
               : []),
             { label: 'Change effort', value: 'effort' },
             { label: 'Change Code Finder council', value: 'council' },
@@ -67,26 +70,19 @@ export function Setup({ onBack }: { onBack: () => void }) {
       )}
       {!busy && screen === 'harness' && (
         <Menu
-          items={['claude', 'codex', 'agy'].map((value) => ({ label: value, value }))}
-          initial={['claude', 'codex', 'agy'].indexOf(settings.harness)}
-          onSelect={(value) => {
-            setSettings((s) => ({
-              ...s,
-              harness: value,
-              model: value === s.harness ? s.model : '',
-            }));
-            setScreen('summary');
-          }}
+          items={harnesses.map((value) => ({ label: value, value }))}
+          initial={harnesses.findIndex((value) => value === settings.harness)}
+          onSelect={selectHarness}
         />
       )}
       {!busy && screen === 'effort' && (
         <Menu
-          items={['low', 'medium', 'high', 'xhigh', 'max'].map((value) => ({
+          items={efforts.map((value) => ({
             label: value,
             value,
           }))}
-          initial={['low', 'medium', 'high', 'xhigh', 'max'].indexOf(settings.effort)}
-          onSelect={(value) => update('effort', value)}
+          initial={efforts.findIndex((value) => value === settings.effort)}
+          onSelect={selectEffort}
         />
       )}
       {!busy && screen === 'model' && (

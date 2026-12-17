@@ -37,12 +37,12 @@ await unmount();
 saveConfig('claude', 'newer');
 await mount();
 assert.equal(current.settings.model, 'newer', 'a no-edit visit cannot shadow newer settings');
-await act(async () => current.update('effort', 'low'));
+await act(async () => current.selectEffort('low'));
 assert.equal(drafts().length, 1);
 await unmount();
 await mount();
 assert.equal(current.settings.effort, 'low', 'accepted edits resume');
-await act(async () => current.update('effort', 'high'));
+await act(async () => current.selectEffort('high'));
 assert.equal(drafts().length, 0, 'reverting edits removes the stale draft');
 await unmount();
 
@@ -62,15 +62,15 @@ assert.match(current.notice, /invalid/);
 assert.equal(current.settings.model, 'old-model');
 assert.equal(current.settings.effort, 'medium');
 assert.equal(current.settings.council, 'claude:kept-council');
-await act(async () => current.update('effort', 'low'));
+await act(async () => current.selectEffort('low'));
 await unmount();
 await mount();
 assert.equal(current.settings.harness, 'invalid-cli');
 assert.equal(current.settings.effort, 'low', 'partial repairs must resume before the CLI is fixed');
 assert.equal(current.settings.council, 'claude:kept-council');
-await act(async () =>
-  current.setSettings({ ...current.settings, harness: 'codex', model: 'repaired' }),
-);
+await act(async () => current.selectHarness('codex'));
+assert.equal(current.settings.model, '', 'switching CLI clears the old CLI’s model');
+await act(async () => current.update('model', 'repaired'));
 await act(async () => current.save(false));
 assert.equal(
   current.screen,

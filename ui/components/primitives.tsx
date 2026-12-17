@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Box, Text, useInput, useStdout } from 'ink';
 
 export function useTerminalSize() {
@@ -17,7 +17,7 @@ export function useTerminalSize() {
   return { columns, rows };
 }
 
-export function Panel({ title, children }: { title: string; children: React.ReactNode }) {
+export function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
       <Text bold color="cyan" wrap="truncate-end">
@@ -28,13 +28,13 @@ export function Panel({ title, children }: { title: string; children: React.Reac
   );
 }
 
-export function Menu({
+export function Menu<Value extends string>({
   items,
   onSelect,
   initial = 0,
 }: {
-  items: { label: string; value: string; hint?: string }[];
-  onSelect: (value: string) => void;
+  items: readonly { label: string; value: Value; hint?: string }[];
+  onSelect: (value: NoInfer<Value>) => void;
   initial?: number;
 }) {
   const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
