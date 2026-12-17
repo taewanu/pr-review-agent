@@ -395,9 +395,9 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     assert "model-one" not in prompt
     assert "model-two" not in prompt
     assert "Second model's summary." not in prompt
-    candidates = json.loads(
-        prompt.split("=== CANDIDATE FINDINGS (keep or drop only) ===\n")[1].split("\n\n===")[0]
-    )["comments"]
+    candidates = json.loads(prompt.split("=== CANDIDATE FINDINGS ===\n")[1].split("\n\n===")[0])[
+        "comments"
+    ]
     assert [c["finder"] for c in candidates] == ["code"] * 3
     assert candidates[0]["body"] == candidates[1]["body"]
     assert [c["line"] for c in candidates] == [42, 42, 43]

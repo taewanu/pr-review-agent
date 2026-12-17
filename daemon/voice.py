@@ -236,13 +236,10 @@ def check_payload(summary: str, bodies: list[str]) -> list[str]:
     """Return the cosmetic voice violations for a final review payload.
 
     The two-artifact convenience for the review path: the SUMMARY plus each
-    INLINE_COMMENT body, each validated under its own artifact rule set. Both
-    `extract_json.py` (author parse) and `apply_edits.py` (post-Editor gate) call
-    this so the review rules live in one place.
+    INLINE_COMMENT body, each validated under its own artifact rule set.
 
     Reserialization corruption is not checked here; `fidelity_violations` owns that
-    rule, and the post-Editor gate routes it there separately so a corruption
-    fails the review while a cosmetic miss only warns.
+    rule.
     """
     violations = check_artifact(SUMMARY, summary, label="summary")
     for i, body in enumerate(bodies):
@@ -253,14 +250,8 @@ def check_payload(summary: str, bodies: list[str]) -> list[str]:
 def fidelity_violations(summary: str, bodies: list[str]) -> list[str]:
     """Return only the reserialization-corruption violations for a final payload.
 
-    The subset of check_payload that signals a genuinely broken payload (an
-    Editor that HTML-escaped a character or wrote a literal backslash-n for a
-    newline, #133) rather than a cosmetic voice miss (a forbidden opener, an em
-    dash, a bullet count). The post-Editor gate fails the review on these but
-    only warns on the cosmetic rest: a review that correctly found a real bug
-    must not be discarded because its summary opens with "The" — style is a thing
-    to polish, not a gate that drops findings. Corruption is different: it means
-    the text the reader would see is malformed, so it stays fail-closed.
+    A reserialization corruption malforms what the reader sees: for example,
+    an HTML-escaped character or a literal backslash-n instead of a newline.
     """
     out = []
     for label, text in [

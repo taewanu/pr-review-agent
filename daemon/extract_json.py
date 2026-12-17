@@ -185,9 +185,7 @@ def _drop_low_confidence(payload: ReviewPayload) -> None:
 def _validate_style(payload: ReviewPayload) -> None:
     """Post-hoc voice checks. Routes through ADR 0005 as a system failure.
 
-    Shared rules live in voice.py (ADR 0010); voice.check_payload applies the
-    summary-vs-body split once so the author parse and the post-Editor gate
-    (apply_edits.py) stay identical. Fidelity is off here: the author emits a
+    Shared rules live in voice.py. Fidelity is off here: the author emits a
     single fence the pipeline already JSON-parses, so it cannot smuggle an
     escaped entity the way a re-emitting Editor can (ADR 0016)."""
     violations = voice.check_payload(payload.summary, [c.body for c in payload.comments])
