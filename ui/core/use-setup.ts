@@ -8,7 +8,7 @@ import {
   writeDraft,
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
-import { saveArguments, type Settings } from '../domain/setup.js';
+import { harnesses, saveArguments, type Settings } from '../domain/setup.js';
 
 export function useSetup() {
   const [configuration] = useState(() => {
@@ -27,6 +27,9 @@ export function useSetup() {
   const [screen, setScreen] = useState('summary');
   const [notice, setNotice] = useState(
     configuration.error ||
+      (!harnesses.includes(configuration.settings.harness)
+        ? 'The saved CLI is invalid. Choose a supported CLI to repair it.'
+        : '') ||
       (draft
         ? 'Resumed saved setup prompts. Nothing has been written to .env.'
         : 'Changes stay in a draft until you save.'),
@@ -92,6 +95,7 @@ export function useSetup() {
   const save = async (probe: boolean) => {
     let args: string[];
     try {
+      if (configuration.error) throw new Error(configuration.error);
       args = saveArguments(
         {
           ...settings,

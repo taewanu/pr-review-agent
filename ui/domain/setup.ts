@@ -8,14 +8,16 @@ export const settingKeys = {
 export const harnesses = ['claude', 'codex', 'agy'];
 export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export function isSettings(value: unknown): value is Settings {
+export function isSettingsRecord(value: unknown): value is Settings {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
-  return (
-    Object.keys(settingKeys).every(
-      (key) => typeof record[key] === 'string' && (record[key] as string).length <= 2000,
-    ) && harnesses.includes(record.harness as string)
+  return Object.keys(settingKeys).every(
+    (key) => typeof record[key] === 'string' && (record[key] as string).length <= 2000,
   );
+}
+
+export function isSettings(value: unknown): value is Settings {
+  return isSettingsRecord(value) && harnesses.includes(value.harness);
 }
 
 export function saveArguments(settings: Settings, probe: boolean): string[] {

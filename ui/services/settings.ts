@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { root } from './backend.js';
-import { settingKeys, isSettings, type Settings } from '../domain/setup.js';
+import { settingKeys, isSettings, isSettingsRecord, type Settings } from '../domain/setup.js';
 
 const stateDir = join(homedir(), '.pr-review-agent');
 const draftPath = join(
@@ -22,7 +22,7 @@ export function readConfiguration(): { settings: Settings; defaultModel: string 
       result.stderr || 'Could not read settings. Check that bash and jq are installed.',
     );
   const configuration = JSON.parse(result.stdout) as { settings: unknown; defaultModel: unknown };
-  if (!isSettings(configuration.settings) || typeof configuration.defaultModel !== 'string')
+  if (!isSettingsRecord(configuration.settings) || typeof configuration.defaultModel !== 'string')
     throw new Error(
       'The saved configuration is invalid. Run bash bin/setup-model.sh to repair it.',
     );

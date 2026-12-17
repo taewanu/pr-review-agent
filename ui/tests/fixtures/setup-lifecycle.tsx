@@ -48,13 +48,22 @@ await unmount();
 
 saveConfig('invalid-cli', 'old-model');
 writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8')
+    .replace('REVIEW_EFFORT=high', 'REVIEW_EFFORT=medium')
+    .replace('CODE_FINDER_COUNCIL_MODELS=', 'CODE_FINDER_COUNCIL_MODELS=claude:kept-council'),
+);
+writeFileSync(
   join(root, 'bin/setup-model.sh'),
   '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
 );
 await mount();
 assert.match(current.notice, /invalid/);
+assert.equal(current.settings.model, 'old-model');
+assert.equal(current.settings.effort, 'medium');
+assert.equal(current.settings.council, 'claude:kept-council');
 await act(async () =>
-  current.setSettings({ harness: 'codex', model: 'repaired', effort: 'high', council: '' }),
+  current.setSettings({ ...current.settings, harness: 'codex', model: 'repaired' }),
 );
 await act(async () => current.save(false));
 assert.equal(
@@ -65,6 +74,11 @@ assert.equal(
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--model\nrepaired\n--no-test-call/,
+);
+assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--effort\nmedium/);
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--council-models\nclaude:kept-council/,
 );
 assert.equal(drafts().length, 0);
 await unmount();
