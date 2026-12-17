@@ -30,6 +30,7 @@ from pydantic import BaseModel, ValidationError
 # daemon/ is not a package and this script is run by path, so add its own dir to
 # the import path before importing the shared voice rules (ADR 0010).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verifier_prompt  # noqa: E402
 import voice  # noqa: E402
 
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
@@ -117,6 +118,25 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
             "edit-coverage",
             f"decisions cover indices {covered}, expected one each of {list(range(n))}",
         )
+    if len(batches) > 1:
+        expected_batches = [
+            (finder, sorted(c["index"] for c in batch_payload["comments"]))
+            for finder, batch_payload in verifier_prompt.partition_batches(author)
+        ]
+        if len(batches) != len(expected_batches):
+            raise ApplyError(
+                "edit-coverage",
+                f"received {len(batches)} Verifier batch(es), expected {len(expected_batches)} "
+                f"({[f for f, _ in expected_batches]})",
+            )
+        for (finder, expected_indices), batch in zip(expected_batches, batches, strict=True):
+            actual_indices = sorted(d.index for d in batch.decisions)
+            if actual_indices != expected_indices:
+                raise ApplyError(
+                    "edit-coverage",
+                    f"Verifier batch for finder {finder!r} covers indices {actual_indices}, "
+                    f"expected {expected_indices}",
+                )
     by_index = {d.index: d for d in all_decisions}
     survivors = []
     dropped = []

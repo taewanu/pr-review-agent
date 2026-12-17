@@ -236,6 +236,8 @@ def test_multi_batch_merges_decisions_and_keeps_original_order():
 
 def test_multi_batch_summary_prefers_batches_with_survivors():
     author = _author("**Code A.** one", "**Intent B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
     code_batch = apply_edits.EditorPayload.model_validate(
         {"summary": "Real bug in `f0.py`.", "decisions": [{"index": 0, "action": "keep"}]}
     )
@@ -248,6 +250,8 @@ def test_multi_batch_summary_prefers_batches_with_survivors():
 
 def test_multi_batch_summary_falls_back_when_all_dropped():
     author = _author("**Code A.** one", "**Intent B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
     code_batch = apply_edits.EditorPayload.model_validate(
         {"summary": "No findings survive.", "decisions": [{"index": 0, "action": "drop"}]}
     )
@@ -257,6 +261,44 @@ def test_multi_batch_summary_falls_back_when_all_dropped():
     final = apply_edits.apply_edits(author, [code_batch, intent_batch])
     assert final["comments"] == []
     assert final["summary"] == "No findings survive."
+
+
+def test_multi_batch_rejects_decisions_crossing_finder_boundaries():
+    # A Verifier batch for `code` must only decide `code` indices; returning an
+    # `intent` index even when global coverage matches is an error.
+    author = _author("**Code A.** one", "**Code B.** two", "**Intent C.** three")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "code"
+    author["comments"][2]["finder"] = "intent"
+    # Swapped/mixed indices across batches: [0, 2] and [1] still cover [0, 1, 2]
+    # globally, but each batch crossed into the other Finder's indices.
+    bad_code_batch = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "s1",
+            "decisions": [{"index": 0, "action": "keep"}, {"index": 2, "action": "drop"}],
+        }
+    )
+    bad_intent_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "s2", "decisions": [{"index": 1, "action": "keep"}]}
+    )
+    with pytest.raises(ApplyError) as exc:
+        apply_edits.apply_edits(author, [bad_code_batch, bad_intent_batch])
+    assert exc.value.category == "edit-coverage"
+
+
+def test_multi_batch_rejects_swapped_finder_batches():
+    author = _author("**Code A.** one", "**Intent B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
+    intent_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "s2", "decisions": [{"index": 1, "action": "keep"}]}
+    )
+    code_batch = apply_edits.EditorPayload.model_validate(
+        {"summary": "s1", "decisions": [{"index": 0, "action": "keep"}]}
+    )
+    with pytest.raises(ApplyError) as exc:
+        apply_edits.apply_edits(author, [intent_batch, code_batch])
+    assert exc.value.category == "edit-coverage"
 
 
 def test_multi_batch_duplicate_index_across_batches_is_coverage_error():
@@ -463,6 +505,8 @@ def _run_main(
 
 def test_main_accepts_multiple_edits_flags(tmp_path):
     author = _author("**A.** one", "**B.** two")
+    author["comments"][0]["finder"] = "code"
+    author["comments"][1]["finder"] = "intent"
     e0 = _fence({"summary": "Bug A.", "decisions": [{"index": 0, "action": "keep"}]})
     e1 = _fence({"summary": "Bug B.", "decisions": [{"index": 1, "action": "drop"}]})
     result = _run_main(tmp_path, author, [e0, e1])
