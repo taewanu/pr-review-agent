@@ -25,6 +25,7 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
       CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")" \
       run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$risk_check_model"
   )"; then
+    stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
   elif [[ "$model_risky" == true ]]; then
@@ -177,6 +178,7 @@ review_rc=0
   cd "$SCRATCH" || exit 1
   run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
 ) || review_rc=$?
+if ((review_rc != 0)); then stop_on_review_account_failure "${LENS_RAW_FILES[@]}"; fi
 
 # Preserve only accounting sidecars from the Intent finder in the clone.
 if [[ -n "$INTENT_DIR" ]]; then

@@ -230,16 +230,39 @@ run_agent() (
       _GH_TOKEN_VALUE "${!_GH_TOKEN_CACHE_@}" || return 1
     gh_denies="$(python3 "$(dirname "${BASH_SOURCE[0]}")/agent_isolation.py")" || return 1
   fi
-  case "${REVIEW_HARNESS:-claude}" in
-    claude) run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
-    codex) run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
-    agy) run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
+  local harness="${REVIEW_HARNESS:-claude}" rc=0 reason
+  if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
+    rm -rf -- "$4.account"
+  fi
+  case "$harness" in
+    claude) run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
+    codex) run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
+    agy) run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
     *)
       log_err "run_agent: unknown harness '${REVIEW_HARNESS}'"
       return 1
       ;;
   esac
+  if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]] && ((rc != 0 && rc != TIMEOUT_EXIT)) &&
+    reason="$(python3 "$(dirname "${BASH_SOURCE[0]}")/harness_account.py" "$harness" "$4")" &&
+    [[ -n "$reason" ]]; then
+    write_run_file "$4.account" "$reason" || true
+  fi
+  return "$rc"
 )
+
+stop_on_review_account_failure() {
+  local raw reason
+  for raw in "$@"; do
+    [[ -s "$raw.account" ]] || continue
+    IFS= read -r reason <"$raw.account" || continue
+    log_err "$reason To pick another model, run bash bin/setup-model.sh."
+    [[ "${STATUS_DONE:-0}" != 1 ]] || return 1
+    # shellcheck disable=SC2034
+    REVIEW_ACCOUNT_FAILED=1
+    exit 1
+  done
+}
 
 run_agent_claude() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
@@ -432,7 +455,7 @@ run_role_agents() {
       slot="$(acquire_claude_slot "$1 role")"
       rc=0
       REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
-      release_claude_slot "$slot"
+      release_claude_slot "$slot" "$$"
       exit "$rc"
     ) &
     pids+=("$!")

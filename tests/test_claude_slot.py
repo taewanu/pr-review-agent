@@ -11,7 +11,10 @@ lens waits for a slot rather than skipping the PR on contention.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import select
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -158,6 +161,59 @@ def test_release_removes_slot_and_allows_reacquire(tmp_path: Path):
 
 def test_release_is_noop_on_empty_path(tmp_path: Path):
     assert _release(tmp_path, "") == 0
+
+
+def test_interrupted_finder_does_not_release_reclaimed_slot(tmp_path):
+    env = _env(tmp_path, pool_size=1)
+    finish = tmp_path / "finish-old-finder"
+    slot = _slot_file(tmp_path, 1)
+    review = r"""
+set -euo pipefail
+source "$1"
+trap 'exit 130' INT
+run_agent() {
+  printf 'working\n'
+  while [[ ! -f "$3" ]]; do sleep 0.05; done
+}
+rc=0
+( run_role_agents 5 lens "$2" raw definition claude model ) || rc=$?
+exit "$rc"
+"""
+    with subprocess.Popen(
+        ["bash", "-c", review, "bash", str(LIB), str(finish)],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+    ) as original:
+        try:
+            assert select.select([original.stdout], [], [], 5)[0]
+            assert original.stdout.readline() == b"working\n"
+            os.killpg(original.pid, signal.SIGINT)
+            assert original.wait(timeout=5) == 130
+            with subprocess.Popen(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; acquire_claude_slot; read -r finish',
+                    "bash",
+                    str(LIB),
+                ],
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            ) as rerun:
+                try:
+                    assert select.select([rerun.stdout], [], [], 5)[0]
+                    assert rerun.stdout.readline().decode().strip() == str(slot)
+                    finish.touch()
+                    original.communicate(timeout=5)
+                    assert slot.read_text().startswith(f"{rerun.pid} ")
+                finally:
+                    rerun.communicate(b"done\n", timeout=5)
+        finally:
+            finish.touch()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(original.pid, signal.SIGTERM)
 
 
 def test_no_label_emits_no_log_line(tmp_path: Path):

@@ -86,7 +86,12 @@ acquire_claude_slot() {
 }
 
 release_claude_slot() {
-  local lockfile="${1:-}"
-  [[ -n "$lockfile" ]] && rm -f "$lockfile"
+  local lockfile="${1:-}" expected_owner="${2:-}" holder
+  [[ -n "$lockfile" ]] || return 0
+  if [[ -n "$expected_owner" ]]; then
+    { read -r holder _ <"$lockfile"; } 2>/dev/null || return 0
+    [[ "$holder" == "$expected_owner" ]] || return 0
+  fi
+  rm -f "$lockfile"
   return 0
 }

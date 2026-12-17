@@ -1,15 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
-REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
-REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
-log_info "harness: ${REVIEW_HARNESS}"
-
-require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
-require_review_harness "$REVIEW_HARNESS" || exit 1
-# The App key substitutes for gh auth login; the App ID is resolved for the base repo.
-require_app_key || exit 1
-
 KEEP_SCRATCH=0
 DRY_RUN=0
 LAST_SHA=""
@@ -71,7 +62,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $# -ne 1 ]]; then
+  if (($# == 0)); then
+    log_err 'missing PR URL'
+  else
+    printf -v extra_args ' %q' "${@:2}"
+    log_err "$(($# - 1)) extra argument(s) after the PR URL:$extra_args"
+  fi
   log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--at-sha <sha>] [--last-sha <sha>] <pr-url>"
+  printf 'Example: bash daemon/review-pr.sh https://github.com/taewanu/pr-review-agent/pull/374\n' >&2
   exit 1
 fi
 
@@ -84,6 +82,47 @@ fi
 BASE_OWNER="${BASH_REMATCH[1]}"
 BASE_REPO="${BASH_REMATCH[2]}"
 PR_NUMBER="${BASH_REMATCH[3]}"
+
+ask_to_setup_review_model() {
+  local answer
+  if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 ]] ||
+    [[ ! -t 0 || ! -t 1 || ! -t 2 ]]; then
+    return 1
+  fi
+  printf '%s [y/N] ' "$1" >&2
+  IFS= read -r -t "${PR_REVIEW_ANSWER_TIMEOUT_SECONDS:-120}" answer || return 1
+  [[ "$answer" == [Yy] || "$answer" == [Yy][Ee][Ss] ]]
+}
+
+run_review_model_setup() {
+  local key overrides=()
+  for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
+    [[ -z "$(printenv "$key" || true)" ]] || overrides+=("$key")
+  done
+  unset REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS
+  bash "$SCRIPT_DIR/../bin/setup-model.sh" || return $?
+  if [[ -n "${overrides[*]:-}" ]]; then
+    printf 'This review uses the saved settings. For future reviews, run unset %s in your shell; exported settings override .env.\n' \
+      "${overrides[*]}" >&2
+  fi
+}
+
+offer_initial_review_setup() {
+  [[ -z "$(resolve_tunable REVIEW_HARNESS "$SCRIPT_DIR/../.env")" ]] || return 0
+  ask_to_setup_review_model 'No review CLI configured. Pick a review CLI and model now instead of using Claude?' ||
+    return 0
+  run_review_model_setup
+}
+
+offer_initial_review_setup
+REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
+REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
+log_info "harness: ${REVIEW_HARNESS}"
+
+require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
+require_review_harness "$REVIEW_HARNESS" || exit 1
+# The App key substitutes for gh auth login; the App ID is resolved for the base repo.
+require_app_key || exit 1
 
 log_set_pr_context "$BASE_REPO" "$PR_NUMBER"
 
@@ -182,6 +221,9 @@ on_exit() {
   conclude_check_incomplete
   flip_status_failed "$1"
   cleanup
+  if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 ]]; then
+    offer_review_model_retry
+  fi
 }
 
 # Parse the `file_level_failed=<n>` count; a missing count means none failed.
@@ -263,6 +305,7 @@ resolution() {
         release_claude_slot "$slot"
         exit "$inner_rc"
       ) || rc=$?
+      if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"
         continue

@@ -12,6 +12,98 @@ from review_script_fixture import review_script_text
 DAEMON = Path(__file__).resolve().parent.parent / "daemon"
 
 
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--dry-run"], "missing PR URL"),
+        (
+            ["https://github.com/owner/repo/pull/1", "extra", "two words"],
+            r"2 extra argument(s) after the PR URL: extra two\ words",
+        ),
+    ],
+)
+def test_review_usage_explains_pr_url_argument_errors(args, message):
+    result = subprocess.run(
+        ["bash", str(DAEMON / "review-pr.sh"), *args],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert "usage: review-pr.sh" in result.stderr
+    assert "Example: bash daemon/review-pr.sh https://github.com/" in result.stderr
+    assert "harness:" not in result.stderr
+
+
+@pytest.mark.parametrize(("stop", "status"), [("INT", 130), ("TERM", 143)])
+def test_interrupted_review_releases_pr_and_neutralizes_check_before_rerun(tmp_path, stop, status):
+    checkout = (DAEMON / "review-stage-checkout.sh").read_text()
+    handlers = "\n".join(line for line in checkout.splitlines() if line.startswith("trap "))
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            r"""
+set -euo pipefail
+SCRIPT_DIR="$1" PR_REVIEW_STATE_DIR="$2/state" STOP="$3"
+source "$SCRIPT_DIR/lib.sh"
+require_commands() { :; }
+require_review_harness() { :; }
+require_app_key() { :; }
+set -- https://github.com/owner/repo/pull/1
+REVIEW_HARNESS=claude
+source "$SCRIPT_DIR/review-stage-init.sh"
+LOCK_FILE="$(acquire_pr_lock owner repo 1)"
+acquire_claude_slot >/dev/null
+SCRATCH="${PR_REVIEW_STATE_DIR%/*}/work/clone"
+CODE_DIR="${PR_REVIEW_STATE_DIR%/*}/code"
+INTENT_DIR="${PR_REVIEW_STATE_DIR%/*}/intent"
+mkdir -p "$SCRATCH" "$CODE_DIR" "$INTENT_DIR"
+CHECK_RUN_ID=42 STATUS_COMMENT_ID=17 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
+HEAD_OID=deadbeef HEAD_REPO_URL=https://github.com/owner/repo
+complete_check_run() { printf 'check %s %s\n' "$3" "$4"; }
+edit_status_comment() { printf '%s\n' "$4"; }
+"""
+            + handlers
+            + '\nkill -s "$STOP" "$$"',
+            "bash",
+            str(DAEMON),
+            str(tmp_path),
+            stop,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == status, result.stderr
+    assert "check 42 neutral" in result.stdout
+    assert "Review failed" in result.stdout
+    assert "pr-review-agent:sha:" not in result.stdout
+    for path in ("state/owner-repo-1.lock", "state/daemon.pid", "work", "code", "intent"):
+        assert not (tmp_path / path).exists()
+
+    rerun = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1/lib.sh"; PR_REVIEW_STATE_DIR="$2/state"; '
+            "CLAUDE_SLOT_POOL_SIZE=1; acquire_pr_lock owner repo 1; acquire_claude_slot",
+            "bash",
+            str(DAEMON),
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert rerun.returncode == 0, rerun.stderr
+    assert [Path(line).name for line in rerun.stdout.splitlines()] == [
+        "owner-repo-1.lock",
+        "claude-slot-1.lock",
+    ]
+
+
 def _fenced(payload: dict) -> str:
     return f"```json\n{json.dumps(payload)}\n```\n"
 

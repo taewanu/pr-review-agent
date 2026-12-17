@@ -29,7 +29,7 @@ If you use mise, `mise install` provides the Python 3.13 pinned in `mise.toml` i
 
 `bin/setup-model.sh` sets `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` in `.env`. It checks that the CLI is installed and signed in. For Claude Code it also checks the version; for Codex it checks that the `codex` it runs is the real binary, not a version-manager shim, and that it accepts every flag and config key the daemon sends; for the Antigravity CLI it checks the effort against the models `agy models` lists. It prints how the provider may use what the review agent sends, and can make one test call with the prompt "Reply with OK". It writes nothing unless every step passes. `bash bin/setup-model.sh --help` lists every flag and exit status.
 
-On a fresh `.env`, `run.sh` offers it at the first start in a terminal. To run it yourself:
+On a fresh `.env`, `run.sh` offers it at the first start in a terminal. A manual `review-pr.sh` run in a terminal also offers setup if no review CLI is configured; decline to continue with Claude. The daemon and noninteractive reviews do not prompt. To run setup yourself:
 
 ```bash
 bash bin/setup-model.sh
@@ -38,6 +38,8 @@ bash bin/setup-model.sh
 Enter accepts the value shown in brackets. For the Code Finder council, use Up/Down (or `j`/`k`) to move, Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order. An existing council is preselected; clear every selection to use only the review model.
 
 Without an interactive terminal, the wizard prints a numbered list once. Enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
+
+If you press Ctrl-C or a prompt times out after you answer at least one question, the wizard saves those choices, including council picks, without changing `.env`. Run the same setup command again to see your saved choices and resume at the next unanswered prompt, or choose **Start over** to discard them. The draft is private to your user in `~/.pr-review-agent` (or `PR_REVIEW_STATE_DIR`) and is removed when setup succeeds. Flag-driven commands and `--check` ignore it.
 
 To set the values without questions, pass flags. With `codex` or `agy`, list the models first; each line is a model name, a tab, and the effort levels the model takes:
 

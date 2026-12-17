@@ -84,7 +84,7 @@ done
 dispatch_review() {
   local owner="$1" repo_name="$2" pr_number="$3" head_sha="$4" pr_url="$5"
   shift 5
-  if run_with_pr_timeout "review-dispatch" "$pr_url" "$head_sha" \
+  if PR_REVIEW_FROM_POLL=1 run_with_pr_timeout "review-dispatch" "$pr_url" "$head_sha" \
     bash "$SCRIPT_DIR/review-pr.sh" "$@"; then
     state_write "$owner" "$repo_name" "$pr_number" "$head_sha" 0
     printf 'ok\n' >"$CYCLE_OUTCOME_DIR/${owner}-${repo_name}-${pr_number}"

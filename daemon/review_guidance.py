@@ -25,7 +25,9 @@ def load_guidance(repo: Path, base_repo: str, base_oid: str, diff: str) -> dict[
         return {}
     if not re.fullmatch(r"[0-9a-f]{40}", base_oid):
         raise ValueError("PR metadata did not include a full base SHA")
-    if _git(repo, "cat-file", "-e", f"{base_oid}^{{commit}}", check=False).returncode:
+    if _git(
+        repo, "rev-parse", "--verify", "--quiet", f"{base_oid}^{{commit}}", check=False
+    ).returncode:
         _git(
             repo,
             "-c",
