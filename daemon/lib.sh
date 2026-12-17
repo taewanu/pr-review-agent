@@ -86,7 +86,9 @@ log_degradation_warnings() {
 #   repo-unreachable    target repo not accessible
 #   diff-fetch-failed   gh pr diff / compare exited non-zero
 #   diff-fetch-timeout  gh pr diff exceeded its cap
+#   review-agent-failed review stage exited non-zero
 #   edit-timeout        editor agent exceeded its cap
+#   edit-agent-failed   editor agent exited non-zero
 #   edit-empty          editor produced no output
 #   reply-timeout       reply agent exceeded its cap
 #   empty-stdout        reply agent produced no output
@@ -99,12 +101,12 @@ log_degradation_warnings() {
 #   create-review.sh   post-failed
 #   create_reply.py    no-fence, parse-error, schema-invalid, style-violation
 #   apply_edits.py     edit-empty, edit-no-fence, edit-parse-error, edit-schema-invalid, edit-coverage, edit-fidelity
-#   merge_findings.py  empty-stdout, all-lenses-failed, session-limit
+#   merge_findings.py  empty-stdout, partial-lenses-failed, all-lenses-failed, session-limit
 #   load_config.py     config-parse-error, config-invalid, config-not-found
 # extract_json.py is the shared parse/gate library, not a routed subprocess: its
 # ExtractError slugs (empty-stdout, no-fence, parse-error, schema-invalid,
 # style-violation, cap-violation) are caught by merge_findings, which logs a
-# single failed lens as a merge-skip warning and rolls a total failure up to
+# failed lens as a merge-skip diagnostic and rolls a total failure up to
 # all-lenses-failed (or session-limit).
 #
 # shellcheck disable=SC2034  # each is used by a sibling script that re-sources this file
@@ -114,7 +116,11 @@ readonly FAIL_DIFF_FETCH_FAILED="diff-fetch-failed"
 # shellcheck disable=SC2034
 readonly FAIL_DIFF_FETCH_TIMEOUT="diff-fetch-timeout"
 # shellcheck disable=SC2034
+readonly FAIL_REVIEW_AGENT="review-agent-failed"
+# shellcheck disable=SC2034
 readonly FAIL_EDIT_TIMEOUT="edit-timeout"
+# shellcheck disable=SC2034
+readonly FAIL_EDIT_AGENT="edit-agent-failed"
 # shellcheck disable=SC2034
 readonly FAIL_EDIT_EMPTY="edit-empty"
 # shellcheck disable=SC2034
@@ -1059,9 +1065,8 @@ run_agent_codex() {
 # Runs each role as its own read-only agent, in parallel, one slot each, for a
 # harness whose subagents are disabled, with the role's name as its lines'
 # phase. Waits for every role, not just the first to fail, because a role still
-# running when this returns races the caller's scratch cleanup (ADR 0026). A
-# failed role is tolerated: its raw file stays empty and merge_findings.py drops
-# it. Returns $TIMEOUT_EXIT when any role hit the cap, else the last failed
+# running when this returns races the caller's scratch cleanup (ADR 0026).
+# Returns $TIMEOUT_EXIT when any role hit the cap, else the last failed
 # role's status, else 0. Run it from inside the per-PR clone.
 run_role_agents() {
   local secs="$1" i rc status=0 pids=() roles=()
@@ -2359,17 +2364,18 @@ extract_session_limit_deadline() {
 }
 
 # merge_role_payloads <harness> <transcript> <author-out> <stderr-out> <payload>...
-# Unions the role payloads into <author-out> with merge_findings.py, which also
-# probes the orchestrator transcript for Claude's session-limit sentence. On
-# failure it sets MERGE_CATEGORY and returns 1. A session-limit classification
-# under claude pauses polling and sets STATUS_PAUSE_UNTIL to the resume time;
+# Unions the role payloads into <author-out>, requiring every selected role's
+# payload and probing the orchestrator transcript for Claude's session-limit
+# sentence. On failure it sets MERGE_CATEGORY and returns 1. A session-limit
+# classification under claude pauses polling and sets STATUS_PAUSE_UNTIL to the
+# resume time;
 # under codex it counts as all-lenses-failed, because a Codex quota hit never
 # writes that sentence, so only text a PR induced a role to write can match it.
 merge_role_payloads() {
   local harness="$1" probe="$2" out="$3" err="$4"
   shift 4
   MERGE_CATEGORY=""
-  if python3 "$(dirname "${BASH_SOURCE[0]}")/merge_findings.py" --no-style \
+  if python3 "$(dirname "${BASH_SOURCE[0]}")/merge_findings.py" --no-style --require-all \
     --session-limit-probe "$probe" "$@" >"$out" 2>"$err"; then
     return 0
   fi
