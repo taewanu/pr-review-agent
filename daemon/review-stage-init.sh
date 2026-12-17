@@ -83,6 +83,30 @@ BASE_OWNER="${BASH_REMATCH[1]}"
 BASE_REPO="${BASH_REMATCH[2]}"
 PR_NUMBER="${BASH_REMATCH[3]}"
 
+ask_to_setup_review_model() {
+  local answer
+  if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 ]] ||
+    [[ ! -t 0 || ! -t 1 || ! -t 2 ]]; then
+    return 1
+  fi
+  printf '%s [y/N] ' "$1" >&2
+  IFS= read -r -t "${PR_REVIEW_ANSWER_TIMEOUT_SECONDS:-120}" answer || return 1
+  [[ "$answer" == [Yy] || "$answer" == [Yy][Ee][Ss] ]]
+}
+
+run_review_model_setup() {
+  unset REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS
+  bash "$SCRIPT_DIR/../bin/setup-model.sh"
+}
+
+offer_initial_review_setup() {
+  [[ -z "$(resolve_tunable REVIEW_HARNESS "$SCRIPT_DIR/../.env")" ]] || return 0
+  ask_to_setup_review_model 'No review CLI configured. Pick a review CLI and model now instead of using Claude?' ||
+    return 0
+  run_review_model_setup
+}
+
+offer_initial_review_setup
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
 log_info "harness: ${REVIEW_HARNESS}"

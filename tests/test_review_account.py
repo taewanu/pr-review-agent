@@ -18,6 +18,38 @@ CLAUDE_BILLING = (
 )
 
 
+def _run_review(command, env, *, terminal, answer):
+    if not terminal:
+        result = subprocess.run(
+            command, input=answer, capture_output=True, text=True, env=env, timeout=5
+        )
+        return result, result.stderr + result.stdout
+    master, slave = pty.openpty()
+    try:
+        os.write(master, answer.encode())
+        result = subprocess.run(
+            command, stdin=slave, stdout=slave, stderr=slave, env=env, timeout=5
+        )
+        os.close(slave)
+        slave = -1
+        chunks = []
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return result, b"".join(chunks).decode()
+    finally:
+        os.close(master)
+        if slave >= 0:
+            os.close(slave)
+
+
 @pytest.mark.parametrize(
     ("harness", "suffix", "data", "reason"),
     [
@@ -159,8 +191,12 @@ def test_review_account_failure_routes_to_manual_setup_only_on_terminal(
     (daemon / "lib.sh").write_text(f'source "{DAEMON}/lib.sh"\n')
     init = (DAEMON / "review-stage-init.sh").read_text()
     cleanup = init[init.index("on_exit()") : init.index("# Parse the")]
+    prompt = init[
+        init.index("ask_to_setup_review_model()") : init.index("offer_initial_review_setup()")
+    ]
     (daemon / "review-stage-init.sh").write_text(
-        cleanup
+        prompt
+        + cleanup
         + """
 conclude_check_incomplete() { :; }
 flip_status_failed() { :; }
@@ -212,36 +248,7 @@ if [[ "$TEST_PHASE" == risk ]]; then
         "TEST_PHASE": phase,
     }
     command = ["bash", str(entry), "--dry-run", "https://github.com/owner/repo/pull/1"]
-    if terminal:
-        master, slave = pty.openpty()
-        try:
-            os.write(master, b"y\n")
-            result = subprocess.run(
-                command, stdin=slave, stdout=slave, stderr=slave, env=env, timeout=5
-            )
-            os.close(slave)
-            slave = -1
-            chunks = []
-            while True:
-                try:
-                    chunk = os.read(master, 4096)
-                except OSError as exc:
-                    if exc.errno != errno.EIO:
-                        raise
-                    break
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            output = b"".join(chunks).decode()
-        finally:
-            os.close(master)
-            if slave >= 0:
-                os.close(slave)
-    else:
-        result = subprocess.run(
-            command, input="y\n", capture_output=True, text=True, env=env, timeout=5
-        )
-        output = result.stderr + result.stdout
+    result, output = _run_review(command, env, terminal=terminal, answer="y\n")
     assert output.count("Claude Code cannot use your Claude subscription") == 1, output
     assert "bash bin/setup-model.sh" in output
     assert "unexpected merge_findings" not in output
@@ -254,3 +261,48 @@ if [[ "$TEST_PHASE" == risk ]]; then
         assert result.returncode == 1, output
         assert "Pick another review model" not in output
         assert not (tmp_path / "configured").exists()
+
+
+@pytest.mark.parametrize(
+    ("terminal", "poll", "configured", "answer", "prompt", "harness"),
+    [
+        (True, False, "", "y\n", True, "codex"),
+        (True, False, "", "\n", True, "claude"),
+        (True, True, "", "y\n", False, "claude"),
+        (False, False, "", "y\n", False, "claude"),
+        (True, False, "env", "y\n", False, "agy"),
+        (True, False, "dotenv", "y\n", False, "agy"),
+    ],
+)
+def test_unconfigured_review_offers_model_setup_before_starting(
+    tmp_path, terminal, poll, configured, answer, prompt, harness
+):
+    daemon = tmp_path / "daemon"
+    daemon.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    entry = daemon / "review-pr.sh"
+    shutil.copyfile(DAEMON / entry.name, entry)
+    (daemon / "lib.sh").write_text(f'source "{DAEMON}/lib.sh"\n')
+    init = (DAEMON / "review-stage-init.sh").read_text()
+    (daemon / "review-stage-init.sh").write_text(
+        init[: init.index("require_commands gh")] + '\necho "model: $REVIEW_MODEL"\nexit 0\n'
+    )
+    (bin_dir / "setup-model.sh").write_text(
+        'printf "REVIEW_HARNESS=codex\\nREVIEW_MODEL=chosen\\n" >"$(dirname "$0")/../.env"\n'
+    )
+    env = {
+        **os.environ,
+        "REVIEW_HARNESS": "agy" if configured == "env" else "",
+        "REVIEW_MODEL": "configured" if configured == "env" else "override",
+        "PR_REVIEW_FROM_POLL": "1" if poll else "0",
+    }
+    if configured == "dotenv":
+        (tmp_path / ".env").write_text("REVIEW_HARNESS=agy\nREVIEW_MODEL=configured\n")
+    command = ["bash", str(entry), "https://github.com/owner/repo/pull/1"]
+    result, output = _run_review(command, env, terminal=terminal, answer=answer)
+    assert result.returncode == 0, output
+    assert ("No review CLI configured." in output) == prompt
+    assert f"harness: {harness}" in output
+    if harness == "codex":
+        assert "model: chosen" in output
