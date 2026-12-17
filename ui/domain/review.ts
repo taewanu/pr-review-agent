@@ -1,0 +1,193 @@
+export type ProgressEvent = {
+  version: 1;
+  time: number;
+  event: string;
+  review: string;
+  run?: string;
+  name?: string;
+  id?: string;
+  model?: string;
+  harness?: string;
+  code?: number;
+  tokens?: number;
+  cost?: number;
+  message?: string;
+  route?: {
+    pr_kind?: string;
+    risky?: boolean;
+    code_finder_models?: number;
+    run_intent_finder?: boolean;
+    run_security_finder?: boolean;
+  };
+};
+export type Agent = {
+  id: string;
+  name: string;
+  model: string;
+  status: string;
+  started: number;
+  ended?: number;
+  tokens?: number;
+  cost?: number;
+};
+export type Review = {
+  id: string;
+  label: string;
+  status: string;
+  started: number;
+  ended?: number;
+  route?: ProgressEvent['route'];
+  agents: Agent[];
+  message?: string;
+};
+export type DashboardState = { reviews: Review[]; messages: string[] };
+export const emptyState = (): DashboardState => ({ reviews: [], messages: [] });
+
+export function clean(text: string): string {
+  return text
+    .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g, '')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+    .slice(0, 400);
+}
+
+export function parseEvent(line: string): ProgressEvent | undefined {
+  try {
+    const e = JSON.parse(line) as Record<string, unknown> | null;
+    if (
+      e?.version !== 1 ||
+      typeof e.event !== 'string' ||
+      typeof e.review !== 'string' ||
+      !Number.isFinite(e.time)
+    )
+      return;
+    for (const key of ['run', 'name', 'id', 'model', 'harness', 'message']) {
+      if (e[key] !== undefined && typeof e[key] !== 'string') return;
+    }
+    for (const key of ['code', 'tokens', 'cost']) {
+      if (
+        e[key] !== undefined &&
+        (typeof e[key] !== 'number' || !Number.isFinite(e[key]) || e[key] < 0)
+      )
+        return;
+    }
+    if (e.route !== undefined && (e.route === null || typeof e.route !== 'object')) return;
+    if (e.route) {
+      const route = e.route as Record<string, unknown>;
+      if (route.pr_kind !== undefined && typeof route.pr_kind !== 'string') return;
+      if (
+        route.code_finder_models !== undefined &&
+        (!Number.isInteger(route.code_finder_models) || (route.code_finder_models as number) < 0)
+      )
+        return;
+      for (const key of ['risky', 'run_intent_finder', 'run_security_finder']) {
+        if (route[key] !== undefined && typeof route[key] !== 'boolean') return;
+      }
+    }
+    if (
+      ![
+        'message',
+        'error',
+        'review-start',
+        'review-end',
+        'agent-start',
+        'agent-end',
+        'route',
+      ].includes(e.event)
+    )
+      return;
+    return e as ProgressEvent;
+  } catch {
+    return;
+  }
+}
+
+export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardState {
+  const next: DashboardState = {
+    reviews: state.reviews.map((r) => ({ ...r, agents: r.agents.map((a) => ({ ...a })) })),
+    messages: [...state.messages],
+  };
+  if (e.message) next.messages = [...next.messages, clean(e.message)].slice(-40);
+  if (e.review === 'daemon') return next;
+  const reviewId = `${e.review}${e.run ? `@${e.run}` : ''}`;
+  let review = next.reviews.find((r) => r.id === reviewId);
+  if (!review || e.event === 'review-start') {
+    review = {
+      id: reviewId,
+      label: clean(e.review),
+      status: 'running',
+      started: e.time,
+      agents: [],
+    };
+    next.reviews = [...next.reviews.filter((r) => r.id !== reviewId), review];
+    // Keep all active reviews, but only a small tail of finished reviews.
+    const finished = next.reviews.filter((r) => r.status !== 'running').slice(-8);
+    next.reviews = next.reviews.filter((r) => r.status === 'running' || finished.includes(r));
+  }
+  if (e.event === 'route') review.route = e.route;
+  if (e.message) review.message = clean(e.message);
+  if (e.event === 'review-end') {
+    review.status = e.code === 0 ? 'done' : 'failed';
+    review.ended = e.time;
+    for (const agent of review.agents)
+      if (agent.status === 'running') {
+        agent.status = 'interrupted';
+        agent.ended = e.time;
+      }
+  }
+  if (e.event === 'agent-start' || e.event === 'agent-end') {
+    if (review.status !== 'running' && e.event === 'agent-start') return next;
+    const id = e.id ?? e.name ?? 'agent';
+    let agent = review.agents.find((a) => a.id === id);
+    if (!agent) {
+      agent = {
+        id,
+        name: clean(e.name ?? 'agent'),
+        model: clean(`${e.harness ?? ''}:${e.model ?? ''}`),
+        status: 'running',
+        started: e.time,
+      };
+      review.agents.push(agent);
+    }
+    if (e.event === 'agent-end') {
+      agent.status = e.code === 0 ? 'done' : 'failed';
+      agent.ended = e.time;
+      agent.tokens = e.tokens;
+      agent.cost = e.cost;
+    }
+  }
+  return next;
+}
+
+export function interruptReviews(state: DashboardState, time: number): DashboardState {
+  return {
+    ...state,
+    reviews: state.reviews.map((review) =>
+      review.status !== 'running'
+        ? review
+        : {
+            ...review,
+            status: 'interrupted',
+            ended: time,
+            agents: review.agents.map((agent) =>
+              agent.status !== 'running'
+                ? agent
+                : {
+                    ...agent,
+                    status: 'interrupted',
+                    ended: time,
+                  },
+            ),
+          },
+    ),
+  };
+}
+
+export function agentLabel(name: string): string {
+  if (name === 'risk-check') return 'Risk check';
+  if (name === 'editor') return 'Verifier';
+  if (name.startsWith('verifier-')) return `Verifier · ${name.slice(9)}`;
+  if (name.startsWith('code')) return `Code Finder${name.slice(4)}`;
+  if (name === 'intent') return 'Intent Finder';
+  if (name === 'security') return 'Security Finder';
+  return name;
+}

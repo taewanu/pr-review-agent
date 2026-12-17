@@ -234,6 +234,7 @@ run_agent() (
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
     rm -rf -- "$4.account"
   fi
+  ui_event agent-start --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --model "${REVIEW_MODEL:-default}" --harness "$harness"
   case "$harness" in
     claude) run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
     codex) run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
@@ -243,6 +244,7 @@ run_agent() (
       return 1
       ;;
   esac
+  ui_event agent-end --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --code "$rc"
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]] && ((rc != 0 && rc != TIMEOUT_EXIT)) &&
     reason="$(python3 "$(dirname "${BASH_SOURCE[0]}")/harness_account.py" "$harness" "$4")" &&
     [[ -n "$reason" ]]; then

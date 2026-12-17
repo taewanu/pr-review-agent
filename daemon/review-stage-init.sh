@@ -82,6 +82,10 @@ fi
 BASE_OWNER="${BASH_REMATCH[1]}"
 BASE_REPO="${BASH_REMATCH[2]}"
 PR_NUMBER="${BASH_REMATCH[3]}"
+_LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
+_LOG_UI_RUN="$BASHPID"
+ui_event review-start --message "$PR_URL"
+trap 'ui_event review-end --code "$?"' EXIT
 
 ask_to_setup_review_model() {
   local answer
@@ -220,6 +224,7 @@ flip_status_failed() {
 on_exit() {
   conclude_check_incomplete
   flip_status_failed "$1"
+  ui_event review-end --code "$1"
   cleanup
   if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 ]]; then
     offer_review_model_retry

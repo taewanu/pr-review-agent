@@ -1,0 +1,91 @@
+import React, { useState } from 'react';
+import { Box, Text, useInput, useStdout } from 'ink';
+
+export function Panel({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+      <Text bold color="cyan">
+        {title}
+      </Text>
+      {children}
+    </Box>
+  );
+}
+
+export function Menu({
+  items,
+  onSelect,
+  initial = 0,
+}: {
+  items: { label: string; value: string; hint?: string }[];
+  onSelect: (value: string) => void;
+  initial?: number;
+}) {
+  const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
+  const { stdout } = useStdout();
+  const visibleCount = Math.max(3, (stdout.rows || 24) - 14);
+  const start = Math.max(
+    0,
+    Math.min(selected - Math.floor(visibleCount / 2), items.length - visibleCount),
+  );
+  useInput((input, key) => {
+    if (key.upArrow) setSelected((i) => (i - 1 + items.length) % items.length);
+    if (key.downArrow) setSelected((i) => (i + 1) % items.length);
+    if (key.return && items[selected]) onSelect(items[selected].value);
+  });
+  return (
+    <Box flexDirection="column" marginY={1}>
+      {start > 0 && <Text dimColor> ↑ {start} more</Text>}
+      {items.slice(start, start + visibleCount).map((item, offset) => {
+        const i = start + offset;
+        return (
+          <Text key={item.value} color={i === selected ? 'cyan' : undefined}>
+            {i === selected ? '› ' : '  '}
+            {item.label}
+            {i === selected && item.hint ? `  · ${item.hint}` : ''}
+          </Text>
+        );
+      })}
+      {start + visibleCount < items.length && (
+        <Text dimColor> ↓ {items.length - start - visibleCount} more</Text>
+      )}
+    </Box>
+  );
+}
+
+export function Field({
+  label,
+  value,
+  onSubmit,
+}: {
+  label: string;
+  value: string;
+  onSubmit: (value: string) => void;
+}) {
+  const [text, setText] = useState(value);
+  useInput((input, key) => {
+    if (key.return) return onSubmit(text.trim());
+    if (key.backspace || key.delete) return setText((s) => Array.from(s).slice(0, -1).join(''));
+    if (key.ctrl && input === 'u') return setText('');
+    if (
+      !key.ctrl &&
+      !key.meta &&
+      !key.escape &&
+      !key.upArrow &&
+      !key.downArrow &&
+      !key.leftArrow &&
+      !key.rightArrow
+    )
+      setText((s) => (s + input.replace(/[\x00-\x1f\x7f-\x9f]/g, '')).slice(0, 2000));
+  });
+  return (
+    <Box flexDirection="column" marginY={1}>
+      <Text bold>{label}</Text>
+      <Text color="cyan" wrap="truncate-start">
+        › {text}
+        <Text inverse> </Text>
+      </Text>
+      <Text dimColor>Enter accept · Ctrl+U clear · Esc back</Text>
+    </Box>
+  );
+}

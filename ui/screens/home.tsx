@@ -1,0 +1,106 @@
+import React, { useState } from 'react';
+import { Box, Text, useInput } from 'ink';
+import { Field, Menu, Panel } from '../components/primitives.js';
+import type { ReviewMode } from '../core/use-dashboard.js';
+
+export function Home({
+  onRun,
+  onSetup,
+  onQuit,
+}: {
+  onRun: (mode: ReviewMode) => void;
+  onSetup: () => void;
+  onQuit: () => void;
+}) {
+  const [screen, setScreen] = useState('menu');
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  useInput((input, key) => {
+    if (key.escape) {
+      setScreen('menu');
+      setError('');
+    }
+  });
+  return (
+    <Box flexDirection="column">
+      <Panel title="Reviews from your machine">
+        <Text>Follow the router, Finders, and Verifiers as they run.</Text>
+        <Text dimColor>React + Ink interface · your existing Python/bash review engine</Text>
+      </Panel>
+      {error && <Text color="red">{error}</Text>}
+      {screen === 'menu' && (
+        <Menu
+          items={[
+            { label: 'Try the demo', value: 'demo', hint: 'no accounts or API calls' },
+            {
+              label: 'Start live reviews',
+              value: 'watch',
+              hint: 'polls configured repos and posts to GitHub',
+            },
+            { label: 'Review one pull request', value: 'review' },
+            { label: 'Setup prompts', value: 'setup' },
+            { label: 'Quit', value: 'quit' },
+          ]}
+          onSelect={(value) => {
+            if (value === 'demo') onRun({ kind: 'demo' });
+            else if (value === 'setup') onSetup();
+            else if (value === 'quit') onQuit();
+            else setScreen(value);
+          }}
+        />
+      )}
+      {screen === 'watch' && (
+        <>
+          <Text color="yellow">
+            This starts the daemon and reviews every open non-draft PR in your configured repos.
+            Reviews spend model usage and post to GitHub.
+          </Text>
+          <Menu
+            items={[
+              { label: 'Back', value: 'back' },
+              { label: 'Start live reviews', value: 'start' },
+            ]}
+            onSelect={(value) => (value === 'back' ? setScreen('menu') : onRun({ kind: 'watch' }))}
+          />
+        </>
+      )}
+      {screen === 'review' && (
+        <Field
+          label="GitHub pull request URL"
+          value={url}
+          onSubmit={(value) => {
+            if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/.test(value)) {
+              setError('Enter a GitHub PR URL, for example https://github.com/owner/repo/pull/42');
+              return;
+            }
+            setUrl(value);
+            setError('');
+            setScreen('confirm');
+          }}
+        />
+      )}
+      {screen === 'confirm' && (
+        <>
+          <Text>{url}</Text>
+          <Text color="yellow">
+            Both options use your model account. A dry run keeps local scratch files but posts no
+            review.
+          </Text>
+          <Menu
+            items={[
+              { label: 'Dry run · do not post', value: 'dry' },
+              { label: 'Review and post to GitHub', value: 'post' },
+              { label: 'Back', value: 'back' },
+            ]}
+            onSelect={(value) =>
+              value === 'back'
+                ? setScreen('review')
+                : onRun({ kind: 'review', url, dryRun: value === 'dry' })
+            }
+          />
+        </>
+      )}
+      <Text dimColor>↑↓ choose · Enter continue · Ctrl+C quit</Text>
+    </Box>
+  );
+}

@@ -5,12 +5,19 @@ _LOG_PR_NUM=""
 
 _LOG_QUIET=0
 
+ui_event() {
+  [[ -n "${PRA_UI_EVENTS:-}" ]] || return 0
+  python3 "$(dirname "${BASH_SOURCE[0]}")/ui_events.py" "$@" \
+    --review "${_LOG_UI_REVIEW:-daemon}" --run "${_LOG_UI_RUN:-}" 2>/dev/null || true
+}
+
 log_set_pr_context() {
   _LOG_PR_REPO="$1"
   _LOG_PR_NUM="$2"
 }
 
 log_info() {
+  ui_event message --message "$*"
   if [[ -n "$_LOG_PR_REPO" ]]; then
     log_pr "$_LOG_PR_REPO" "$_LOG_PR_NUM" "$LOG_GLYPH_STEP" "$*" "$SECONDS"
   elif [[ "$_LOG_QUIET" != "1" ]]; then
@@ -19,6 +26,7 @@ log_info() {
 }
 
 log_err() {
+  ui_event error --message "$*"
   if [[ -n "$_LOG_PR_REPO" ]]; then
     log_pr "$_LOG_PR_REPO" "$_LOG_PR_NUM" "$LOG_GLYPH_FAIL" "$*" "$SECONDS"
   else
@@ -27,6 +35,7 @@ log_err() {
 }
 
 log_step() {
+  ui_event message --message "$*"
   if [[ -n "$_LOG_PR_REPO" ]]; then
     log_pr "$_LOG_PR_REPO" "$_LOG_PR_NUM" "$LOG_GLYPH_STEP" "$*" "$SECONDS"
   elif [[ "$_LOG_QUIET" != "1" ]]; then
@@ -35,6 +44,7 @@ log_step() {
 }
 
 log_ok() {
+  ui_event message --message "$*"
   if [[ -n "$_LOG_PR_REPO" ]]; then
     log_pr "$_LOG_PR_REPO" "$_LOG_PR_NUM" "$LOG_GLYPH_OK" "$*" "$SECONDS"
   else

@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  agentLabel,
+  clean,
+  emptyState,
+  interruptReviews,
+  parseEvent,
+  reduceEvent,
+  type ProgressEvent,
+} from '../domain/review.js';
+import { demoEvents } from '../domain/demo.js';
+
+const event = (extra: Partial<ProgressEvent>): ProgressEvent => ({
+  version: 1,
+  time: 1,
+  event: 'message',
+  review: 'a/repo#1',
+  ...extra,
+});
+
+test('invalid or future event shapes cannot reach the renderer', () => {
+  for (const value of [
+    null,
+    [],
+    {},
+    { version: 2 },
+    { ...event({}), tokens: -1 },
+    { ...event({}), message: {} },
+    { ...event({}), time: '1' },
+    { ...event({}), event: 'future' },
+    { ...event({}), route: { pr_kind: {} } },
+    { ...event({}), route: { risky: 'true' } },
+    { ...event({}), route: { code_finder_models: -1 } },
+  ]) {
+    assert.equal(parseEvent(JSON.stringify(value)), undefined);
+  }
+  assert.equal(parseEvent('{partial'), undefined);
+  assert.deepEqual(parseEvent(JSON.stringify(event({}))), event({}));
+});
+
+test('concurrent runs of the same PR do not reset one another', () => {
+  let state = emptyState();
+  for (const run of ['100', '200'])
+    state = reduceEvent(state, event({ event: 'review-start', run }));
+  state = reduceEvent(state, event({ event: 'review-end', run: '200', code: 0 }));
+  assert.deepEqual(
+    state.reviews.map((r) => r.status),
+    ['running', 'done'],
+  );
+  assert.equal(state.reviews[0].label, 'a/repo#1');
+});
+
+function* schedules(remaining: string[][], prefix: string[] = []): Generator<string[]> {
+  if (remaining.every((lane) => lane.length === 0)) {
+    yield prefix;
+    return;
+  }
+  for (let i = 0; i < remaining.length; i++) {
+    if (remaining[i].length)
+      yield* schedules(
+        remaining.map((lane, j) => (i === j ? lane.slice(1) : lane)),
+        [...prefix, remaining[i][0]],
+      );
+  }
+}
+
+test('every legal three-Finder interleaving preserves identity and exact usage', () => {
+  let count = 0;
+  for (const schedule of schedules([
+    ['a-start', 'a-end'],
+    ['b-start', 'b-end'],
+    ['c-start', 'c-end'],
+  ])) {
+    let state = emptyState();
+    for (const step of schedule) {
+      const [id, phase] = step.split('-');
+      const prior = structuredClone(state);
+      const next = reduceEvent(
+        state,
+        event({
+          event: phase === 'start' ? 'agent-start' : 'agent-end',
+          id,
+          name: id,
+          code: 0,
+          ...(phase === 'end' ? { tokens: 100, cost: 0.01 } : {}),
+        }),
+      );
+      assert.deepEqual(state, prior, 'the reducer must not mutate a previous render snapshot');
+      state = next;
+    }
+    const review = state.reviews[0];
+    assert.equal(new Set(review.agents.map((a) => a.id)).size, 3);
+    assert.equal(
+      review.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0),
+      300,
+    );
+    assert.ok(review.agents.every((a) => a.status === 'done'));
+    count++;
+  }
+  assert.equal(count, 90);
+});
+
+test('duplicate endings do not double-count and review end cannot leave running agents', () => {
+  let state = reduceEvent(emptyState(), event({ event: 'agent-start', id: 'a' }));
+  const ending = event({ event: 'agent-end', id: 'a', tokens: 13, code: 0 });
+  state = reduceEvent(reduceEvent(state, ending), ending);
+  state = reduceEvent(state, event({ event: 'agent-start', id: 'b' }));
+  state = reduceEvent(state, event({ event: 'review-end', code: 1 }));
+  state = reduceEvent(state, event({ event: 'agent-start', id: 'late' }));
+  assert.equal(state.reviews[0].agents.length, 2);
+  assert.equal(state.reviews[0].agents[0].tokens, 13);
+  assert.ok(state.reviews[0].agents.every((a) => a.status !== 'running'));
+});
+
+test('shutdown marks unfinished calls interrupted, never successful', () => {
+  const state = reduceEvent(emptyState(), event({ event: 'agent-start', id: 'a' }));
+  const closed = interruptReviews(state, 3);
+  assert.equal(closed.reviews[0].status, 'interrupted');
+  assert.equal(closed.reviews[0].agents[0].status, 'interrupted');
+  assert.equal(state.reviews[0].status, 'running');
+});
+
+test('bounded history keeps active reviews and clears old per-run metrics', () => {
+  let state = reduceEvent(emptyState(), event({ review: 'active#1', event: 'review-start' }));
+  for (let i = 0; i < 100; i++) {
+    state = reduceEvent(
+      state,
+      event({ review: `done#${i}`, event: 'review-end', message: `message ${i}`, code: 0 }),
+    );
+  }
+  assert.ok(state.reviews.some((r) => r.id === 'active#1'));
+  assert.ok(state.reviews.length <= 10);
+  assert.equal(state.messages.length, 40);
+  state = demoEvents(1).reduce(reduceEvent, state);
+  state = reduceEvent(state, event({ review: 'example/payments#42', event: 'review-start' }));
+  assert.equal(state.reviews.at(-1)?.agents.length, 0);
+});
+
+test('demo finishes through the real state reducer and terminal controls are stripped', () => {
+  const state = demoEvents(1).reduce(reduceEvent, emptyState());
+  assert.equal(state.reviews[0].status, 'done');
+  assert.ok(state.reviews[0].agents.every((a) => a.status === 'done'));
+  assert.equal(clean('\x1b[31mred\x1b[0m\x1b]0;title\x07\r'), 'red ');
+  assert.equal(agentLabel('verifier-security'), 'Verifier · security');
+});
