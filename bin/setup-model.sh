@@ -340,6 +340,15 @@ check_codex_login() {
 }
 
 check_agy_login() {
+  local version
+  version="$(agy --version 2>/dev/null)" || version=""
+  version="${version%% *}"
+  if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    (($(_version_key "$version") >= $(_version_key 1.5.28))); then
+    agy login --status </dev/null >/dev/null 2>&1 && return
+    log_err "Antigravity CLI is not signed in; run agy login, or agy login --no-browser, then re-run setup"
+    return 1
+  fi
   agy usage >/dev/null 2>&1 && return
   log_err "Antigravity CLI is not signed in; run agy once to sign in"
   return 1
