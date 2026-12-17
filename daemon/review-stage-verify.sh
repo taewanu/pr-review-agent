@@ -93,7 +93,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
 fi
 
 log_step "applying edits"
-if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$PAYLOAD_FILE" 2>"$EDIT_ERR"; then
+if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$FINDINGS_FILE" 2>"$EDIT_ERR"; then
   cat "$EDIT_ERR" >&2
   log_failure "$(extract_category "$EDIT_ERR")" "$PR_URL" "$HEAD_OID" "apply_edits.py exited non-zero"
   exit 1
@@ -103,7 +103,7 @@ log_degradation_warnings "$EDIT_ERR"
 
 log_step "anchoring findings"
 python3 "$SCRIPT_DIR/anchor_findings.py" split \
-  "$PAYLOAD_FILE" "$DIFF_FILE" \
+  "$FINDINGS_FILE" "$DIFF_FILE" \
   --anchored "$ANCHORED_FILE" \
   --file-level "$FILE_LEVEL_FILE" \
   --unanchored "$UNANCHORED_FILE" \
@@ -111,7 +111,7 @@ python3 "$SCRIPT_DIR/anchor_findings.py" split \
 DROPPED_COMBO="$(grep -m1 '^dropped_forbidden_combo=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
 DROPPED_COMBO="${DROPPED_COMBO:-0}"
 
-jq -r '.summary' "$PAYLOAD_FILE" >"$SUMMARY_FILE"
+jq -r '.summary' "$FINDINGS_FILE" >"$SUMMARY_FILE"
 
 anchored_count="$(jq 'length' "$ANCHORED_FILE")"
 file_level_count="$(jq 'length' "$FILE_LEVEL_FILE")"

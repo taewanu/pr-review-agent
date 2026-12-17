@@ -303,6 +303,25 @@ def test_precision_fp_all_errored_is_none():
     assert run_eval.precision_fp([{"error": True}, {"error": True}]) is None
 
 
+@pytest.mark.parametrize("findings", [[], [{"body": "A verified description correction."}]])
+def test_run_review_scores_verified_findings_not_rendered_comments(tmp_path, monkeypatch, findings):
+    verified = tmp_path / ".pr-review-findings.json"
+    verified.write_text(json.dumps({"summary": "", "comments": findings}))
+    stub = tmp_path / "review.sh"
+    output = f"printf 'dryrun_findings=%s\\ndryrun_count=%s\\n' '{verified}' '{len(findings)}'\n"
+    if findings:
+        payload = tmp_path / ".pr-review-payload.json"
+        payload.write_text(json.dumps({"body": findings[0]["body"], "comments": []}))
+        output += f"printf 'dryrun_payload=%s\\n' '{payload}'\n"
+    stub.write_text(output)
+    monkeypatch.setattr(run_eval, "REVIEW_PR", stub)
+
+    result = run_eval.run_review({"pr_url": "https://example/pull/1"})
+    assert result["ok"]
+    assert result["findings"] == findings
+    assert result["count"] == len(findings)
+
+
 def test_run_review_kills_a_review_over_the_wall_clock_ceiling(tmp_path, monkeypatch):
     # A review-pr.sh whose own timeout fails to reap its child (a fanout run's
     # stuck subagent hung the tree for an hour) must not hang the eval: the harness

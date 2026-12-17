@@ -125,6 +125,7 @@ build_intent_file() {
 }
 
 PAYLOAD_FILE="$SCRATCH/.pr-review-payload.json"
+FINDINGS_FILE="$SCRATCH/.pr-review-findings.json"
 ANCHORED_FILE="$SCRATCH/.pr-review-anchored.json"
 FILE_LEVEL_FILE="$SCRATCH/.pr-review-file-level.json"
 UNANCHORED_FILE="$SCRATCH/.pr-review-unanchored.json"

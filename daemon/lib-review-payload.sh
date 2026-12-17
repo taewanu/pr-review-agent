@@ -1,10 +1,12 @@
 # shellcheck shell=bash
 
-# Keep the dry-run contract on stdout for the eval harness. The full payload
-# lets it read summary and findings without separate locators.
-# shellcheck disable=SC2154  # PAYLOAD_FILE set by the caller
+# shellcheck disable=SC2154  # artifact paths set by the caller
 emit_dryrun_contract() {
-  printf 'dryrun_payload=%s\n' "$PAYLOAD_FILE"
+  printf 'dryrun_findings=%s\n' "$FINDINGS_FILE"
+  if [[ "$1" -gt 0 ]]; then
+    printf 'dryrun_payload=%s\n' "$PAYLOAD_FILE"
+    printf 'dryrun_preview=%s\n' "$PAYLOAD_FILE"
+  fi
   printf 'dryrun_count=%s\n' "$1"
 }
 
