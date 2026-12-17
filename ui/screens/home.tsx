@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Field, Menu, Panel } from '../components/primitives.js';
 import type { ReviewMode } from '../core/use-dashboard.js';
@@ -12,7 +12,7 @@ export function Home({
   onSetup: () => void;
   onQuit: () => void;
 }) {
-  const [screen, setScreen] = useState('menu');
+  const [screen, setScreen] = useState<'menu' | 'watch' | 'review' | 'confirm'>('menu');
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   useInput((input, key) => {

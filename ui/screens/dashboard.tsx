@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';

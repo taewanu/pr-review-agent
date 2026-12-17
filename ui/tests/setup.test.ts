@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isSettingsRecord, saveArguments, type Settings } from '../domain/setup.js';
+import {
+  changeHarness,
+  harnesses,
+  isSettingsRecord,
+  saveArguments,
+  type Settings,
+} from '../domain/setup.js';
 
 const settings: Settings = { harness: 'claude', model: '', effort: 'high', council: '' };
+
+test('CLI selection only clears the model when switching away from its CLI', () => {
+  for (const previous of [...harnesses, 'invalid-cli']) {
+    for (const selected of harnesses) {
+      const before: Settings = {
+        harness: previous,
+        model: 'existing',
+        effort: 'medium',
+        council: 'claude:council',
+      };
+      const after = changeHarness(Object.freeze(before), selected);
+      assert.deepEqual(after, {
+        ...before,
+        harness: selected,
+        model: previous === selected ? before.model : '',
+      });
+    }
+  }
+});
 
 test('saving is opt-in, uses argv not shell text, and explicitly clears the council', () => {
   assert.deepEqual(saveArguments(settings, false), [

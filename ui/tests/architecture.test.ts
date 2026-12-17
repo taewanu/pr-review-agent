@@ -6,13 +6,42 @@ import ts from 'typescript';
 import { ESLint } from 'eslint';
 import { root } from '../services/backend.js';
 
-const allowed: Record<string, string[]> = {
+const allowed: Record<string, string[] | undefined> = {
+  'cli.tsx': ['screens', 'core'],
   domain: ['domain'],
   services: ['services', 'domain'],
   core: ['core', 'services', 'domain'],
   components: ['components'],
   screens: ['screens', 'components', 'core', 'domain'],
 };
+
+function staticImports(file: string, text: string): string[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const imports: string[] = [];
+  const walk = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    )
+      imports.push(node.moduleSpecifier.text);
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      const { literal } = node.argument;
+      if (ts.isStringLiteral(literal)) imports.push(literal.text);
+    }
+    if (
+      ts.isImportEqualsDeclaration(node) ||
+      (ts.isCallExpression(node) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          node.expression.getText(source) === 'require'))
+    ) {
+      assert.fail(`${file}: use static imports so architecture checks can verify the graph`);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  return imports;
+}
 
 test('the normalized import graph respects layers and contains no cycles', () => {
   const ui = join(root, 'ui');
@@ -24,46 +53,24 @@ test('the normalized import graph respects layers and contains no cycles', () =>
   const graph = new Map<string, string[]>();
   for (const file of files) {
     const layer = file.split('/')[0];
+    const allowedLayers = allowed[layer];
+    assert.ok(allowedLayers, `${file}: production files must belong to a known layer`);
     const imports: string[] = [];
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(join(ui, file), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const checkImport = (specifier: string) => {
+    for (const specifier of staticImports(file, readFileSync(join(ui, file), 'utf8'))) {
       if (!specifier.startsWith('.')) {
         if (layer === 'domain') assert.fail(`${file}: domain logic cannot import ${specifier}`);
-        return;
+        continue;
       }
       const target = relative(ui, resolve(ui, dirname(file), specifier)).replace(/\.js$/, '');
       const targetFile = files.find((name) => name.replace(/\.tsx?$/, '') === target);
       assert.ok(targetFile, `${file}: unresolved import ${specifier}`);
       const targetLayer = targetFile.split('/')[0];
-      if (allowed[layer])
-        assert.ok(
-          allowed[layer].includes(targetLayer),
-          `${file} imports forbidden layer ${targetLayer}; move the dependency behind the domain/core boundary`,
-        );
+      assert.ok(
+        allowedLayers.includes(targetLayer),
+        `${file} imports forbidden layer ${targetLayer}; move the dependency behind the domain/core boundary`,
+      );
       imports.push(targetFile);
-    };
-    const walk = (node: ts.Node) => {
-      if (
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-        node.moduleSpecifier &&
-        ts.isStringLiteral(node.moduleSpecifier)
-      )
-        checkImport(node.moduleSpecifier.text);
-      if (
-        ts.isCallExpression(node) &&
-        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-          node.expression.getText(source) === 'require')
-      ) {
-        assert.fail(`${file}: use static imports so architecture checks can verify the graph`);
-      }
-      ts.forEachChild(node, walk);
-    };
-    walk(source);
+    }
     graph.set(file, imports);
   }
   const visit = (file: string, path: string[]) => {
@@ -73,13 +80,45 @@ test('the normalized import graph respects layers and contains no cycles', () =>
   for (const file of files) visit(file, []);
 });
 
-test('lint rejects OS imports and raw effects in presentation code', async () => {
-  const eslint = new ESLint({ cwd: root });
+test('the architecture scanner counts type-only dependencies and rejects dynamic loading', () => {
+  assert.deepEqual(
+    staticImports('example.ts', `type Settings = import('../domain/setup.js').Settings;`),
+    ['../domain/setup.js'],
+  );
   for (const source of [
+    "import settings = require('../services/settings.js');",
+    "const settings = require('../services/settings.js');",
+    "void import('../services/settings.js');",
+  ])
+    assert.throws(() => staticImports('example.ts', source), /use static imports/);
+});
+
+test('lint rejects OS imports, raw effects, and deferred work in presentation code', async () => {
+  const eslint = new ESLint({ cwd: root });
+  const imports = [
     "import {useEffect as effect} from 'react'; effect(() => {}, []);",
+    "import React from 'react'; React.useEffect(() => {}, []);",
+    "import * as React from 'react'; React.useEffect(() => {}, []);",
     "import {readFileSync} from 'node:fs'; readFileSync('x');",
-  ]) {
-    const [result] = await eslint.lintText(source, { filePath: 'ui/screens/boundary-example.tsx' });
-    assert.ok(result.messages.some((message) => message.ruleId === 'no-restricted-imports'));
+    "import {setTimeout} from 'timers'; setTimeout(() => {}, 10);",
+  ];
+  const globals = [
+    'setTimeout(() => {}, 10);',
+    'globalThis.requestAnimationFrame(() => {});',
+    'globalThis.requestIdleCallback(() => {});',
+  ];
+  for (const filePath of ['ui/cli.tsx', 'ui/screens/example.tsx', 'ui/components/example.tsx']) {
+    for (const [rule, sources] of [
+      ['no-restricted-imports', imports],
+      ['no-restricted-globals', globals],
+    ] as const) {
+      for (const source of sources) {
+        const [result] = await eslint.lintText(source, { filePath });
+        assert.ok(
+          result.messages.some(({ ruleId }) => ruleId === rule),
+          `${filePath}: ${source}`,
+        );
+      }
+    }
   }
 });

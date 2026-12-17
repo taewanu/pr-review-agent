@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Box, Text, render } from 'ink';
 import { Home } from './screens/home.js';
 import { Dashboard } from './screens/dashboard.js';

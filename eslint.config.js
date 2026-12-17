@@ -5,10 +5,13 @@ import reactHooks from 'eslint-plugin-react-hooks';
 const boundary = (groups, message) => ({ group: groups, message });
 const noEffects = {
   name: 'react',
-  importNames: ['useEffect', 'useLayoutEffect', 'useInsertionEffect'],
-  message:
-    'Keep effects in ui/core resource hooks; screens and components only render state and dispatch actions.',
+  importNames: ['default', 'useEffect', 'useLayoutEffect', 'useInsertionEffect'],
+  message: 'Use named React imports and keep effects in ui/core resource hooks.',
 };
+const deferredWork = ['setTimeout', 'requestAnimationFrame', 'requestIdleCallback'].map((name) => ({
+  name,
+  message: 'Fix the state transition directly. Schedule external work in a core hook or service.',
+}));
 
 export default tseslint.config(
   { ignores: ['node_modules/**', 'ui/dist/**'] },
@@ -73,7 +76,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ['ui/screens/**', 'ui/components/**'],
+    files: ['ui/cli.tsx', 'ui/screens/**', 'ui/components/**', 'ui/domain/**'],
+    rules: {
+      'no-restricted-globals': ['error', { globals: deferredWork, checkGlobalObject: true }],
+    },
+  },
+  {
+    files: ['ui/cli.tsx', 'ui/screens/**', 'ui/components/**'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -81,7 +90,7 @@ export default tseslint.config(
           paths: [noEffects],
           patterns: [
             boundary(
-              ['node:*', '../services/**'],
+              ['node:*', 'timers', 'timers/**', '../services/**', './services/**'],
               'Use ui/core resource hooks instead of accessing services or the OS from presentation code.',
             ),
           ],
@@ -98,7 +107,7 @@ export default tseslint.config(
           paths: [noEffects],
           patterns: [
             boundary(
-              ['node:*', '../services/**', '../screens/**', '../core/**'],
+              ['node:*', 'timers', 'timers/**', '../services/**', '../screens/**', '../core/**'],
               'Shared components depend only on React and Ink, not application layers.',
             ),
           ],
