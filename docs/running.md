@@ -35,6 +35,8 @@ On a fresh `.env`, `run.sh` offers it at the first start in a terminal. A manual
 bash bin/setup-model.sh
 ```
 
+After setup, run the same command in a terminal and choose which setting to change: harness, model, effort, or council. You can also re-run full setup. Changing the harness asks you to choose a model and only asks for effort if the existing effort is incompatible.
+
 Use Up/Down (or `j`/`k`) to move and Enter to select. The current value is highlighted when it is still available. At the Code Finder council step, use only the review model, keep the existing council, or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
 
 Without a large enough interactive terminal, fixed choices use numbered lists and Enter accepts the value shown in brackets. For the council, enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
@@ -48,7 +50,7 @@ bash bin/setup-model.sh --list-models --harness codex
 bash bin/setup-model.sh --harness codex --model <model>
 ```
 
-`<model>` is a name from that list. With `claude`, `--model` takes any model name or alias Claude Code accepts, and leaving it out keeps the daemon default. `--effort <level>` sets the effort. `--no-test-call` skips the test call.
+`<model>` is a name from that list. With `claude`, `--model` takes any model name or alias Claude Code accepts; on initial Claude setup you can omit the model to use the daemon default. Once a harness is configured, flags write only the settings you pass: for example, `--effort high` or `--council-models <list>` leaves the harness and model unchanged. Switching harnesses requires `--model`. If the current effort is not compatible with the new model, pass a compatible `--effort <level>` in the same command. `--no-test-call` skips the test calls.
 
 To check the current setting without changing it:
 

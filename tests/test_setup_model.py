@@ -1181,6 +1181,7 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
         ) as process:
             try:
                 if width == 70:
+                    respond(b"> full (default)", b"\n")
                     respond(b"> codex (default)", b"\n")
                     respond(b"> example-second (default)", b"\n")
                     respond(b"> low (default)", b"\n")
@@ -1193,6 +1194,7 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
                     respond(b"> send (default)", b"\x1b[B")
                     respond(b"> skip", b"\n")
                 else:
+                    respond(b"Setup option [full]:", b"\n")
                     respond(b"Agent CLI [codex]:", b"\n")
                     respond(b"Model [example-second]:", b"\n")
                     respond(b"Effort [low]:", b"\n")
@@ -1391,6 +1393,103 @@ def test_flags_can_write_and_clear_a_council_without_test_calls(base):
         assert result.returncode == 0, result.stderr
         assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == normalized
     assert _model_calls(calls) == []
+
+
+@pytest.mark.parametrize(
+    ("answers", "replacements", "settings"),
+    [
+        (
+            "harness\nclaude\nclaude-next\nskip\n",
+            (("codex", "claude"), ('"example-first"', "claude-next")),
+            "REVIEW_HARNESS=claude\nREVIEW_MODEL=claude-next\n",
+        ),
+        (
+            "model\nexample-second\nskip\n",
+            (('"example-first"', "example-second"),),
+            "REVIEW_MODEL=example-second\n",
+        ),
+        ("effort\nmedium\nskip\n", (("=high", "=medium"),), "REVIEW_EFFORT=medium\n"),
+        ("council\ndone\nskip\n", (("=claude:alternate", "="),), "CODE_FINDER_COUNCIL_MODELS=\n"),
+    ],
+)
+def test_configured_terminal_changes_only_selected_settings(base, answers, replacements, settings):
+    dotenv = _dotenv(base)
+    previous = (
+        'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
+        "CODE_FINDER_COUNCIL_MODELS=claude:alternate\n"
+    )
+    dotenv.write_bytes((ENV_BODY + previous).encode())
+    result = _on_terminal(
+        ["bash", str(SETUP), str(dotenv)], _env(base, FAKE_CATALOG=_catalog(base)), answers
+    )
+    assert result.returncode == 0, result.stderr
+    assert "What do you want to change?" in result.stderr
+    assert "REVIEW_EFFORT stays empty" not in result.stderr
+    for old, new in replacements:
+        previous = previous.replace(old, new)
+    assert dotenv.read_bytes() == (ENV_BODY + previous).encode()
+    assert result.stdout == settings
+
+
+def test_targeted_effort_draft_resumes_without_entering_full_setup(base):
+    dotenv = _dotenv(base)
+    body = 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
+    dotenv.write_text(body)
+    env = _env(base, FAKE_CATALOG=_catalog(base), PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    stopped = _on_terminal(["bash", str(SETUP), str(dotenv)], env, "effort\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert dotenv.read_text() == body
+    (draft,) = (base / "state").glob("setup-model-*.json")
+    assert json.loads(draft.read_text())["action"] == "effort"
+
+    resumed = _run(base, [], dotenv, env, stdin="resume\nmedium\nskip\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert resumed.stdout == "REVIEW_EFFORT=medium\n"
+    assert "Agent CLI:" not in resumed.stderr
+    assert "Council models [" not in resumed.stderr
+    assert dotenv.read_text() == body.replace("high", "medium")
+    assert not draft.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "old", "new"),
+    [
+        (["--effort", "medium"], "=high", "=medium"),
+        (["--council-models", "claude:other"], "=claude:alternate", "=claude:other"),
+        (["--model", "example-second"], '="example-first"', "=example-second"),
+    ],
+)
+def test_partial_flags_leave_unmentioned_dotenv_settings_untouched(base, args, old, new):
+    dotenv = _dotenv(base)
+    body = (
+        ENV_BODY + 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
+        "CODE_FINDER_COUNCIL_MODELS=claude:alternate\n"
+    )
+    dotenv.write_bytes(body.encode())
+    env = _env(base, FAKE_CATALOG=_catalog(base), REVIEW_HARNESS="claude", REVIEW_EFFORT="low")
+    result = _run(base, [*args, "--no-test-call"], dotenv, env)
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) == 1
+    assert dotenv.read_bytes() == body.replace(old, new).encode()
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--effort", "max"], "not max"),
+        (["--model", "example-second"], "not the current medium"),
+        (["--harness", "claude"], "--model is required when changing the harness"),
+    ],
+)
+def test_partial_flags_reject_an_incompatible_update_without_writing(base, args, error):
+    dotenv = _dotenv(base)
+    body = 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=medium\n'
+    dotenv.write_text(body)
+    result = _run(base, [*args, "--no-test-call"], dotenv, _env(base, FAKE_CATALOG=_catalog(base)))
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert result.stdout == ""
+    assert dotenv.read_text() == body
 
 
 def test_harness_change_test_calls_existing_bare_council_on_the_new_cli(base):

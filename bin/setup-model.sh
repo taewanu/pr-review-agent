@@ -18,15 +18,17 @@ Usage:
 
 Sets REVIEW_HARNESS, REVIEW_MODEL, and REVIEW_EFFORT in ENV_FILE, by default
 .env in this checkout. With no flags it also asks for Code Finder council
-models. With write flags it asks nothing and reads no input.
+models. In a terminal with an existing setup, choose one setting to change or
+re-run the full setup. Write flags read no input and, after initial setup, leave
+unspecified settings alone. Changing harness requires choosing a new model.
 
   --harness NAME   the agent CLI, claude, codex, or agy; default: the current
                    setting
-  --model NAME     the model; required with codex and agy (for agy, the name
-                   without its effort suffix); with claude, omitted means the
-                   daemon default, written as an empty REVIEW_MODEL
+  --model NAME     the model; required when changing harness or setting up
+                   codex or agy for the first time. For agy, omit the effort
+                   suffix. Initial Claude setup can use the daemon default.
   --effort LEVEL   one of: ${REVIEW_EFFORT_LEVELS}; with codex or agy, one the
-                   model lists; default: the daemon default
+                   model lists; default: keep the current effort if configured
   --council-models LIST
                    ordered comma-separated model or harness:model entries;
                    pass an empty string to clear the council
@@ -124,6 +126,7 @@ WORK=""
 OUT=""
 resume_file="" writing_settings=0
 saved_cli="" saved_model="" saved_effort="" saved_test="" saved_council="" council_stage="pending"
+setup_action=full
 picker_lines=0 picker_tty="" picker_height=0 picker_width=0
 
 clear_picker() {
@@ -139,7 +142,8 @@ save_progress() (
   mkdir -p "$dir" && tmp="$(mktemp "$dir/.setup-model.XXXXXX")" || return 1
   if jq -n --arg cli "$saved_cli" --arg model "$saved_model" --arg effort "$saved_effort" \
     --arg test "$saved_test" --arg council "$saved_council" --arg stage "$council_stage" \
-    '{cli:$cli, model:$model, effort:$effort, test:$test, council:$council, stage:$stage}' >"$tmp" &&
+    --arg action "$setup_action" \
+    '{cli:$cli, model:$model, effort:$effort, test:$test, council:$council, stage:$stage, action:$action}' >"$tmp" &&
     mv -f "$tmp" "$resume_file"; then
     return 0
   fi
@@ -346,14 +350,16 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
   resume_file="$(_state_dir)/setup-model-$id.json"
   [[ -f "$resume_file" ]] || return 0
   if data="$(jq -ser 'select(length == 1) | .[0]
-    | [.cli, .model, .effort, .test, (.council | strings | gsub("\t"; " ")), .stage]
+    | [.cli, .model, .effort, .test, (.council | strings | gsub("\t"; " ")), .stage, (.action // "full")]
     | select(all(.[]; type == "string" and (test("[[:cntrl:]]") | not))) | .[]' "$resume_file" 2>/dev/null)"; then
     while IFS= read -r value; do fields+=("$value"); done <<<"$data"
   fi
-  if [[ "${fields[0]:-}" != claude && "${fields[0]:-}" != codex && "${fields[0]:-}" != agy ]] ||
+  if ((${#fields[@]} != 7)) ||
+    [[ "${fields[0]}" != claude && "${fields[0]}" != codex && "${fields[0]}" != agy ]] ||
     [[ ! "${fields[1]:-}" =~ $DOTENV_VALUE_RE ]] ||
     [[ -n "${fields[3]}" && "${fields[3]}" != send && "${fields[3]}" != skip ]] ||
     [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]] ||
+    [[ ! "${fields[6]}" =~ ^(full|harness|model|effort|council)$ ]] ||
     { [[ -n "${fields[4]}" ]] && ! council="$(parse_code_finder_models "${fields[4]}" "${fields[0]}" 2>/dev/null)"; }; then
     printf 'Saved setup progress could not be read; starting over.\n' >&2
     rm -f "$resume_file"
@@ -371,6 +377,7 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
   fi
   saved_cli="${fields[0]}" saved_model="${fields[1]}" saved_effort="${fields[2]}"
   saved_test="${fields[3]}" saved_council="$council" council_stage="${fields[5]}"
+  setup_action="${fields[6]}"
 }
 
 set_cli() {
@@ -937,24 +944,78 @@ fi
 [[ ! -e "$DOTENV" || -w "$DOTENV" ]] ||
   fail "${DOTENV} is not writable, so it is unchanged; make it writable with chmod u+w and re-run"
 
-if ! current_harness="$(resolve_review_harness "$DOTENV" 2>/dev/null)"; then
+configured_harness="$(REVIEW_HARNESS='' resolve_tunable REVIEW_HARNESS "$DOTENV")"
+configured=0 partial=0
+[[ ! "$configured_harness" =~ ^(claude|codex|agy)$ ]] || configured=1
+if [[ "$mode" == flags ]] && ((configured)); then
+  current_harness="$configured_harness"
+elif ! current_harness="$(resolve_review_harness "$DOTENV" 2>/dev/null)"; then
   [[ "$mode" == wizard || -n "$harness_arg" ]] || refuse_bad_harness "; nothing was written"
   current_harness=claude
 fi
+current_effort="$(resolve_review_effort "$DOTENV" 2>/dev/null)"
+write_harness=1 write_model=1 write_effort=1
 if [[ "$mode" == wizard ]]; then
   offer_resume
+  if [[ -z "$saved_cli" ]] && ((configured)) && [[ -t 0 ]]; then
+    menu 'What do you want to change?' 'Setup option' full \
+      harness 'Change the agent CLI and choose a model' \
+      model 'Change the review model' effort 'Change reasoning effort' \
+      council 'Change the Code Finder council' full 'Re-run full setup'
+    setup_action="$prompt_reply"
+  fi
+  if [[ "$setup_action" != full ]]; then
+    ((configured)) || fail "the setup changed since this draft; run setup again and choose Start over"
+    partial=1
+    current_harness="$configured_harness"
+    current_effort="$(REVIEW_EFFORT='' resolve_review_effort "$DOTENV" 2>/dev/null)"
+  fi
+  case "$setup_action" in
+    full | harness) ;;
+    *)
+      [[ -z "$saved_cli" || "$saved_cli" == "$current_harness" ]] ||
+        fail "the harness changed since this draft; run setup again and choose Start over"
+      saved_cli="$current_harness"
+      ;;
+  esac
   if [[ -z "$saved_cli" ]]; then
     menu 'Agent CLI:' 'Agent CLI' "$current_harness" \
       claude "$(cli_label claude)" codex "$(cli_label codex)" agy "$(cli_label agy)"
     saved_cli="$prompt_reply"
   fi
   set_cli "$saved_cli"
+  case "$setup_action" in
+    harness)
+      if [[ "$cli" == "$current_harness" ]]; then
+        remove_progress
+        printf 'No settings changed.\n' >&2
+        exit 0
+      fi
+      write_effort=0
+      ;;
+    model) write_harness=0 write_effort=0 ;;
+    effort) write_harness=0 write_model=0 ;;
+    council) write_harness=0 write_model=0 write_effort=0 ;;
+  esac
 else
   set_cli "${harness_arg:-$current_harness}"
   [[ -z "$model_arg" || "$model_arg" =~ $DOTENV_VALUE_RE ]] ||
     fail "a model name holds only letters, digits, and . _ : / @ [ ] -; nothing was written"
   [[ -z "$effort_arg" || " $REVIEW_EFFORT_LEVELS " == *" $effort_arg "* ]] ||
     fail "--effort takes one of: ${REVIEW_EFFORT_LEVELS}; nothing was written"
+  if ((configured)); then
+    partial=1
+    current_effort="$(REVIEW_EFFORT='' resolve_review_effort "$DOTENV" 2>/dev/null)"
+    write_harness=0 write_model=0 write_effort=0
+    [[ -z "$harness_arg" ]] || write_harness=1
+    [[ -z "$model_arg" ]] || write_model=1
+    [[ -z "$effort_arg" ]] || write_effort=1
+    if [[ "$cli" != "$current_harness" ]]; then
+      [[ -n "$model_arg" ]] || usage_error "--model is required when changing the harness"
+    elif [[ -z "$model_arg" ]]; then
+      model_arg="$(REVIEW_MODEL='' resolve_tunable REVIEW_MODEL "$DOTENV")"
+    fi
+  fi
   if [[ "$cli" != claude ]]; then
     [[ -n "$model_arg" ]] ||
       usage_error "--model is required with $cli, which has no default model; bash bin/setup-model.sh --list-models --harness $cli lists the names"
@@ -977,12 +1038,20 @@ else
 fi
 
 current_model=""
-[[ "$current_harness" != "$cli" ]] || current_model="$(resolve_tunable REVIEW_MODEL "$DOTENV")"
+if [[ "$current_harness" == "$cli" ]]; then
+  if ((partial)); then
+    current_model="$(REVIEW_MODEL='' resolve_tunable REVIEW_MODEL "$DOTENV")"
+  else
+    current_model="$(resolve_tunable REVIEW_MODEL "$DOTENV")"
+  fi
+fi
 catalog=""
 if [[ "$cli" != claude ]]; then
   load_catalog || true
   if [[ "$mode" == flags ]]; then
     model="$model_arg"
+  elif ((write_model == 0)); then
+    model="$current_model"
   elif [[ -n "$saved_model" ]]; then
     model="$saved_model"
   elif ((${#slugs[@]} == 0)); then
@@ -1036,6 +1105,8 @@ else
   daemon_model="$(REVIEW_MODEL='' resolve_review_model /dev/null)"
   if [[ "$mode" == flags ]]; then
     model="${model_arg:-$daemon_model}"
+  elif ((write_model == 0)); then
+    model="${current_model:-$daemon_model}"
   elif [[ -n "$saved_model" ]]; then
     model="$saved_model"
   else
@@ -1048,8 +1119,10 @@ else
   model_out="$model"
   if [[ "$model" == "$daemon_model" ]]; then
     model_out=""
-    printf 'REVIEW_MODEL stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_model" >&2
-  elif [[ "$model" != *claude-* ]]; then
+    if ((write_model)); then
+      printf 'REVIEW_MODEL stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_model" >&2
+    fi
+  elif ((write_model)) && [[ "$model" != *claude-* ]]; then
     printf '%s is not a full model name; if it is an alias, the model it names can change when the claude CLI updates.\n' "$model" >&2
   fi
 fi
@@ -1059,16 +1132,28 @@ levels="$(usable_levels "$model")"
 [[ -n "$levels" ]] || fail "$model supports none of the effort levels the daemon accepts ($REVIEW_EFFORT_LEVELS); nothing was written"
 daemon_effort="$(REVIEW_EFFORT='' resolve_review_effort /dev/null)"
 if [[ "$mode" == flags ]]; then
-  effort="${effort_arg:-$daemon_effort}"
+  default_effort="$daemon_effort"
+  effort_source=default
+  if ((configured)); then
+    default_effort="$current_effort"
+    effort_source=current
+  fi
+  effort="${effort_arg:-$default_effort}"
   if [[ " $levels " != *" $effort "* ]]; then
     [[ -z "$effort_arg" ]] ||
       fail "$model on $cli takes effort ${levels// /, }, not ${effort}; nothing was written"
-    fail "$model on $cli takes effort ${levels// /, }, not the default ${effort}; pass --effort with one of them; nothing was written"
+    fail "$model on $cli takes effort ${levels// /, }, not the $effort_source ${effort}; pass --effort with one of them; nothing was written"
   fi
+elif ((write_effort == 0)) && [[ " $levels " == *" $current_effort "* ]]; then
+  effort="$current_effort"
+elif ((write_effort == 0)) && [[ "$setup_action" != harness ]]; then
+  fail "$model on $cli takes effort ${levels// /, }, not the current $current_effort; set a compatible effort or pass --model and --effort together; nothing was written"
 elif [[ -n "$saved_effort" && " $levels " == *" $saved_effort "* ]]; then
+  write_effort=1
   effort="$saved_effort"
 else
-  default_effort="$(resolve_review_effort "$DOTENV" 2>/dev/null)"
+  write_effort=1
+  default_effort="$current_effort"
   [[ " $levels " == *" $default_effort "* ]] || default_effort="${levels%% *}"
   effort_options=()
   for level in $levels; do
@@ -1087,10 +1172,12 @@ effort_out="$effort"
 # Pin effort for codex and agy: a future default might not suit the pinned model.
 if [[ "$cli" == claude && "$effort" == "$daemon_effort" ]]; then
   effort_out=""
-  printf 'REVIEW_EFFORT stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_effort" >&2
+  if ((write_effort)); then
+    printf 'REVIEW_EFFORT stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_effort" >&2
+  fi
 fi
 
-if [[ "$mode" == wizard ]]; then
+if [[ "$mode" == wizard && ("$setup_action" == full || "$setup_action" == council) ]]; then
   current_council="$(CODE_FINDER_COUNCIL_MODELS='' resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
   if [[ "$council_stage" != confirmed ]]; then
     saved_test=""
@@ -1098,11 +1185,16 @@ if [[ "$mode" == wizard ]]; then
     council_stage=confirmed
   fi
   council_arg="$saved_council"
-  if [[ -n "$current_council" || -n "$council_arg" ]]; then
+  if [[ "$current_council" != "$council_arg" || ("$setup_action" == full && -n "$current_council") ]]; then
     council_write=1
   fi
 elif [[ "$council_write" == 0 ]]; then
-  council_arg="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
+  if ((partial)); then
+    council_arg="$(CODE_FINDER_COUNCIL_MODELS='' resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
+  else
+    council_arg="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
+  fi
+  council_stage=confirmed
 fi
 council=""
 if [[ -n "$council_arg" ]]; then
@@ -1135,9 +1227,17 @@ else
   printf '%s on %s is not verified; the first review will show whether it works.\n' "$model" "$cli" >&2
 fi
 
-settings=("REVIEW_HARNESS=$cli" "REVIEW_MODEL=$model_out" "REVIEW_EFFORT=$effort_out")
+settings=()
+((write_harness == 0)) || settings+=("REVIEW_HARNESS=$cli")
+((write_model == 0)) || settings+=("REVIEW_MODEL=$model_out")
+((write_effort == 0)) || settings+=("REVIEW_EFFORT=$effort_out")
 if [[ "$council_write" == 1 ]]; then
   settings+=("CODE_FINDER_COUNCIL_MODELS=${council//$'\n'/,}")
+fi
+if ((${#settings[@]} == 0)); then
+  remove_progress
+  printf 'No settings changed.\n' >&2
+  exit 0
 fi
 writing_settings=1
 set_dotenv_keys "$DOTENV" "${settings[@]}" || exit 1
