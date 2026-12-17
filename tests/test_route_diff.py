@@ -331,6 +331,11 @@ def test_risky_paths_recognize_acronym_prefixes(path):
     assert route_diff.find_risky_paths([path, "src/HTTPConfig.java"]) == [path]
 
 
+@pytest.mark.parametrize("path", ["deploy/HAProxy.cfg", "src/ACLs.py"])
+def test_risky_paths_preserve_unsplit_tokens(path):
+    assert route_diff.find_risky_paths([path]) == [path]
+
+
 @pytest.mark.parametrize(
     "path",
     ["compose.yaml", "deploy/compose.yml", "deploy/compose.local.yaml", "deploy/Compose.dev.YML"],
