@@ -63,26 +63,20 @@ BUCKET_MODES = {
     "question": ("stands", "withdrawn"),
 }
 
-# A settled verdict resolves the thread. Dedup alone doesn't change GitHub's
-# thread state.
 RESOLVE_MODES = ("confirmed", "withdrawn")
 
-# A reply-driven stamp names no commit, so record who and why instead.
 STAMP_RATIONALE = {
     "confirmed": "confirmed fixed by the author",
     "withdrawn": "withdrawn by the author as a false positive",
 }
 
-# Ack reaction per bucket. GitHub's reaction set is fixed to
-# +1/-1/laugh/confused/heart/hooray/rocket/eyes, so the design note's 🙏 is not
-# postable; +1 is the "noted" marker. fix_claim/question read as "seen".
+# GitHub's fixed reaction set makes +1 the acknowledgment marker.
 BUCKET_REACTION = {
     "fix_claim": "eyes",
     "question": "eyes",
     "acknowledgment": "+1",
 }
 
-# Use the operator's reply ID so polling skips the individual reply.
 SENTINEL = "<!-- pr-review-agent:reply:{id} -->"
 
 
@@ -354,9 +348,7 @@ def main() -> int:
     patch_ok = 0
     resolve_ok = 0
     stamp_ok = 0
-    # A running copy of each Finding body, so accumulating edits (the resolution
-    # stamp here, the acknowledgment Reply sentinel later) build on each other
-    # instead of clobbering.
+    # Carry forward stamp edits so the later acknowledgment PATCH doesn't clobber them.
     finding_work = dict(finding_bodies)
 
     def do_resolve(reply: dict) -> None:
@@ -402,13 +394,10 @@ def main() -> int:
         else:
             print(f"no thread id for finding {fid}; skipping resolve", file=sys.stderr)
 
-    # Acknowledgments have no body and are handled by the reaction and sentinel loop.
     for r in replies:
         if not r.get("body"):
             continue
-        # Resolve only after the POST lands (rc == 0): a thread must not collapse
-        # off an ack that never posted. A failed POST logs and the loop continues,
-        # so one bad reply never skips the rest of the burst.
+        # Don't collapse a thread whose acknowledgment POST failed.
         full_body = build_body(r["body"], str(r["addressed_comment_id"]), link_for(args, r))
         rc, err = create_reply(
             args.owner, args.repo, args.number, str(r["in_reply_to_id"]), full_body
@@ -423,11 +412,7 @@ def main() -> int:
                 file=sys.stderr,
             )
 
-    # --- Reactions + bodiless sentinel PATCH: every reply, independent of the
-    # text-reply path above. The reaction is idempotent; an acknowledgment then
-    # embeds the Reply sentinel in its parent Finding once the reaction lands (its
-    # only dedup carrier). finding_work (above) carries any stamp already written, so
-    # a sentinel PATCH builds on it instead of clobbering.
+    # A bodiless acknowledgment relies on its reaction and a dedup sentinel on the parent.
     for r in replies:
         bucket = r["bucket"]
         addressed_id = str(r["addressed_comment_id"])

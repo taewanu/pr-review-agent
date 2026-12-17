@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Keep daemon state so a reinstall can resume where it left off.
 
 set -euo pipefail
 

@@ -28,8 +28,6 @@ import time
 import unicodedata
 from pathlib import Path
 
-# Off a terminal an activity text is capped at this many columns; on one it
-# takes what the terminal has left after the prefix, but never fewer than the floor.
 TEXT_LIMIT = 80
 MIN_TEXT_COLUMNS = 20
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
@@ -140,7 +138,6 @@ def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = N
     caller's own exit line speaks for the call.
     """
     if event.get("type") != "assistant":
-        # result, system/hook_*, user (tool_result), rate_limit_event: skip.
         return None
     lines: list[str] = []
     for block in event.get("message", {}).get("content", []):
@@ -148,11 +145,9 @@ def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = N
         if btype == "tool_use":
             lines.append(f"→ {_summarize_tool(block, roots, width and width - 2)}")
         elif btype == "text":
-            # Narrate the agent's prose live (it also reappears in the final result).
             text = prose(block.get("text", ""), roots, width)
             if text:
                 lines.append(text)
-        # btype == "thinking": skip (reasoning noise)
     return "\n".join(lines) if lines else None
 
 
@@ -185,7 +180,6 @@ def run(
     cost_out: Path | None = None,
     clock=time.monotonic,
 ) -> int:
-    # Create the raw output up front so timeout leaves an empty file.
     raw_out.write_text("")
     start = clock()
     roots = clone_roots()
@@ -215,7 +209,6 @@ def run(
             result_text = event.get("result")
             if isinstance(result_text, str):
                 raw_out.write_text(result_text)
-            # Write cost only on a completed result so timeouts don't imply a known cost.
             if cost_out is not None:
                 cost = event.get("total_cost_usd")
                 if isinstance(cost, (int, float)):

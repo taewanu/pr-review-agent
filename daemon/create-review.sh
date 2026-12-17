@@ -135,7 +135,6 @@ trap 'rm -rf "$WORK"' EXIT
 
 summary="$(cat "$SUMMARY_FILE")"
 
-# Make dropped findings visible to the reader, not just in the daemon log.
 dropped_note=""
 if [[ "$DROPPED_COMBO" -gt 0 ]]; then
   noun="findings"
@@ -152,11 +151,9 @@ if [[ -n "$HEAD_SHA" ]]; then
   sentinel=$'\n'"<!-- pr-review-agent:sha:${HEAD_SHA} -->"
 fi
 
-# Share the emoji maps so inline and file-level rendering stay in sync.
 SEV_EMOJI='{"important":"🔴","nit":"🟡","pre_existing":"🟣"}'
 TYPE_EMOJI='{"bug":"🐛","refactor":"🔧","polish":"✨","intent":"🔀"}'
 
-# Share one jq expression for both comment surfaces so they can't drift.
 # shellcheck disable=SC2016  # $typ/$sev are jq's own variables, bound by --argjson
 COMMENT_BODY_JQ='"_" + ($typ[.type] // "❓") + " " + .type + "_ | _"
   + ($sev[.severity] // "❓") + " " + .severity + "_" + "\n\n" + .body'

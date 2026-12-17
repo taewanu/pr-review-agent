@@ -111,15 +111,11 @@ def _rollup(findings: list[dict]) -> list[str]:
     ]
 
 
-# The rollup line through its last entry, as _rollup renders it into a body.
 _ROLLUP_RE = re.compile(
     r"^\*\*\d+ findings? · \d+ open · \d+ resolved\*\*\n\n(?:- [^\n]*\n)*- [^\n]*$",
     re.MULTILINE,
 )
-# The scope line render_status_comment puts under every head-line.
 _SCOPE_RE = re.compile(r"^_Scope: [^\n]*_$", re.MULTILINE)
-# The scope line with no index block under it, as a review renders it when its
-# own thread read failed.
 _BARE_SCOPE_RE = re.compile(r"^_Scope: [^\n]*_$(?=\n\n<details>)", re.MULTILINE)
 
 

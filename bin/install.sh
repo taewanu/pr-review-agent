@@ -36,7 +36,6 @@ launchctl bootout "$DOMAIN/$PLIST_NAME" 2>/dev/null || true
 
 mkdir -p "$HOME/Library/LaunchAgents"
 
-# Use `|` as the sed delimiter to avoid escaping slashes in paths.
 sed \
   -e "s|__REPO_ROOT__|${REPO_ROOT}|g" \
   -e "s|__PATH__|${PATH}|g" \

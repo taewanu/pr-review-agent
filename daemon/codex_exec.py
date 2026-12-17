@@ -32,12 +32,10 @@ from stream_format import (
 )
 
 PROFILE = "pr-review-agent"
-# What codex exec prints, after validating its arguments, when stdin is empty.
 NO_PROMPT = "No prompt provided via stdin."
 # The shared temp roots on Linux and their real paths on macOS, where /tmp and
 # /var/tmp are symlinks into /private.
 TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
-# Events whose message is printed whole, since nothing else keeps it.
 ERROR_EVENTS = ("turn.failed", "error")
 
 
@@ -78,7 +76,6 @@ def find_codex(search_path: str) -> tuple[str, str | None]:
             return real_codex(candidate), shims[0] if shims else None
         except SystemExit:
             shims.append(candidate)
-    # Every codex found is a shim, so real_codex raises the shim message.
     return real_codex(shims[0] if shims else None), None
 
 
@@ -92,11 +89,7 @@ def build_argv(
     gh_denies: tuple[str, ...] = (),
 ) -> list[str]:
     codex_bin = real_codex(codex_on_path)
-    # Codex re-executes its own binary inside the sandbox, so the profile must let
-    # it read the install. It runs by its real path because a read grant on the
-    # binary's directory does not cover the symlinks between the PATH entry and
-    # the binary, and the grant is the install root, the parent of the binary's
-    # directory, because some installs keep the native binary beside a launcher.
+    # Codex re-execs in the sandbox, so grant the install root, not just its launcher.
     install_root = os.path.dirname(os.path.dirname(codex_bin))
     argv = [
         codex_bin,
@@ -201,14 +194,8 @@ def check_accepts_argv(codex_bin: str) -> None:
 
 def sandbox_config(install_root: str, gh_denies: tuple[str, ...] = ()) -> list[str]:
     """The `-c` pairs that bound what the agent's shell commands can reach."""
-    # One inline table: codex rejects the profile as dotted keys. Read is limited
-    # to the platform minimum, the codex install, and the clone; nothing is
-    # writable and the network is off, because the clone is the PR author's.
-    # On macOS, :minimal grants read and write on the system temp roots, and only
-    # a glob deny overrides that grant (`X*` hides the root's listing, `X/**` its
-    # contents). Linux expands a glob deny into the matching files by walking the
-    # disk at sandbox start and aborts on a directory it cannot list, such as
-    # systemd's root-only ones in /tmp, so there a path deny masks each root.
+    # Codex requires an inline profile table. macOS :minimal temp grants need glob denies;
+    # Linux glob walks can abort on root-only directories, so use path denies there.
     if sys.platform == "darwin":
         temp_denies = "".join(f'"{root}*"="deny", "{root}/**"="deny", ' for root in TEMP_ROOTS)
     elif sys.platform == "linux":
@@ -320,8 +307,6 @@ def format_stream(lines, prefix: str, tokens_out: Path, clock=time.monotonic) ->
         rendered = render_event(event, roots, width)
         if rendered is not None:
             emit(rendered, prefix, None if event.get("type") in ERROR_EVENTS else width)
-    # Written only on a completed turn, so a timeout leaves no sidecar and no
-    # closing line, as on claude. Codex reports no cost, so the line names none.
     if tokens is not None:
         tokens_out.write_text(str(tokens))
         emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))

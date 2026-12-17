@@ -33,7 +33,6 @@ _try_claim_slot() {
   return 1
 }
 
-# Cap the pool to prevent a typo from fanning out too many agents.
 readonly CLAUDE_SLOT_POOL_CEILING=16
 
 # Degrade inside a live review rather than aborting it. Zero slots would spin
@@ -86,7 +85,6 @@ acquire_claude_slot() {
   done
 }
 
-# Accept an empty path so early-exit cleanup can call this unconditionally.
 release_claude_slot() {
   local lockfile="${1:-}"
   [[ -n "$lockfile" ]] && rm -f "$lockfile"

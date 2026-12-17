@@ -7,8 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 REPO_ROOT="$SCRIPT_DIR/.."
 
-# Skip before network calls during quota backoff: every lens would fail, and
-# retrying would only rewrite the same status. A deliberate skip is not an error.
 if PAUSE_UNTIL="$(session_pause_active)"; then
   log_info "session limit pause active, polling resumes at $(format_clock_time "$PAUSE_UNTIL")"
   exit 0
@@ -26,7 +24,6 @@ if [[ ! -r "$APP_KEY_PATH" ]]; then
 fi
 
 CONFIG_ERR="$(mktemp -t pr-review-poll-config.XXXXXX)"
-# Record outcomes in workers so the summary doesn't need another GitHub query.
 CYCLE_OUTCOME_DIR="$(mktemp -d -t pr-review-cycle.XXXXXX)"
 trap 'rm -f "$CONFIG_ERR"; rm -rf "$CYCLE_OUTCOME_DIR"' EXIT
 
@@ -46,7 +43,6 @@ if [[ "$PRIOR_IDLE" -ge 1 ]]; then
 fi
 CYCLE_DID_WORK=0
 
-# Finish an in-place idle line before printing new output, or the lines will join.
 IDLE_LINE_PENDING=0
 if [[ "$_LOG_QUIET" -eq 1 && "$CYCLE_TTY" -eq 1 ]]; then
   IDLE_LINE_PENDING=1
@@ -74,8 +70,7 @@ MAX_PARALLEL="$(jq -r '.max_parallel' <<<"$CONFIG")"
 
 log_info "watched: ${REPOS[*]} (app: $GITHUB_APP_ID, opt-out: ${OPT_OUT_LABEL:-disabled}, parallel: $MAX_PARALLEL)"
 
-# Keep installations in a parallel array for Bash 3.2, which lacks associative
-# arrays. An inconclusive probe must not be treated as proof the App is missing.
+# Bash 3.2 lacks associative arrays; an inconclusive probe is not a missing installation.
 log_step "resolving App installations"
 REPO_INSTALL_IDS=()
 for ri in "${!REPOS[@]}"; do
@@ -93,8 +88,7 @@ for ri in "${!REPOS[@]}"; do
   fi
 done
 
-# Advance dedup state only on success so failed reviews retry. Return zero so
-# waiting for a failed worker doesn't abort the tick under set -e.
+# A failed worker must not advance dedup or abort polling under errexit.
 dispatch_review() {
   local owner="$1" repo_name="$2" pr_number="$3" head_sha="$4" pr_url="$5"
   shift 5
@@ -109,14 +103,12 @@ dispatch_review() {
   return 0
 }
 
-# macOS Bash 3.2 lacks wait -n; wait on workers in FIFO order. The cap spans repos
-# because total concurrent agent load is the constraint.
+# Bash 3.2 lacks wait -n; wait in FIFO order.
 review_pids=()
 review_head=0
 
 for ri in "${!REPOS[@]}"; do
   repo="${REPOS[$ri]}"
-  # Warm the installation token here so calls in command substitutions reuse it.
   installation_id="${REPO_INSTALL_IDS[$ri]}"
   [[ -n "$installation_id" ]] || continue
   PRA_INSTALLATION_ID="$installation_id"
@@ -167,14 +159,12 @@ for ri in "${!REPOS[@]}"; do
     _LOG_QUIET=0
     flush_idle_line
 
-    # Run replies regardless of SHA dedup. Keep this step in the foreground so
-    # a reply cannot race the same PR's review when both edit or resolve threads.
+    # Run replies in the foreground so they can't mutate a thread concurrently with its review.
     if ! run_with_pr_timeout "reply-dispatch" "$pr_url" "$head_sha" \
       bash "$SCRIPT_DIR/reply-pr.sh" --app-id "$GITHUB_APP_ID" "$pr_url"; then
       log_err "reply check failed for $pr_url — continuing to review step"
     fi
 
-    # Fall back to local state if the reviews API can't supply the sentinel.
     last_sha=""
     if sentinel_sha="$(discover_sentinel_sha "$owner" "$repo_name" "$pr_number" "$PRA_BOT_LOGIN_REST")"; then
       last_sha="$sentinel_sha"
@@ -209,7 +199,6 @@ for ri in "${!REPOS[@]}"; do
   done < <(jq -c '.[]' <<<"$prs_json")
 done
 
-# Drain workers so their state writes land before the next cycle.
 wait
 
 if [[ "$CYCLE_DID_WORK" -eq 1 ]]; then
