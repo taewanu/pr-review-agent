@@ -6,8 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# Resolved before anything else, so a bad harness or a codex or agy run without a
-# model fails here rather than after the status comment announces a review.
+# Validate the harness and model before posting a status that announces a review.
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
 log_info "harness: ${REVIEW_HARNESS}"
@@ -153,8 +152,7 @@ INTENT_FILE=""
 # files. Process substitution keeps the total in this shell.
 log_total_review_cost() {
   [[ -n "${SCRATCH:-}" ]] || return 0
-  # Empty until a sidecar is found: no sidecar means no agent reported a cost
-  # (codex and agy never do), which the ledger records as unknown rather than $0.
+  # Without a cost sidecar the ledger records unknown, not $0.
   local total_cost="" cost_file
   while IFS= read -r cost_file; do
     total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
@@ -462,8 +460,8 @@ DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
 # Agents read line numbers from a copy; anchor and validate against the raw diff.
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
-# Keep Code Finder output outside the clone so peers and the Verifier can't
-# read transcripts, model metadata, or each other's findings from their tools.
+# Keep Code and Security Finder output outside the clone so peers and the
+# Verifier can't read transcripts, model metadata, or raw findings via tools.
 CODE_DIR="$(mktemp -d /tmp/pr-review-code.XXXXXX)"
 RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 
@@ -601,12 +599,8 @@ else
   log_info "intent role skipped: no description and no linked issue"
 fi
 if [[ "$RUN_SECURITY_FINDER" == true ]]; then
-  if [[ -f "$SCRIPT_DIR/../.claude/agents/review-agent-security.md" ]]; then
-    LENS_LABELS+=(security)
-    LENS_RAW_FILES+=("$SCRATCH/.pr-review-raw-security.txt")
-  else
-    log_info "Security finder selected by router but skipped: review-agent-security.md is not installed"
-  fi
+  LENS_LABELS+=(security)
+  LENS_RAW_FILES+=("$CODE_DIR/.pr-review-raw-security.txt")
 fi
 
 AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"

@@ -89,7 +89,16 @@ def _calls(base: Path) -> list[dict]:
 
 
 def _run_agent(
-    base: Path, mode="read-only", *, agent=AGENT, control=None, clone=None, prompt=PROMPT
+    base: Path,
+    mode="read-only",
+    *,
+    agent=AGENT,
+    control=None,
+    clone=None,
+    prompt=PROMPT,
+    lib=LIB,
+    mock_darwin=False,
+    env=None,
 ):
     bindir = _install_fake(base, {"response": RESULT, **(control or {})})
     clone = clone or base / "clone"
@@ -97,18 +106,20 @@ def _run_agent(
     (clone / "prompt.txt").write_text(prompt)
     raw = clone / ".pr-review-raw.txt"
     script = (
-        f"REVIEW_HARNESS=agy; REVIEW_MODEL={MODEL}; REVIEW_EFFORT={EFFORT}; "
+        ("uname() { printf '%s\\n' Darwin; }; " if mock_darwin else "")
+        + f"REVIEW_HARNESS=agy; REVIEW_MODEL={MODEL}; REVIEW_EFFORT={EFFORT}; "
         'cd "$1"; shift; rc=0; run_agent "$@" || rc=$?; exit "$rc"'
     )
     args = [str(clone), mode, "30", "prompt.txt", str(raw), "phase", *([agent] if agent else [])]
     result = subprocess.run(
-        ["bash", "-c", f'set -euo pipefail; source "{LIB}"; {script}', "_", *args],
+        ["bash", "-c", f'set -euo pipefail; source "{lib}"; {script}', "_", *args],
         capture_output=True,
         text=True,
         env={
             **os.environ,
             "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
             "PR_REVIEW_PLANTED": "operator secret",
+            **(env or {}),
         },
         timeout=60,
     )
@@ -117,6 +128,52 @@ def _run_agent(
 
 def _flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
+
+
+@pytest.mark.parametrize("role", ["code", "intent", "security"])
+def test_agy_finder_receives_trusted_contract_and_role_permissions(base, role):
+    clone = base / "clone"
+    (clone / "docs").mkdir(parents=True)
+    (clone / "docs" / "finder-output.md").write_text("PLANTED OUTPUT CONTRACT\n")
+    credentials = dict.fromkeys(("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_APP_TOKEN"), "test-value")
+    result, _ = _run_agent(
+        base, agent=f"review-agent-{role}", clone=clone, mock_darwin=True, env=credentials
+    )
+    assert result.returncode == 0, result.stderr
+    (call,) = _calls(base)
+    settings = json.loads(_flag(call["argv"], "--settings"))
+    deny = settings["permissions"]["deny"]
+    assert ("run_command(*)" in deny) == (role != "intent")
+    assert {"read_url(*)", "mcp(*)"} <= set(deny)
+    assert not credentials.keys() & call["env"].keys()
+    content = call["input"]["message"]["content"]
+    contract = (REPO_ROOT / "docs" / "finder-output.md").read_text().strip()
+    assert content.endswith(f"{contract}\n\n{PROMPT}")
+    assert f"## {role.title()}\n" in content
+    assert "PLANTED OUTPUT CONTRACT" not in content
+
+
+@pytest.mark.parametrize("contract", [None, " \n\t"])
+def test_agy_does_not_launch_security_finder_without_bundled_contract(base, contract):
+    operator = base / "operator"
+    daemon = operator / "daemon"
+    daemon.mkdir(parents=True)
+    for name in ("lib.sh", "agent_isolation.py"):
+        shutil.copyfile(DAEMON / name, daemon / name)
+    for module in DAEMON.glob("lib-*.sh"):
+        shutil.copyfile(module, daemon / module.name)
+    docs = operator / "docs"
+    docs.mkdir()
+    shutil.copyfile(REPO_ROOT / "docs" / "review-guide.md", docs / "review-guide.md")
+    if contract is not None:
+        (docs / "finder-output.md").write_text(contract)
+    shutil.copytree(AGENTS, operator / ".claude" / "agents")
+    result, _ = _run_agent(
+        base, agent="review-agent-security", lib=daemon / "lib.sh", mock_darwin=True
+    )
+    assert result.returncode == 1
+    assert "finder-output.md: expected a readable, nonempty file" in result.stderr
+    assert _calls(base) == []
 
 
 @darwin_only

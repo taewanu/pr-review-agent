@@ -525,7 +525,7 @@ def test_orchestrate_mode_is_no_longer_available(base):
     assert _calls(base) == []
 
 
-@pytest.mark.parametrize("role", ["code", "intent", "editor"])
+@pytest.mark.parametrize("role", ["code", "intent", "security", "editor"])
 def test_codex_review_role_github_isolation(base, role):
     bindir = _install_fake(base)
     real = bindir / "github-cli"
@@ -652,7 +652,9 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
     planted_guide = clone / guide.relative_to(REPO_ROOT)
     planted_guide.parent.mkdir()
     planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
-    args = _write_roles(clone, ("code", "intent"))
+    contract = guide.with_name("finder-output.md")
+    (planted_guide.parent / contract.name).write_text("PLANTED OUTPUT CONTRACT\n")
+    args = _write_roles(clone, ("code", "intent", "security"))
     result = _bash(
         base,
         _FAN_OUT,
@@ -664,6 +666,7 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
     assert "intent role exited 1" in result.stderr
     assert (clone / ".pr-review-raw-code.txt").read_text() == "code task\n"
     assert (clone / ".pr-review-raw-intent.txt").read_text() == ""
+    assert (clone / ".pr-review-raw-security.txt").read_text() == "security task\n"
     systems = {
         c["stdin"].split()[0]: _config(c["argv"])["developer_instructions"].strip()
         for c in _calls(base)
@@ -673,8 +676,11 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
         for section in guide.read_text().split("\n## ")[1:]
     }
     assert systems == {
-        role: f"{_body(f'review-agent-{role}').strip()}\n\n{guide_sections[role.title()]}"
-        for role in ("code", "intent")
+        role: (
+            f"{_body(f'review-agent-{role}').strip()}\n\n{guide_sections[role.title()]}"
+            f"\n\n{contract.read_text().strip()}"
+        )
+        for role in ("code", "intent", "security")
     }
     # Every slot is back in the pool once the fan-out returns.
     assert not list((base / "state").glob("claude-slot-*.lock"))
@@ -709,7 +715,7 @@ def test_a_role_past_the_cap_is_named_and_surfaces_as_a_timeout(base):
     assert (clone / ".pr-review-raw-code.txt").read_text() == "code task\n"
 
 
-@pytest.mark.parametrize("role", ["code", "intent"])
+@pytest.mark.parametrize("role", ["code", "intent", "security"])
 def test_each_finder_returns_the_payload_in_its_final_message(tmp_path, role):
     intent = tmp_path / "intent.md"
     intent.write_text("The PR description.")

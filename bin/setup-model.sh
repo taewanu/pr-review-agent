@@ -318,8 +318,6 @@ load_catalog() {
   ((${#slugs[@]} > 0)) || catalog=""
 }
 
-# usable_levels <model>: the daemon's effort levels the catalog lists for
-# the model, space-separated, or all of them when the catalog lists none.
 usable_levels() {
   local supported="" level out=""
   if [[ -n "$catalog" ]]; then
@@ -678,8 +676,7 @@ else
   effort="$(menu "Effort levels $model takes:" "Effort" "$default_effort" "${effort_options[@]}")"
 fi
 effort_out="$effort"
-# Under codex and agy the effort stays written, because a later default might
-# be a level the pinned model does not support.
+# Pin effort for codex and agy: a future default might not suit the pinned model.
 if [[ "$cli" == claude && "$effort" == "$daemon_effort" ]]; then
   effort_out=""
   printf 'REVIEW_EFFORT stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_effort" >&2

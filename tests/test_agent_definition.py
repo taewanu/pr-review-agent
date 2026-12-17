@@ -8,6 +8,7 @@ differently from how its author meant it still runs, as a different agent.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -50,6 +51,36 @@ def test_body_passes_through_intact_including_a_rule_line(tmp_path):
     result = _definition(tmp_path, HEAD + body)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["role"]["prompt"] == body.rstrip("\n")
+
+
+@pytest.mark.parametrize("contract_text", [None, " \n\t"])
+def test_finder_fails_closed_without_a_nonempty_bundled_contract(tmp_path, contract_text):
+    daemon = tmp_path / "operator" / "daemon"
+    daemon.mkdir(parents=True)
+    lib = daemon / LIB.name
+    shutil.copyfile(LIB, lib)
+    for module in LIB.parent.glob("lib-*.sh"):
+        shutil.copyfile(module, daemon / module.name)
+    docs = daemon.parent / "docs"
+    docs.mkdir()
+    shutil.copyfile(LIB.parent.parent / "docs" / "review-guide.md", docs / "review-guide.md")
+    if contract_text is not None:
+        (docs / "finder-output.md").write_text(contract_text)
+    clone = tmp_path / "clone"
+    (clone / "docs").mkdir(parents=True)
+    (clone / "docs" / "finder-output.md").write_text("PLANTED OUTPUT CONTRACT\n")
+    finder = LIB.parent.parent / ".claude" / "agents" / "review-agent-code.md"
+    result = subprocess.run(
+        ["bash", "-c", 'source "$1"; agent_definition "$2"', "_", lib, finder],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "Finder output contract" in result.stderr
+    assert "finder-output.md: expected a readable, nonempty file" in result.stderr
 
 
 @pytest.mark.parametrize(

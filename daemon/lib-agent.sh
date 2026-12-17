@@ -82,7 +82,7 @@ review_guide_section() {
 }
 
 agent_definition() {
-  local fields name description tools prompt heading section
+  local fields name description tools prompt heading section contract_file contract
   if ! fields="$(agent_fields "$1")"; then
     log_err "agent definition ${fields}"
     return 1
@@ -96,11 +96,18 @@ agent_definition() {
   case "$name" in
     review-agent-code) heading=Code ;;
     review-agent-intent) heading=Intent ;;
+    review-agent-security) heading=Security ;;
     *) heading="" ;;
   esac
   if [[ -n "$heading" ]]; then
     section="$(review_guide_section "$heading")" || return 1
-    prompt+=$'\n\n'"$section"
+    contract_file="$(dirname "${BASH_SOURCE[0]}")/../docs/finder-output.md"
+    if [[ ! -f "$contract_file" ]] ||
+      ! contract="$(cat "$contract_file")" || [[ "$contract" != *[![:space:]]* ]]; then
+      log_err "Finder output contract ${contract_file}: expected a readable, nonempty file"
+      return 1
+    fi
+    prompt+=$'\n\n'"$section"$'\n\n'"$contract"
   fi
   jq -n --arg name "$name" --arg description "$description" --arg tools "$tools" \
     --arg prompt "$prompt" \
@@ -210,7 +217,7 @@ agent_system_prompt() {
   write_run_file "$2" "$prompt"
 }
 
-# Read agent definitions from this checkout, never the PR author's clone.
+# Read agent definitions and the Finder contract from this checkout, never the PR author's clone.
 # Run from inside the clone so inspection tools see the reviewed checkout.
 run_agent() (
   case "$1" in
@@ -222,7 +229,7 @@ run_agent() (
   esac
   unset -v CODE_FINDER_COUNCIL_MODELS
   local gh_denies='[]'
-  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-editor ]]; then
+  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-security || "${6:-}" == review-agent-editor ]]; then
     unset -v GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
       GITHUB_APP_TOKEN GH_APP_TOKEN GITHUB_APP_INSTALLATION_TOKEN GH_APP_INSTALLATION_TOKEN \
       _GH_TOKEN_VALUE "${!_GH_TOKEN_CACHE_@}" || return 1
@@ -356,12 +363,8 @@ run_agent_codex() {
   return "$rc"
 }
 
-# The --settings every agy call runs under. The terminal sandbox holds shell
-# commands to reading the clone and writing agy's private TMPDIR, with no
-# network; denying every write makes the clone read-only, and the system temp
-# roots it would otherwise grant are denied. A tool that would ask is denied in
-# headless mode, so nothing runs outside the sandbox; the URL and MCP tools are
-# denied outright.
+# Headless agy denies prompts for approval, so terminal tools stay sandboxed.
+# Deny the shared temp roots agy would otherwise grant.
 AGY_SETTINGS='{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","agentMode":"","permissions":{"allow":[],"ask":[],"deny":["write_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)","read_file(/tmp)","read_file(/private/tmp)","read_file(/var/tmp)","read_file(/private/var/tmp)"]}}'
 
 # agy loads rules, skills, agents, plugins, hooks, and MCP servers from these
@@ -404,7 +407,7 @@ run_agent_agy() {
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
   fi
-  if [[ "$agent" == review-agent-code || "$agent" == review-agent-editor ]]; then
+  if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
@@ -427,8 +430,7 @@ run_agent_agy() {
     return 1
   fi
   here="$(dirname "${BASH_SOURCE[0]}")"
-  # Events go to a file the formatter follows, not a pipe, for the reason
-  # run_agent_codex gives; the group kill reaches commands in their own groups.
+  # A descendant can hold a pipe open after timeout; follow a file instead.
   (
     cd "$run/workspace" || exit 1
     TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
