@@ -17,10 +17,15 @@ Usage:
   bash bin/setup-model.sh --list-models [--harness claude|codex|agy] [ENV_FILE]
 
 Sets REVIEW_HARNESS, REVIEW_MODEL, and REVIEW_EFFORT in ENV_FILE, by default
-.env in this checkout. With no flags it also asks for Code Finder council
-models. In a terminal with an existing setup, choose one setting to change or
-re-run the full setup. Write flags read no input and, after initial setup, leave
-unspecified settings alone. Changing harness requires choosing a new model.
+.env in this checkout. Setup prompts let you choose a harness, model, effort,
+and whether to use only the review model or configure a Code Finder council.
+In a terminal with an existing setup, change one setting or re-run full setup.
+Interrupt setup with Ctrl-C and run the same command to resume saved choices
+or start over. Set NO_COLOR to disable terminal colors.
+
+Before saving, test calls can check the listed models using only "Reply with
+OK", not repository code. Write flags read no input and, after initial setup,
+leave unspecified settings alone. Changing harness requires a new model.
 
   --harness NAME   the agent CLI, claude, codex, or agy; default: the current
                    setting
@@ -47,7 +52,7 @@ Exit status:
   0    success
   1    a check failed or a value was refused; nothing was written
   2    usage error
-  ${TIMEOUT_EXIT}  a question went unanswered; nothing was written
+  ${TIMEOUT_EXIT}  a setup prompt went unanswered; nothing was written
 EOF
 }
 
@@ -121,6 +126,15 @@ terminal_wizard=0
 if [[ -t 0 && -t 1 && -t 2 && -n "${TERM:-}" && "$TERM" != dumb ]]; then
   terminal_wizard=1
 fi
+prompt_color="" focus_color="" current_color="" hint_color="" warning_color="" error_color="" reset_color=""
+
+setup_line() {
+  printf '%s%s%s\n' "$1" "$2" "$reset_color" >&2
+}
+
+setup_error() {
+  log_err "$error_color$*$reset_color"
+}
 
 WORK=""
 OUT=""
@@ -169,7 +183,7 @@ cleanup() {
     if ((writing_settings)) && settings_are_written "${settings[@]}"; then
       remove_progress
     elif [[ -n "$saved_cli" || "$setup_action" == harness ]] && ! save_progress; then
-      log_err 'could not save setup progress'
+      setup_error 'could not save setup progress'
     elif [[ -f "$resume_file" ]]; then
       printf '\nSetup progress saved. Run bash bin/setup-model.sh again with the same env file to resume.\n' >&2
     fi
@@ -179,7 +193,7 @@ cleanup() {
 
 remove_progress() {
   if [[ -n "$resume_file" ]]; then
-    rm -f "$resume_file" || log_err 'could not remove saved setup progress'
+    rm -f "$resume_file" || setup_error 'could not remove saved setup progress'
     resume_file=""
   fi
 }
@@ -192,24 +206,24 @@ fi
 ANSWER_TIMEOUT_SECONDS="${PR_REVIEW_ANSWER_TIMEOUT_SECONDS:-120}"
 
 fail() {
-  log_err "$*"
+  setup_error "$*"
   exit 1
 }
 
 # Prompts use stderr because callers capture stdout; TIMEOUT_EXIT means no answer.
 ask() {
-  printf '%s [%s]: ' "$1" "${3:-$2}" >&2
+  printf '%s%s %s[%s]%s: ' "$prompt_color" "$1" "$current_color" "${3:-$2}" "$reset_color" >&2
   IFS= read -t "$ANSWER_TIMEOUT_SECONDS" -r prompt_reply || unanswered
   prompt_reply="${prompt_reply:-$2}"
 }
 
 unanswered() {
   printf '\n' >&2
-  log_err "no answer within ${ANSWER_TIMEOUT_SECONDS} seconds, or input ended; nothing was written to the env file"
+  setup_error "no answer within ${ANSWER_TIMEOUT_SECONDS} seconds, or input ended; nothing was written to the env file"
   exit "$TIMEOUT_EXIT"
 }
 
-choice_question() {
+choice_prompt() {
   if ((terminal_wizard)); then
     printf '%s' "$1"
   else
@@ -239,6 +253,30 @@ picker_size() {
   picker_height="${BASH_REMATCH[1]}" picker_width="${BASH_REMATCH[2]}"
 }
 
+if [[ -z "${NO_COLOR+x}" ]] && picker_size; then
+  prompt_color="$(_sgr 1 36)"
+  focus_color="$(_sgr 1 32)"
+  current_color="$(_sgr 33)"
+  hint_color="$(_sgr 36)"
+  warning_color="$(_sgr 33)"
+  error_color="$(_sgr 1 31)"
+  reset_color="$(_sgr 0)"
+fi
+
+picker_row() {
+  local width="$1" color="$2" row="$3" tag="$4" detail="$5"
+  printf '%s%s%s' "$color" "${row:0:width}" "$reset_color" >&2
+  width=$((width - ${#row}))
+  if ((width > 0)) && [[ -n "$tag" ]]; then
+    printf '%s%s%s' "$current_color" "${tag:0:width}" "$reset_color" >&2
+    width=$((width - ${#tag}))
+  fi
+  if ((width > 0)) && [[ -n "$detail" ]]; then
+    printf '%s' "${detail:0:width}" >&2
+  fi
+  printf '\n' >&2
+}
+
 read_picker_key() {
   local suffix
   IFS= read -rsn1 -t "$ANSWER_TIMEOUT_SECONDS" key || {
@@ -253,7 +291,7 @@ read_picker_key() {
 }
 
 single_picker() {
-  local heading="$1" default="$2" key focus=0 top=0 count visible i row marker label
+  local heading="$1" default="$2" key focus=0 top=0 count visible i marker label tag detail color
   shift 2
   local options=("$@")
   count=$((${#options[@]} / 2))
@@ -267,17 +305,19 @@ single_picker() {
     ((focus >= top)) || top="$focus"
     ((focus < top + visible)) || top=$((focus - visible + 1))
     clear_picker
-    printf '%.*s\n' "$((picker_width - 1))" "$heading" >&2
+    setup_line "$prompt_color" "${heading:0:picker_width-1}"
     for ((i = top; i < top + visible; i++)); do
-      marker=' '
-      [[ "$i" != "$focus" ]] || marker='>'
+      marker=' ' color="" tag="" detail=""
+      [[ "$i" != "$focus" ]] || {
+        marker='>'
+        color="$focus_color"
+      }
       label="${options[i * 2]}"
-      [[ "$label" != "$default" ]] || label+=' (default)'
-      row="$marker $label"
-      [[ -z "${options[i * 2 + 1]}" ]] || row+="  ${options[i * 2 + 1]}"
-      printf '%.*s\n' "$((picker_width - 1))" "$row" >&2
+      [[ "$label" != "$default" ]] || tag=' (default)'
+      [[ -z "${options[i * 2 + 1]}" ]] || detail="  ${options[i * 2 + 1]}"
+      picker_row "$((picker_width - 1))" "$color" "$marker $label" "$tag" "$detail"
     done
-    printf 'Up/Down or j/k: move   Enter: select\n' >&2
+    setup_line "$hint_color" 'Up/Down or j/k: move   Enter: select'
     picker_lines=$((visible + 2))
     read_picker_key || continue
     case "$key" in
@@ -287,7 +327,7 @@ single_picker() {
         prompt_reply="${options[focus * 2]}"
         clear_picker
         picker_tty=""
-        printf '%s %s\n' "$heading" "$prompt_reply" >&2
+        printf '%s%s%s %s\n' "$prompt_color" "$heading" "$reset_color" "$prompt_reply" >&2
         return
         ;;
     esac
@@ -295,18 +335,18 @@ single_picker() {
 }
 
 menu() {
-  local heading="$1" question="$2" default="$3" answer k
+  local heading="$1" prompt="$2" default="$3" answer k
   shift 3
   if picker_size; then
     single_picker "$heading" "$default" "$@"
     return
   fi
   local options=("$@")
-  question="$(choice_question "$question")"
+  prompt="$(choice_prompt "$prompt")"
   printf '%s\n' "$heading" >&2
   print_options "$@"
   while true; do
-    ask "$question" "$default"
+    ask "$prompt" "$default"
     answer="$prompt_reply"
     if [[ "$answer" =~ ^[0-9]{1,3}$ ]] && ((10#$answer >= 1 && 10#$answer * 2 <= ${#options[@]})); then
       answer="${options[$((10#$answer * 2 - 2))]}"
@@ -317,7 +357,7 @@ menu() {
         return
       }
     done
-    printf 'Choose a number or a name from the list.\n' >&2
+    setup_line "$warning_color" 'Choose a number or a name from the list.'
   done
 }
 
@@ -325,11 +365,11 @@ ask_model() {
   while true; do
     ask "$1" "$2"
     if [[ -z "$prompt_reply" ]]; then
-      printf 'A model name is required.\n' >&2
+      setup_line "$warning_color" 'A model name is required.'
     elif [[ "$prompt_reply" =~ $DOTENV_VALUE_RE ]]; then
       return
     else
-      printf 'A model name holds only letters, digits, and . _ : / @ [ ] -\n' >&2
+      setup_line "$warning_color" 'A model name holds only letters, digits, and . _ : / @ [ ] -'
     fi
   done
 }
@@ -363,7 +403,7 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
     [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]] ||
     [[ ! "${fields[6]}" =~ ^(full|harness|model|effort|council)$ ]] ||
     { [[ -n "${fields[4]}" ]] && ! council="$(parse_code_finder_models "${fields[4]}" "${fields[0]}" 2>/dev/null)"; }; then
-    printf 'Saved setup progress could not be read; starting over.\n' >&2
+    setup_line "$warning_color" 'Saved setup progress could not be read; starting over.'
     rm -f "$resume_file"
     return
   fi
@@ -390,14 +430,14 @@ set_cli() {
 
 check_on_path() {
   command -v "$cli" >/dev/null 2>&1 && return
-  log_err "$cli is not on PATH; install ${product}, then re-run bash bin/setup-model.sh"
+  setup_error "$cli is not on PATH; install ${product}, then re-run bash bin/setup-model.sh"
   return 1
 }
 
 check_claude_login() {
   # The status JSON names the account, so only its loggedIn field is read.
   claude auth status --json 2>/dev/null | jq -e .loggedIn >/dev/null 2>&1 && return
-  log_err "Claude Code is not logged in; run claude auth login"
+  setup_error "Claude Code is not logged in; run claude auth login"
   return 1
 }
 
@@ -411,7 +451,7 @@ print(codex_exec.find_codex(os.environ.get("PATH", os.defpath))[0])' "$REPO_ROOT
 
 check_codex_login() {
   "$codex_bin" login status >/dev/null 2>&1 && return
-  log_err "Codex is not logged in; run codex login"
+  setup_error "Codex is not logged in; run codex login"
   return 1
 }
 
@@ -422,11 +462,11 @@ check_agy_login() {
   if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
     (($(_version_key "$version") >= $(_version_key 1.5.28))); then
     agy login --status </dev/null >/dev/null 2>&1 && return
-    log_err "Antigravity CLI is not signed in; run agy login, or agy login --no-browser, then re-run setup"
+    setup_error "Antigravity CLI is not signed in; run agy login, or agy login --no-browser, then re-run setup"
     return 1
   fi
   agy usage >/dev/null 2>&1 && return
-  log_err "Antigravity CLI is not signed in; run agy once to sign in"
+  setup_error "Antigravity CLI is not signed in; run agy once to sign in"
   return 1
 }
 
@@ -440,7 +480,7 @@ check_temp_root() {
   temp_root="$(cd "$WORK/../.." && pwd -P)"
   case "$temp_root/" in
     /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "$(cli_label "$cli") refuses to run in ${temp_root}, where each per-PR clone would land, because its sandbox denies the system temp directories; run export TMPDIR=\"\$HOME/.pr-review-agent/tmp\" && mkdir -p \"\$TMPDIR\" in the shell that starts the daemon, then re-run bash bin/setup-model.sh there; nothing was written"
+      setup_error "$(cli_label "$cli") refuses to run in ${temp_root}, where each per-PR clone would land, because its sandbox denies the system temp directories; run export TMPDIR=\"\$HOME/.pr-review-agent/tmp\" && mkdir -p \"\$TMPDIR\" in the shell that starts the daemon, then re-run bash bin/setup-model.sh there; nothing was written"
       return 1
       ;;
   esac
@@ -525,7 +565,7 @@ check_effort() {
   local levels
   levels="$(usable_levels "$model")"
   [[ " $levels " != *" $effort "* ]] || return 0
-  log_err "$model on $cli takes effort ${levels// /, }, not ${effort}; set REVIEW_EFFORT to one of them"
+  setup_error "$model on $cli takes effort ${levels// /, }, not ${effort}; set REVIEW_EFFORT to one of them"
   return 1
 }
 
@@ -537,7 +577,7 @@ run_test_call() (
   local rc=0
   (cd "$WORK" && run_agent read-only 120 "$OUT/prompt.txt" "$OUT/raw.txt" "test call") || rc=$?
   if ((rc != 0)) || [[ ! -s "$OUT/raw.txt" ]]; then
-    log_err "${model} did not answer on ${cli} and nothing was written; run bash bin/setup-model.sh --check, and confirm the model name with --list-models"
+    setup_error "${model} did not answer on ${cli} and nothing was written; run bash bin/setup-model.sh --check, and confirm the model name with --list-models"
     if [[ -s "$OUT/raw.txt.stderr" ]]; then
       printf 'Its last stderr lines:\n' >&2
       tail -n 5 "$OUT/raw.txt.stderr" >&2
@@ -585,7 +625,8 @@ print_probe_notice() {
     printf '%s:%s\n' "$cli" "$model"
     extra_probe_targets "$1"
   )
-  printf '\nBefore using these providers to review private repositories:\n' >&2
+  printf '\n' >&2
+  setup_line "$warning_color" 'Before using these providers to review private repositories:'
   if [[ "$providers" == *" agy "* ]]; then
     printf '%s\n' 'Antigravity CLI: Google records and stores service interactions, which can include code from PR reviews. Check the Antigravity terms and your data settings.' >&2
   fi
@@ -717,7 +758,7 @@ council_numbered() {
 council_picker() {
   local height="$1" width="$2" current="$3"
   shift 3
-  local p entry key i j order marker line visible label top=0 focus=1 custom_at=0
+  local p entry key i j order marker line visible label tag color top=0 focus=1 custom_at=0
   local rows=() selected=("")
   picker_tty="$(stty -g)"
   council_stage=picking
@@ -743,26 +784,31 @@ council_picker() {
       top=$((top - 1))
     fi
     clear_picker
-    printf 'Code Finder council (%d selected)\n' "$((${#selected[@]} - 1))" >&2
-    printf 'Up/Down or j/k: move   Space: toggle\nEnter: confirm   c: add a custom model\n' >&2
+    setup_line "$prompt_color" "Code Finder council ($((${#selected[@]} - 1)) selected)"
+    setup_line "$hint_color" 'Up/Down or j/k: move   Space: toggle'
+    setup_line "$hint_color" 'Enter: confirm   c: add a custom model'
     for ((i = top; i < top + visible; i++)); do
       entry="${rows[$i]}"
+      tag="" color=""
       if [[ "$entry" != *:* ]]; then
         line="  $entry"
       else
         marker=" " order="[ ]"
-        if ((i == focus)); then marker='>'; fi
+        if ((i == focus)); then
+          marker='>'
+          color="$focus_color"
+        fi
         for j in "${!selected[@]}"; do
           [[ "${selected[$j]}" != "$entry" ]] || order="[x] $j."
         done
         label="${entry#*:}"
         if ((custom_at && i >= custom_at)); then label="$entry"; fi
         line="$marker $order $label"
-        if [[ "$entry" == "$cli:$model" ]]; then line+=" (review model)"; fi
+        if [[ "$entry" == "$cli:$model" ]]; then tag=" (review model)"; fi
       fi
-      printf '%s\n' "${line:0:width-1}" >&2
+      picker_row "$((width - 1))" "$color" "$line" "$tag" ""
     done
-    printf 'Rows %d-%d of %d; none = review model\n' "$((top + 1))" "$((top + visible))" "${#rows[@]}" >&2
+    setup_line "$hint_color" "Rows $((top + 1))-$((top + visible)) of ${#rows[@]}; none = review model"
     picker_lines=$((visible + 4))
 
     read_picker_key || continue
@@ -1085,7 +1131,7 @@ if [[ "$cli" != claude ]]; then
       print_options "${model_options[@]}"
       printf '  %d) type a model name\n' "$((${#slugs[@]} + 1))" >&2
       while true; do
-        ask_model "$(choice_question Model)" "${current_model:-1}"
+        ask_model "$(choice_prompt Model)" "${current_model:-1}"
         model="$prompt_reply"
         [[ "$model" =~ ^[0-9]+$ ]] || break
         pick=$((10#$model))
@@ -1125,7 +1171,7 @@ else
       printf 'REVIEW_MODEL stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_model" >&2
     fi
   elif ((write_model)) && [[ "$model" != *claude-* ]]; then
-    printf '%s is not a full model name; if it is an alias, the model it names can change when the claude CLI updates.\n' "$model" >&2
+    setup_line "$warning_color" "$model is not a full model name; if it is an alias, the model it names can change when the claude CLI updates."
   fi
 fi
 [[ "$mode" != wizard ]] || saved_model="$model"
@@ -1226,7 +1272,7 @@ if [[ "$test_call" == 1 ]]; then
   run_test_call || exit 1
   test_council "$council" || exit 1
 else
-  printf '%s on %s is not verified; the first review will show whether it works.\n' "$model" "$cli" >&2
+  setup_line "$warning_color" "$model on $cli is not verified; the first review will show whether it works."
 fi
 
 settings=()
@@ -1248,7 +1294,7 @@ printf '%s\n' "${settings[@]}"
 printf 'Wrote these lines to %s.\n' "$DOTENV" >&2
 for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
   [[ -z "$(printenv "$key" || true)" ]] ||
-    printf '%s is also set in your shell environment, which overrides .env.\n' "$key" >&2
+    setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
 done
 printf 'The daemon reads these settings every polling cycle, so a running daemon uses them from its next cycle without a restart.\n' >&2
 
@@ -1257,5 +1303,5 @@ if [[ -e "$plist" ]]; then
   plist_path="$(plutil -extract EnvironmentVariables.PATH raw -o - "$plist" 2>/dev/null)" || plist_path=""
   cli_dir="$(dirname "$(command -v "$cli")")"
   [[ ":$plist_path:" == *":$cli_dir:"* ]] ||
-    printf 'The installed launchd job'"'"'s PATH does not include %s, where %s lives; re-run bash bin/install.sh so the background daemon can find it.\n' "$cli_dir" "$cli" >&2
+    setup_line "$warning_color" "The installed launchd job's PATH does not include $cli_dir, where $cli lives; re-run bash bin/install.sh so the background daemon can find it."
 fi

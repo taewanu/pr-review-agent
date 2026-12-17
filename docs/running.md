@@ -29,7 +29,7 @@ If you use mise, `mise install` provides the Python 3.13 pinned in `mise.toml` i
 
 `bin/setup-model.sh` sets `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` in `.env`. It checks that the CLI is installed and signed in. For Claude Code it also checks the version; for Codex it checks that the `codex` it runs is the real binary, not a version-manager shim, and that it accepts every flag and config key the daemon sends; for the Antigravity CLI it checks the effort against the models `agy models` lists. Before asking whether to send test calls, the wizard lists every distinct provider and model that would receive "Reply with OK" and shows a data-use notice for each provider. The calls contain no repository code. It writes nothing unless every required check passes. `bash bin/setup-model.sh --help` lists every flag and exit status.
 
-On a fresh `.env`, `run.sh` offers it at the first start in a terminal. A manual `review-pr.sh` run in a terminal also offers setup if no review CLI is configured; decline to continue with Claude. The daemon and noninteractive reviews do not prompt. To run setup yourself:
+`run.sh` offers setup in a terminal when `REVIEW_HARNESS=` is empty in `.env` and no harness or model overrides are set. A manual `review-pr.sh` run in a terminal also offers setup when no review CLI is configured. Decline either offer to use Claude Code. Noninteractive runs skip the setup prompts. To open them yourself:
 
 ```bash
 bash bin/setup-model.sh
@@ -37,13 +37,13 @@ bash bin/setup-model.sh
 
 After setup, run the same command in a terminal and choose which setting to change: harness, model, effort, or council. You can also re-run full setup. Changing the harness asks you to choose a model and only asks for effort if the existing effort is incompatible.
 
-Use Up/Down (or `j`/`k`) to move and Enter to select. The current value is highlighted when it is still available. At the Code Finder council step, use only the review model, keep the existing council, or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
+Use Up/Down (or `j`/`k`) to move and Enter to select. The picker starts on the current value when it is still available. Colors appear only in a terminal with room for the picker; set `NO_COLOR` to turn them off. At the Code Finder council step, choose **Use only the review model**, **Keep the existing council** (if configured), or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
 
-Without a large enough interactive terminal, fixed choices use numbered lists and Enter accepts the value shown in brackets. For the council, enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
+Without a large enough interactive terminal, fixed choices use plain numbered lists and Enter accepts the value shown in brackets. For the council, enter a comma-separated list of numbers or model names in order (for example, `4,2,codex:my-model`), or add them one at a time. Choose `keep` to retain an existing council, or `done` without adding any models to use only the review model. Setup shows a summary before saving.
 
-If you press Ctrl-C or a prompt times out after you answer at least one question, the wizard saves those choices, including council picks, without changing `.env`. Run the same setup command again to see your saved choices and resume at the next unanswered prompt, or choose **Start over** to discard them. The draft is private to your user in `~/.pr-review-agent` (or `PR_REVIEW_STATE_DIR`) and is removed when setup succeeds. Flag-driven commands and `--check` ignore it.
+If you press Ctrl-C or a setup prompt times out, setup can save a draft without changing `.env`. It saves progress once you've picked a harness or chosen a single setting to change, including any council picks. Run the same setup command for the same env file and choose **Resume** to continue, or **Start over** to discard the draft. The draft is private to your user in `~/.pr-review-agent` (or `PR_REVIEW_STATE_DIR`) and is removed when setup succeeds. Flag-driven commands and `--check` ignore it.
 
-To set the values without questions, pass flags. With `codex` or `agy`, list the models first; each line is a model name, a tab, and the effort levels the model takes:
+To configure setup without prompts, pass flags. With `codex` or `agy`, list the models first; each line is a model name, a tab, and the effort levels the model takes:
 
 ```bash
 bash bin/setup-model.sh --list-models --harness codex
@@ -58,9 +58,9 @@ To check the current setting without changing it:
 bash bin/setup-model.sh --check
 ```
 
-It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed.
+It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to also probe the review model and configured council members.
 
-The wizard also lets you select Code Finder council models from installed CLIs. Claude Code has no model catalog; enter a name or alias when its default is not the one you want. The wizard and `--council-models LIST` test-call the configured members unless you skip the calls. The council shares `REVIEW_EFFORT`, and its list can mix `claude`, `codex`, and `agy`. Without a configured council, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
+The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog; enter a name or alias when its default is not the one you want. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
 
 ## How it works
 
@@ -97,6 +97,7 @@ With `REVIEW_HARNESS=agy` in `.env`, agent calls default to the Antigravity CLI 
 
 - **Requirements:** `agy` on your `PATH`, signed in via `agy login` (or `agy login --no-browser`) on 1.5.28 or later, or by running `agy` once on earlier versions. Set `REVIEW_MODEL` to a name from `bash bin/setup-model.sh --list-models --harness agy`. `agy models` lists one slug per model and effort, such as `gemini-4-hydrogen-high`; `REVIEW_MODEL` takes the name without the suffix, and `REVIEW_EFFORT` the level. An unset model fails at startup.
 - **Cost:** agy reports no dollar cost, so it shows as unknown, as under Codex.
+- **Setup check:** `bin/setup-model.sh` checks sign-in with `agy login --status` on 1.5.28 or later and uses `agy usage` on earlier versions.
 - **Roles:** each role runs as its own `agy` process, holding one slot of `CLAUDE_SLOT_POOL_SIZE`.
 - **Your agy settings:** each call runs with a private `HOME` that holds only a link to your login keychain, so none of your agy settings, permission rules, skills, hooks, or MCP servers load.
 - **Sandbox:** the Code Finder, Security Finder, and Verifier use the built-in tools without shell commands. Other roles' shell commands can read the per-PR clone and system paths, write only a private temp directory, and reach no network; `/tmp` and `/var/tmp` are denied. The built-in file tools cannot write or read outside the clone, and the URL and MCP tools are denied.

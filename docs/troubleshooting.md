@@ -8,6 +8,8 @@ This page maps the daemon's error messages and common symptoms to their fixes.
 | `could not sign the App JWT with <path>`, then an openssl error | place a valid key at `<path>`, by default `~/.pr-review-agent/app.pem` |
 | `App private key not readable at …` | place the key at `~/.pr-review-agent/app.pem` |
 | `.env not found …` | `cp templates/.env.example .env` |
+| Setup reports that the review CLI is not signed in | Sign in to that CLI, then rerun `bash bin/setup-model.sh`. For Antigravity CLI, see [sign-in requirements](running.md#antigravity-cli). |
+| Setup was interrupted | Run `bash bin/setup-model.sh` again with the same env file. If there is a saved draft, choose **Resume** or **Start over**. |
 | `GITHUB_APP_ID must be a numeric App id` | copy the App ID, not the name |
 | `MAX_PARALLEL must be <= 16` | set `MAX_PARALLEL` to 16 or less |
 | `App not installed on: <repo>` | install the App on that repository |

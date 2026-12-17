@@ -438,7 +438,7 @@ def test_a_bad_model_name_with_no_second_answer_never_reaches_the_cli(base):
     assert dotenv.read_bytes() == ENV_BODY.encode()
 
 
-def test_wizard_refuses_a_read_only_dotenv_before_any_question(base):
+def test_wizard_refuses_a_read_only_dotenv_before_any_setup_prompt(base):
     dotenv = _dotenv(base)
     dotenv.chmod(0o400)
     result = _wizard(base, ["claude", "claude-example-model", "high"], dotenv)
@@ -684,7 +684,7 @@ def test_codex_empty_model_is_asked_again_because_codex_has_no_default(base):
     assert _resolve("REVIEW_MODEL", dotenv) == "example-typed"
 
 
-def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_question(base):
+def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_prompt(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
     env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls))
@@ -1082,6 +1082,62 @@ def test_numbered_council_can_keep_or_clear_the_existing_choices(base, answer, e
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == expected
 
 
+SGR = re.compile(rb"\x1b\[[0-9;]*m")
+
+
+@pytest.mark.parametrize(
+    ("term", "width", "no_color", "colored"),
+    [
+        ("xterm", 70, None, True),
+        ("xterm", 70, "", False),
+        ("xterm", 35, None, False),
+        ("dumb", 70, None, False),
+    ],
+)
+def test_setup_prompt_colors_follow_terminal_capabilities(base, term, width, no_color, colored):
+    dotenv = _dotenv(base)
+    env = _env(base, TERM=term, PR_LOG_COLOR="auto", PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    if no_color is None:
+        env.pop("NO_COLOR", None)
+    else:
+        env["NO_COLOR"] = no_color
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (12, width))
+        result = subprocess.run(
+            ["bash", str(SETUP), str(dotenv)],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            timeout=10,
+        )
+        output = os.read(master, 4096)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert result.returncode == 142, output
+    if colored:
+        assert b"\x1b[1;36mAgent CLI:" in output
+        assert b"\x1b[1;32m> claude\x1b[0m\x1b[33m (default)\x1b[0m" in output
+        assert b"\x1b[36mUp/Down or j/k: move" in output
+        assert b"\x1b[1;31mno answer" in output
+    else:
+        assert not SGR.search(output)
+    assert dotenv.read_bytes() == ENV_BODY.encode()
+
+
+def test_piped_setup_prompts_are_plain(base):
+    dotenv = _dotenv(base)
+    env = _env(base, TERM="xterm", PR_LOG_COLOR="always")
+    env.pop("NO_COLOR", None)
+    result = _run(base, [], dotenv, env)
+    assert result.returncode == 142, result.stderr
+    assert "Agent CLI, a number or a name [claude]:" in result.stderr
+    assert "\x1b" not in result.stderr
+    assert not result.stdout
+
+
 def test_terminal_council_toggles_in_order_and_confirms_once(base):
     dotenv = _dotenv(base)
     dotenv.write_text(ENV_BODY + "CODE_FINDER_COUNCIL_MODELS=codex:example-second\n")
@@ -1096,7 +1152,7 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
         nonlocal output
         start = len(output)
         deadline = time.monotonic() + 10
-        while prompt not in output[start:]:
+        while prompt not in SGR.sub(b"", output[start:]):
             if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
                 pytest.fail(f"Expected {prompt!r} in {output!r}")
             output += os.read(master, 4096)
@@ -1131,6 +1187,7 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
         os.close(master)
         os.close(slave)
 
+    output = SGR.sub(b"", output)
     assert b"\r\n  Claude Code\r\n" in output
     assert b"\r\n  Codex CLI\r\n" in output
     assert b"\x1b[9A\r\x1b[J" in output
@@ -1169,10 +1226,10 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
     def respond(prompt, keys):
         nonlocal pending
         deadline = time.monotonic() + 8
-        while prompt not in pending:
+        while prompt not in SGR.sub(b"", pending):
             assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], pending
             pending += os.read(master, 4096)
-        pending = pending.split(prompt, 1)[1]
+        pending = SGR.sub(b"", pending).split(prompt, 1)[1]
         os.write(master, keys)
 
     try:
@@ -1228,7 +1285,7 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
     def wait_for(marker, keys=b""):
         output = b""
         deadline = time.monotonic() + 8
-        while marker not in output:
+        while marker not in SGR.sub(b"", output):
             assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], output
             output += os.read(master, 4096)
         if keys:
@@ -2062,3 +2119,5 @@ def test_help_prints_usage_and_exit_statuses_on_stdout(base):
     assert result.returncode == 0
     for text in ("--check", "--list-models", "--no-test-call", "usage error", "142"):
         assert text in result.stdout
+    assert "a setup prompt went unanswered" in result.stdout
+    assert "Set NO_COLOR to disable terminal colors." in result.stdout

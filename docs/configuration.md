@@ -27,7 +27,7 @@ For the other keys, a shell variable overrides `.env`.
 | `CODE_FINDER_COUNCIL_MODELS` | unset: one Code Finder on `REVIEW_MODEL` | Ordered, comma-separated Code Finder models as `model` (inherits `REVIEW_HARNESS`) or `harness:model`; the router uses up to the first one or two. |
 | `REVIEW_EFFORT` | `high` | `low`, `medium`, `high`, `xhigh`, or `max` |
 
-`bin/setup-model.sh` writes `REVIEW_HARNESS`, `REVIEW_MODEL`, `REVIEW_EFFORT`, and the council when configured to `.env`. See [Choosing the agent CLI and model](running.md#choosing-the-agent-cli-and-model).
+`bin/setup-model.sh` validates settings before writing them to `.env`. On an existing configuration, use the setup prompts to change one setting or re-run full setup, or pass flags to update only the settings you specify. To clear the council, choose **Use only the review model** or pass `--council-models ''`. See [Choosing the agent CLI and model](running.md#choosing-the-agent-cli-and-model).
 
 The default applies when a key is absent or empty. The template sets some keys to other values. At startup the daemon logs any template key your `.env` lacks.
 
@@ -57,7 +57,7 @@ These are read from the shell environment only, not from `.env`. Set them in the
 | `RESOLVE_TOUCHED_CAP` | `10` | open findings on changed lines checked for a fix, per review |
 | `RESOLVE_UNTOUCHED_CAP` | `5` | other open findings checked for a fix, per review |
 | `SESSION_PAUSE_FALLBACK_SECONDS` | `3600` | the pause after a Claude usage limit with no readable reset time |
-| `NO_COLOR` | unset | any value turns off colored terminal output |
+| `NO_COLOR` | unset | disables colors in setup prompts when set in the shell, even to an empty value; a nonempty value also disables the daemon's automatic log colors |
 
 ## Skipping a single PR
 
