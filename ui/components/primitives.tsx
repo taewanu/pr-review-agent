@@ -33,17 +33,32 @@ export function Menu<Value extends string>({
   onSelect,
   initial = 0,
 }: {
-  items: readonly { label: string; value: Value; hint?: string }[];
+  items: readonly { label: string; value: Value; hint?: string; section?: string }[];
   onSelect: (value: NoInfer<Value>) => void;
   initial?: number;
 }) {
   const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
   const { rows } = useTerminalSize();
   const visibleCount = Math.max(3, rows - 14);
-  const start = Math.max(
+  let start = Math.max(
     0,
     Math.min(selected - Math.floor(visibleCount / 2), items.length - visibleCount),
   );
+  let end = Math.min(items.length, start + visibleCount);
+  const rowCount = () =>
+    items
+      .slice(start, end)
+      .reduce(
+        (count, item, i, visible) =>
+          count +
+          1 +
+          (item.section && (i === 0 || item.section !== visible[i - 1]?.section) ? 1 : 0),
+        0,
+      );
+  while (rowCount() > visibleCount) {
+    if (end - 1 > selected) end--;
+    else start++;
+  }
   useInput((input, key) => {
     if (key.upArrow) setSelected((i) => (i - 1 + items.length) % items.length);
     if (key.downArrow) setSelected((i) => (i + 1) % items.length);
@@ -52,18 +67,27 @@ export function Menu<Value extends string>({
   return (
     <Box flexDirection="column" marginY={1}>
       {start > 0 && <Text dimColor> ↑ {start} more</Text>}
-      {items.slice(start, start + visibleCount).map((item, offset) => {
+      {items.slice(start, end).map((item, offset) => {
         const i = start + offset;
         return (
-          <Text key={item.value} color={i === selected ? 'cyan' : undefined}>
-            {i === selected ? '› ' : '  '}
-            {item.label}
-            {i === selected && item.hint ? `  · ${item.hint}` : ''}
-          </Text>
+          <Box key={item.value} flexDirection="column">
+            {item.section && (offset === 0 || item.section !== items[i - 1]?.section) && (
+              <Text bold color="cyan" wrap="truncate-end">
+                {item.section}
+              </Text>
+            )}
+            <Text color={i === selected ? 'cyan' : undefined} wrap="truncate-end">
+              {i === selected ? '› ' : '  '}
+              {item.label}
+            </Text>
+          </Box>
         );
       })}
-      {start + visibleCount < items.length && (
-        <Text dimColor> ↓ {items.length - start - visibleCount} more</Text>
+      {end < items.length && <Text dimColor> ↓ {items.length - end} more</Text>}
+      {items[selected]?.hint && (
+        <Text dimColor wrap="truncate-end">
+          {items[selected]?.hint}
+        </Text>
       )}
     </Box>
   );

@@ -14,6 +14,8 @@ app_auth_warm || {
   log_err "could not mint an App token for ${BASE_OWNER}/${BASE_REPO}"
   exit 1
 }
+ui_event phase-end --name preflight --code 0
+ui_event phase-start --name metadata --message "Reading PR metadata and checking the review lock"
 
 meta="$(derive_pr_metadata "$PR_URL")" || exit 1
 HEAD_REPO_OWNER="$(jq -r '.headRepositoryOwner.login' <<<"$meta")"
@@ -57,6 +59,8 @@ if [[ $DRY_RUN -eq 0 ]] &&
   exit 0
 fi
 
+ui_event phase-end --name metadata --code 0
+ui_event phase-start --name clone --message "Cloning the PR repository"
 SCRATCH="$(make_clone_dir pr-review-agent)"
 if [[ $KEEP_SCRATCH -eq 1 ]]; then
   log_info "per-PR clone (kept): $SCRATCH"
@@ -67,6 +71,8 @@ fi
 arm_git_stall_timeout
 run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   gh repo clone "$HEAD_REPO" "$SCRATCH" -- --quiet --depth=1 --no-tags
+ui_event phase-end --name clone --code 0
+ui_event phase-start --name checkout --message "Fetching and checking out the PR commit"
 (
   # shellcheck disable=SC2164  # The entry point sets errexit before sourcing this stage.
   cd "$SCRATCH"
@@ -77,6 +83,8 @@ run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
   git checkout --quiet --detach "$HEAD_OID"
 )
 clear_reserved_names "$SCRATCH"
+ui_event phase-end --name checkout --code 0
+ui_event phase-start --name diff --message "Fetching the PR diff"
 
 # Use reserved basenames so prompts work even with spaces in TMPDIR.
 DIFF_BASENAME=".pr-review-diff.txt"
@@ -178,3 +186,4 @@ if [[ -z "$AT_SHA" && $diff_scoped -eq 0 ]]; then
     exit 1
   fi
 fi
+ui_event phase-end --name diff --code 0

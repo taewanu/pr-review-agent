@@ -141,6 +141,25 @@ test('demo finishes through the real state reducer and terminal controls are str
   const state = demoEvents(1).reduce(reduceEvent, emptyState());
   assert.equal(state.reviews[0].status, 'done');
   assert.ok(state.reviews[0].agents.every((a) => a.status === 'done'));
+  assert.equal(state.reviews[0].phases?.length, 5);
+  assert.ok(state.reviews[0].phases?.every((phase) => phase.status === 'done'));
   assert.equal(clean('\x1b[31mred\x1b[0m\x1b]0;title\x07\r'), 'red ');
   assert.equal(agentLabel('verifier-security'), 'Verifier · security');
+});
+
+test('preparation failures and shutdown never leave a clone running or pretend it succeeded', () => {
+  const start = event({ event: 'phase-start', name: 'clone', message: 'Cloning repository' });
+  assert.ok(parseEvent(JSON.stringify(start)));
+  const state = reduceEvent(emptyState(), start);
+  const prior = structuredClone(state);
+  const failed = reduceEvent(state, event({ event: 'review-end', code: 1, time: 20 }));
+  assert.deepEqual(state, prior);
+  assert.equal(failed.reviews[0].phases?.[0].status, 'failed');
+  assert.equal(failed.reviews[0].phases?.[0].ended, 20);
+  assert.equal(failed.reviews[0].message, 'Cloning repository');
+  const closed = interruptReviews(state, 30);
+  assert.equal(closed.reviews[0].phases?.[0].status, 'interrupted');
+  const ended = reduceEvent(state, event({ event: 'phase-end', name: 'clone', code: 0, time: 4 }));
+  assert.equal(ended.reviews[0].phases?.[0].status, 'done');
+  assert.equal(ended.reviews[0].agents.length, 0);
 });

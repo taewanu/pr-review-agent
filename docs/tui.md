@@ -42,10 +42,22 @@ starting the TUI. The TUI does not install or sign in to providers for you.
 | ← / → in a review | Switch between concurrent/recent reviews. |
 | ↑ / ↓ in a review | Scroll the workflow steps. |
 | `l` in a review | Toggle bounded daemon output. Failures open it automatically. |
+| `v` in a review | Switch between the workflow diagram and detailed list. The last choice is remembered. |
 | `q` / Esc in a review | Stop the TUI-owned process group, then return home. |
 | Esc in setup | Back to the summary/home; cancel an active operation. |
 | Ctrl+U in a text field | Clear the field. Backspace edits from the end. |
 | Ctrl+C | Stop owned processes and exit. |
+
+The dashboard opens in diagram view unless you previously chose the list. It
+branches from Risk Check and Router into Code, Intent, and Security Finders,
+each connected to its own Verifier. Skipped branches are dimmed. Wide terminals
+show parallel columns; narrow terminals stack the branches. The list shows full
+model names and per-call usage. Both views scroll and keep the current activity,
+elapsed time, and latest per-review daemon message visible.
+
+Preparation includes access checks, PR metadata, clone, checkout, and diff fetch.
+These have their own statuses and elapsed times; no model or usage is attributed
+to them. A failed or interrupted preparation step is never shown as successful.
 
 The dashboard shows the same planned workflow as setup, with pending, running,
 done, failed, skipped, or not-run states. Scroll when terminal height is limited.
@@ -59,7 +71,9 @@ Settings are read through `bin/tui-settings.sh` using the daemon's existing
 `.env` resolution, not by evaluating `.env` as shell code. Only model-setting keys
 are returned. Exported settings still override `.env`; the TUI names them.
 
-The workflow shows Risk Check → Router → parallel Finders → per-Finder Verifiers.
+The run-order summary shows Risk Check → Router → parallel Finders → Verifiers.
+Model settings group each Verifier with its Finders; defaults and save actions
+are in a separate section, without tree glyphs implying an execution hierarchy.
 Choose a step with ↑/↓ and press Enter to open its model picker. Reuse a configured
 model, choose a CLI, discover its models (Codex/Antigravity), or enter a name.
 The router is deterministic: it shows **rules · no model**, not a model picker.
@@ -70,7 +84,9 @@ Each step inherits the default review model unless overridden. Risk Check keeps
 its existing default: Haiku on Claude, otherwise the review model. Changing a Code
 Finder changes only that council member, not the default used by other steps.
 Use **Add/remove Code Finder council members** to edit the ordered council list.
-The router runs up to the requested number of members; extra members show skipped.
+The router runs the first model for tidying and the first two for behavior changes
+or mixed PRs. Further configured entries are explicitly **unused**, not extra
+workflow steps; they stay editable/removable without silently rewriting settings.
 
 The same settings are scriptable, for example:
 
@@ -113,7 +129,7 @@ On shutdown, the TUI sends TERM for cleanup, escalating to KILL after five secon
 
 `PRA_UI_EVENTS` opts a child daemon into a versioned JSON-lines feed in a private
 temporary directory. Without it, no telemetry Python process is started. The feed
-contains review/run IDs, final routing, agent start/end, numeric usage, and normal
+contains review/run IDs, preparation phase start/end, final routing, agent start/end, numeric usage, and normal
 daemon messages—not prompts, provider stream content, or credentials. Concurrent
 writers append whole records; UI shutdown drains the feed and removes its directory.
 A missing/closed feed cannot fail a review. GitHub output formats are unchanged.

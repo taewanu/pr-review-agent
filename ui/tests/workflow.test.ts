@@ -5,6 +5,9 @@ import {
   defaultSettings,
   liveWorkflow,
   workflowSteps,
+  workflowModelSettings,
+  currentActivity,
+  elapsed,
 } from '../domain/workflow.js';
 import { isSettingsRecord, saveArguments, stepModelKeys } from '../domain/setup.js';
 import { demoEvents } from '../domain/demo.js';
@@ -63,7 +66,7 @@ test('live steps retain identity across routing and every event; recorded model 
     state = reduceEvent(state, event);
     const live = liveWorkflow(steps, state.reviews[0]);
     assert.deepEqual(
-      live.map((step) => step.id),
+      live.filter((step) => !step.id.startsWith('phase-')).map((step) => step.id),
       steps.map((step) => step.id),
     );
     for (const agent of state.reviews[0].agents) {
@@ -73,6 +76,43 @@ test('live steps retain identity across routing and every event; recorded model 
       assert.equal(step?.agent?.tokens, agent.tokens);
     }
   }
+});
+
+test('settings group each Verifier with its Finders and label unused council entries honestly', () => {
+  const settings = { ...defaultSettings, council: 'one,two,three' };
+  assert.equal(
+    workflowSteps(settings).some((step) => step.id === 'code-3'),
+    false,
+  );
+  const models = workflowModelSettings(settings);
+  assert.equal(
+    models.some((step) => step.id === 'router'),
+    false,
+  );
+  const code = models.filter((step) => step.section.startsWith('Code review'));
+  assert.deepEqual(
+    code.map((step) => step.id),
+    ['code', 'code-2', 'verifier-code'],
+  );
+  assert.match(models.find((step) => step.id === 'code-3')?.label ?? '', /Unused/);
+  assert.match(models.find((step) => step.id === 'code-3')?.condition ?? '', /only the first two/);
+  assert.equal(chooseStepModel(settings, 'code-3', '').council, 'claude:one,claude:two');
+});
+
+test('preparation has real timestamps, stays outside usage totals, and exposes the current work', () => {
+  const events = demoEvents(10);
+  const cloneIndex = events.findIndex(
+    (event) => event.event === 'phase-start' && event.name === 'clone',
+  );
+  const state = events.slice(0, cloneIndex + 1).reduce(reduceEvent, emptyState());
+  const review = state.reviews[0];
+  const rows = liveWorkflow(workflowSteps(defaultSettings), review);
+  assert.equal(rows.find((step) => step.id === 'phase-clone')?.status, 'running');
+  assert.equal(rows.find((step) => step.id === 'phase-checkout')?.status, 'pending');
+  assert.equal(review.agents.length, 0);
+  assert.match(currentActivity(review, events[cloneIndex].time + 15), /Clone repository · 15s/);
+  assert.equal(elapsed({ started: 10, ended: 14 }, 99), 4);
+  assert.equal(elapsed({ started: 100 }, 1), 0);
 });
 
 test('all route combinations show absent branches skipped, not running or successful', () => {

@@ -8,13 +8,30 @@ import {
   type DashboardState,
 } from '../domain/review.js';
 import { demoEvents } from '../domain/demo.js';
-import { readConfiguration } from '../services/settings.js';
+import {
+  readConfiguration,
+  readReviewView,
+  writeReviewView,
+  type ReviewView,
+} from '../services/settings.js';
 import { defaultSettings, workflowSteps } from '../domain/workflow.js';
 
 export type ReviewMode =
   { kind: 'demo' } | { kind: 'watch' } | { kind: 'review'; url: string; dryRun: boolean };
 
 export function useDashboard(mode: ReviewMode) {
+  const [view, setView] = useState<ReviewView>(readReviewView);
+  const [viewNotice, setViewNotice] = useState('');
+  const toggleView = () => {
+    const next = view === 'diagram' ? 'list' : 'diagram';
+    setView(next);
+    try {
+      writeReviewView(next);
+      setViewNotice('');
+    } catch {
+      setViewNotice('View changed; could not remember it for the next run.');
+    }
+  };
   const [steps] = useState(() => {
     if (mode.kind === 'demo')
       return workflowSteps(
@@ -80,5 +97,5 @@ export function useDashboard(mode: ReviewMode) {
     clearInterval(demoTimer.current);
     await backend.current?.stop();
   };
-  return { state, logs, exitCode, now, stopping, stop, steps };
+  return { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice };
 }

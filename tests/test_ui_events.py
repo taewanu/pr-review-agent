@@ -7,6 +7,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "daemon/ui_events.py"
 spec = importlib.util.spec_from_file_location("ui_events", SCRIPT)
@@ -103,3 +105,54 @@ def test_run_identity_works_without_bash4_special_variables():
         check=True,
     )
     assert result.stdout.isdecimal()
+
+
+@pytest.mark.parametrize("clone_rc,checkout_rc", [(0, 0), (23, 0), (0, 24)])
+def test_checkout_progress_wraps_real_commands_and_never_completes_failed_work(
+    tmp_path, clone_rc, checkout_rc
+):
+    feed = tmp_path / "events"
+    feed.touch()
+    stage = (ROOT / "daemon/review-stage-checkout.sh").read_text()
+    commands = stage.split("ui_event phase-start --name clone", 1)[1]
+    commands = (
+        "ui_event phase-start --name clone"
+        + commands.split("ui_event phase-start --name diff", 1)[0]
+    )
+    script = f'''set -euo pipefail
+source "{ROOT / "daemon/lib-logging.sh"}"
+make_clone_dir() {{ printf '%s' "$CLONE_DIR"; }}
+log_info() {{ :; }}
+arm_git_stall_timeout() {{ :; }}
+clear_reserved_names() {{ :; }}
+run_with_app_token() {{ return "$CLONE_RC"; }}
+git() {{ if [[ "$1" == checkout ]]; then return "$CHECKOUT_RC"; fi; }}
+KEEP_SCRATCH=1
+PRA_APP_ID=app
+PRA_INSTALLATION_ID=installation
+HEAD_REPO=owner/repo
+PR_NUMBER=42
+AT_SHA=""
+HEAD_OID=abc
+{commands}
+'''
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={
+            **os.environ,
+            "PRA_UI_EVENTS": str(feed),
+            "CLONE_DIR": str(tmp_path),
+            "CLONE_RC": str(clone_rc),
+            "CHECKOUT_RC": str(checkout_rc),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == (clone_rc or checkout_rc), result.stderr
+    events = [(e["event"], e["name"]) for e in map(json.loads, feed.read_text().splitlines())]
+    expected = [("phase-start", "clone")]
+    if not clone_rc:
+        expected += [("phase-end", "clone"), ("phase-start", "checkout")]
+        if not checkout_rc:
+            expected += [("phase-end", "checkout")]
+    assert events == expected

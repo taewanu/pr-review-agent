@@ -86,6 +86,7 @@ _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
 _LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"
 trap 'ui_event review-end --code "$?"' EXIT
+ui_event phase-start --name preflight --message "Checking review CLI and GitHub App access"
 
 ask_to_setup_review_model() {
   local answer

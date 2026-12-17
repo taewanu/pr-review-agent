@@ -1,12 +1,13 @@
 import React, { act } from 'react';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { render, cleanup } from 'ink-testing-library';
 import { useSetup } from '../../core/use-setup.js';
 import { Setup } from '../../screens/setup.js';
 import { root } from '../../services/backend.js';
+import { readReviewView, writeReviewView } from '../../services/settings.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let current!: ReturnType<typeof useSetup>;
@@ -30,6 +31,15 @@ const saveConfig = (harness: string, model: string) =>
     join(root, '.env'),
     `REVIEW_HARNESS=${harness}\nREVIEW_MODEL=${model}\nREVIEW_EFFORT=high\nCODE_FINDER_COUNCIL_MODELS=\n`,
   );
+
+assert.equal(readReviewView(), 'diagram');
+writeReviewView('list');
+assert.equal(readReviewView(), 'list');
+const viewPath = join(stateDir, 'ink-review-view');
+assert.equal(statSync(viewPath).mode & 0o777, 0o600);
+writeFileSync(viewPath, 'unknown-view');
+assert.equal(readReviewView(), 'diagram');
+writeReviewView('diagram');
 
 saveConfig('claude', 'initial');
 await mount();
