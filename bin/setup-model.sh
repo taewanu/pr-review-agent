@@ -723,6 +723,8 @@ if [[ "$mode" == wizard ]]; then
   if [[ -n "$current_council" || -n "$council_arg" ]]; then
     council_write=1
   fi
+elif [[ "$council_write" == 0 ]]; then
+  council_arg="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
 fi
 council=""
 if [[ -n "$council_arg" ]]; then

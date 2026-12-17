@@ -1006,6 +1006,33 @@ def test_flags_can_write_and_clear_a_council_without_test_calls(base):
     assert _model_calls(calls) == []
 
 
+def test_harness_change_test_calls_existing_bare_council_on_the_new_cli(base):
+    dotenv = _dotenv(base)
+    dotenv.write_text("REVIEW_HARNESS=claude\nCODE_FINDER_COUNCIL_MODELS=example-first\n")
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls))
+    result = _run(base, ["--harness", "codex", "--model", "example-second"], dotenv, env)
+    assert result.returncode == 0, result.stderr
+    assert "CODE_FINDER_COUNCIL_MODELS" not in result.stdout
+    assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == "example-first"
+    assert any(
+        call.startswith("codex exec ") and " -m example-first " in call
+        for call in _model_calls(calls)
+    )
+
+
+def test_harness_change_refuses_existing_bare_council_invalid_on_the_new_cli(base):
+    dotenv = _dotenv(base)
+    body = "REVIEW_HARNESS=claude\nCODE_FINDER_COUNCIL_MODELS=claude-example\n"
+    dotenv.write_text(body)
+    result = _run(
+        base, ["--harness", "codex", "--model", "example-first", "--no-test-call"], dotenv
+    )
+    assert result.returncode == 1
+    assert "CODE_FINDER_COUNCIL_MODELS entry 1" in result.stderr
+    assert dotenv.read_text() == body
+
+
 def test_flags_and_check_reject_invalid_council_before_a_model_call(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
