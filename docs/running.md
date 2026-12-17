@@ -19,6 +19,8 @@ source .venv/bin/activate
 pip install -e .
 ```
 
+`pip install -e .` installs Semgrep along with the Python dependencies. The daemon looks next to the Python executable, then in the checkout's `.venv/bin`, then on `PATH`. You do not need to install Semgrep separately. If you already set up the daemon, rerun the install command in your activated virtual environment.
+
 Activate it with `source .venv/bin/activate` in each new shell before you run a daemon script. Homebrew's Python refuses `pip install` outside a virtual environment with `externally-managed-environment`. The `python3` that ships with macOS is 3.9.
 
 If you use mise, `mise install` provides the Python 3.13 pinned in `mise.toml` instead, and you run `pip install -e .` and each daemon script under `mise exec --`.

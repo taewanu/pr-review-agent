@@ -47,6 +47,8 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
    cp templates/.env.example .env
    ```
 
+   `pip install -e .` installs Semgrep in `.venv`; no separate Homebrew install is needed.
+
 3. **Set the two required keys in `.env`.** `REPOS` takes space-separated `owner/repo` pairs.
 
    ```bash

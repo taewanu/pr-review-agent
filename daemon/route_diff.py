@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -130,6 +131,19 @@ def find_risky_paths(paths: list[str]) -> list[str]:
     return risky
 
 
+def _resolve_semgrep_binary() -> str | None:
+    checkout = Path(__file__).resolve().parent.parent
+    candidates = [checkout / ".venv" / "bin" / "semgrep"]
+    if sys.executable:
+        candidates.insert(0, Path(sys.executable).absolute().with_name("semgrep"))
+    for candidate in candidates:
+        if binary := shutil.which(str(candidate)):
+            return binary
+    if binary := shutil.which("semgrep"):
+        return str(Path(binary).absolute())
+    return None
+
+
 def find_semgrep_risks(
     paths: list[str],
     repo_dir: Path,
@@ -149,11 +163,15 @@ def find_semgrep_risks(
                 targets.append(f"./{relative}")
         if not targets:
             return []
+        binary = _resolve_semgrep_binary()
+        if binary is None:
+            print("Semgrep routing check unavailable: executable not found", file=sys.stderr)
+            return []
         if config != "auto" and not config.startswith(("p/", "r/", "s/", "https://", "http://")):
             config = str(Path(config).absolute())
         scan = subprocess.run(
             [
-                "semgrep",
+                binary,
                 "--config",
                 config,
                 "--json",
