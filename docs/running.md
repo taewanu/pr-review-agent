@@ -93,7 +93,7 @@ With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI. Use
 
 With `REVIEW_HARNESS=agy` in `.env`, agent calls default to the Antigravity CLI (`agy`) instead of Claude Code. It is tested with agy 1.5.23 on macOS, and refuses to run elsewhere.
 
-- **Requirements:** `agy` on your `PATH`, signed in by running `agy` once, and `REVIEW_MODEL` set to a name from `bash bin/setup-model.sh --list-models --harness agy`. `agy models` lists one slug per model and effort, such as `gemini-4-hydrogen-high`; `REVIEW_MODEL` takes the name without the suffix, and `REVIEW_EFFORT` the level. An unset model fails at startup.
+- **Requirements:** `agy` on your `PATH`, signed in via `agy login` (or `agy login --no-browser`) on 1.5.28 or later, or by running `agy` once on earlier versions. Set `REVIEW_MODEL` to a name from `bash bin/setup-model.sh --list-models --harness agy`. `agy models` lists one slug per model and effort, such as `gemini-4-hydrogen-high`; `REVIEW_MODEL` takes the name without the suffix, and `REVIEW_EFFORT` the level. An unset model fails at startup.
 - **Cost:** agy reports no dollar cost, so it shows as unknown, as under Codex.
 - **Roles:** each role runs as its own `agy` process, holding one slot of `CLAUDE_SLOT_POOL_SIZE`.
 - **Your agy settings:** each call runs with a private `HOME` that holds only a link to your login keychain, so none of your agy settings, permission rules, skills, hooks, or MCP servers load.

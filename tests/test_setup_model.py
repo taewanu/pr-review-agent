@@ -63,6 +63,14 @@ if name == "claude":
             sys.exit(1)
         print(json.dumps({"type": "result", "result": "OK"}))
     sys.exit(0)
+if name == "agy":
+    if args == ["--version"]:
+        print(env("FAKE_AGY_VERSION", "1.6.0"))
+    elif args in (["login", "--status"], ["usage"]):
+        sys.exit(0 if env("FAKE_LOGGED_IN", "1") == "1" else 1)
+    elif args == ["models"]:
+        print("gemini-example-high\tGemini Example")
+    sys.exit(0)
 if args[:2] == ["login", "status"]:
     sys.exit(0 if env("FAKE_LOGGED_IN", "1") == "1" else 1)
 if args[:2] == ["debug", "models"]:
@@ -1556,6 +1564,42 @@ def test_flag_form_stops_at_the_same_failed_check_as_the_wizard(base, case):
 
 
 # --check
+
+
+@pytest.mark.parametrize(
+    ("version", "probe", "hint"),
+    [
+        ("1.5.23", "usage", "run agy once"),
+        ("1.5.28", "login --status", "agy login --no-browser"),
+        ("1.6.0", "login --status", "agy login --no-browser"),
+    ],
+)
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_agy_login_check_uses_version_appropriate_probe(base, version, probe, hint, signed_in):
+    dotenv = _dotenv(base)
+    calls = base / "calls.log"
+    result = _run(
+        base,
+        ["--list-models", "--harness", "agy"],
+        dotenv,
+        _env(
+            base,
+            ("agy",),
+            FAKE_CALLS=str(calls),
+            FAKE_AGY_VERSION=version,
+            FAKE_LOGGED_IN="1" if signed_in else "0",
+        ),
+    )
+    expected = ["agy --version", f"agy {probe}"]
+    if signed_in:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "gemini-example\thigh\n"
+        expected.append("agy models")
+    else:
+        assert result.returncode == 1
+        assert hint in result.stderr
+    assert _calls(calls) == expected
+    assert dotenv.read_bytes() == ENV_BODY.encode()
 
 
 def _check(
