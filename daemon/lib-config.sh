@@ -74,6 +74,14 @@ resolve_step_target() {
   fi
 }
 
+risk_check_effort() {
+  if [[ "$1" == claude ]]; then
+    printf low
+  elif [[ "$2" == "$3" ]]; then
+    printf '%s' "$4"
+  fi
+}
+
 resolve_code_finder_council() {
   local count="$2" harness="$3" model="$4" configured parsed
   configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"

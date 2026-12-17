@@ -629,6 +629,20 @@ test_council() {
   done < <(extra_probe_targets "$1")
 }
 
+test_step_models() {
+  local i target
+  for i in "${!step_keys[@]}"; do
+    [[ -n "${step_values[$i]}" ]] || continue
+    target="$(parse_code_finder_models "${step_values[$i]}" "$cli")" || return 1
+    if [[ "${step_keys[$i]}" == RISK_CHECK_MODEL ]]; then
+      effort="$(risk_check_effort "${target%%:*}" "${target#*:}" "$model" "$effort")" \
+        test_council_member "$target" || return 1
+    else
+      test_council_member "$target" || return 1
+    fi
+  done
+}
+
 print_probe_notice() {
   local member harness providers=" "
   printf '\nThe probe sends only "Reply with OK", without repository code, to:\n' >&2
@@ -958,6 +972,8 @@ if [[ "$mode" == --check ]]; then
     if [[ "$step_value" != *,* ]] && step_target="$(parse_code_finder_models "$step_value" "$cli")"; then
       printf '%s model: %s\n' "$step" "$step_target"
       step_targets+="${step_targets:+$'\n'}$step_target"
+      step_keys+=("$step_key")
+      step_values+=("$step_value")
     else
       printf '%s model: failed\n' "$step"
       failed=1
@@ -1011,7 +1027,7 @@ if [[ "$mode" == --check ]]; then
         check "council test calls" test_council "$council" || true
       fi
       if [[ -n "$step_targets" ]]; then
-        check "workflow test calls" test_council "$step_targets" || true
+        check "workflow test calls" test_step_models || true
       fi
     else
       skip "test call"
@@ -1314,7 +1330,8 @@ if [[ "$mode" == wizard ]]; then
 fi
 if [[ "$test_call" == 1 ]]; then
   run_test_call || exit 1
-  test_council "$probe_targets" || exit 1
+  test_council "$council" || exit 1
+  test_step_models || exit 1
 else
   setup_line "$warning_color" "$model on $cli is not verified; the first review will show whether it works."
 fi

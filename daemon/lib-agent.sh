@@ -501,11 +501,7 @@ run_risk_check() (
   cp -- "$diff" "$workdir/" || return 1
   write_run_file "$outputs/.pr-review-prompt-risk-check.txt" "${diff##*/}" || return 1
   cd "$workdir" || return 1
-  if [[ "$harness" == claude ]]; then
-    effort=low
-  elif [[ "$model" != "$REVIEW_MODEL" ]]; then
-    effort=""
-  fi
+  effort="$(risk_check_effort "$harness" "$model" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
   slot="$(REVIEW_HARNESS="$harness" acquire_claude_slot "risk check")" || return 1
   REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
     "$outputs/.pr-review-prompt-risk-check.txt" "$raw" risk-check review-agent-risk-check >&2 || return 1

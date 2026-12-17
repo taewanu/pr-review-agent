@@ -2230,6 +2230,22 @@ def test_step_only_edit_preserves_implicit_claude_defaults(base, harness_line):
     assert result.stdout == "SECURITY_FINDER_MODEL=chosen\n"
 
 
+@pytest.mark.parametrize("target", ["claude:chosen", "codex:chosen"])
+def test_risk_step_probe_uses_the_runtime_effort_policy(base, target):
+    dotenv = base / ".env"
+    dotenv.write_text("REVIEW_HARNESS=claude\nREVIEW_MODEL=base\nREVIEW_EFFORT=medium\n")
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls))
+    result = _run(base, ["--step-model", "risk-check", target], dotenv, env)
+    assert result.returncode == 0, result.stderr
+    selected = [line for line in _model_calls(calls) if "--model chosen" in line]
+    assert len(selected) == 1, _model_calls(calls)
+    if target.startswith("claude:"):
+        assert "--effort low" in selected[0]
+    else:
+        assert "model_reasoning_effort" not in selected[0]
+
+
 def test_help_prints_usage_and_exit_statuses_on_stdout(base):
     result = _run(base, ["--help"], _dotenv(base))
     assert result.returncode == 0
