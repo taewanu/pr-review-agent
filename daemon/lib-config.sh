@@ -1,0 +1,149 @@
+# shellcheck shell=bash
+
+# Parse .env as data rather than sourcing it, so a setting cannot run code.
+# Subprocesses see only settings the shell resolves and exports.
+resolve_tunable() {
+  local key="$1" dotenv="$2" val
+  val="${!key:-}"
+  if [[ -z "$val" && -r "$dotenv" ]]; then
+    # A missing key is normal under pipefail; tolerate only the grep exit.
+    val="$({ grep -E "^${key}=" "$dotenv" || true; } | head -1 | cut -d= -f2- | tr -d '"'\''')"
+  fi
+  printf '%s' "$val"
+}
+
+# Resolve the model centrally so callers don't drift. An empty --model is invalid,
+# and Codex must not receive a Claude model ID.
+resolve_review_model() {
+  local model
+  model="$(resolve_tunable REVIEW_MODEL "$1")"
+  if [[ "${2:-}" == codex && (-z "$model" || "$model" == claude-*) ]]; then
+    log_err "REVIEW_HARNESS=codex needs REVIEW_MODEL (env or .env) set to a model the codex CLI accepts; '${model:-the default}' is a Claude model"
+    return 1
+  fi
+  printf '%s' "${model:-claude-opus-5-5}"
+}
+
+# Pin effort so a model change doesn't silently change review depth. Claude
+# warns and uses its model default if effort is invalid.
+resolve_review_effort() {
+  local effort default=high
+  effort="$(resolve_tunable REVIEW_EFFORT "$1")"
+  if [[ -z "$effort" ]]; then
+    effort="$default"
+  elif [[ " $REVIEW_EFFORT_LEVELS " != *" $effort "* ]]; then
+    log_info "ignoring invalid REVIEW_EFFORT='${effort}', using default ${default}"
+    effort="$default"
+  fi
+  printf '%s' "$effort"
+}
+
+REVIEW_EFFORT_LEVELS="low medium high xhigh max"
+
+# Reject an unknown harness rather than review with a CLI the operator didn't choose.
+resolve_review_harness() {
+  local harness
+  harness="$(resolve_tunable REVIEW_HARNESS "$1")"
+  case "${harness:-claude}" in
+    claude | codex) printf '%s' "${harness:-claude}" ;;
+    *)
+      log_err "REVIEW_HARNESS='${harness}' is not claude or codex"
+      return 1
+      ;;
+  esac
+}
+
+# Restrict values to names safe to write unquoted into a grep-parsed .env.
+DOTENV_VALUE_RE='^[]A-Za-z0-9._:/@[-]*$'
+
+# Rename beside the resolved .env so readers never see a partial file and a
+# symlinked .env still points to the updated file. Stage under an ignored name.
+set_dotenv_keys() (
+  dotenv="$1"
+  shift
+  for pair in "$@"; do
+    if [[ "$pair" != *=* || ! "${pair%%=*}" =~ ^[A-Z_][A-Z0-9_]*$ || ! "${pair#*=}" =~ $DOTENV_VALUE_RE ]]; then
+      log_err "not writing ${pair%%=*}: the value has a character other than letters, digits, and . _ : / @ [ ] -"
+      exit 1
+    fi
+  done
+  real="$(physical_path "$dotenv")" || exit 1
+  src="$real"
+  if [[ -e "$src" && ! -w "$src" ]]; then
+    log_err "${dotenv} is not writable, so it is unchanged; make it writable with chmod u+w and re-run"
+    exit 1
+  fi
+  [[ -e "$src" ]] || src="$(dirname "${BASH_SOURCE[0]}")/../templates/.env.example"
+  tmpdir=""
+  trap 'rm -rf "$tmpdir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if tmpdir="$(mktemp -d "$(dirname "$real")/.env.XXXXXX")" && python3 -c '
+import re, sys
+src, out, *pairs = sys.argv[1:]
+data = open(src, "rb").read()
+for pair in pairs:
+    line = pair.encode()
+    key = line.split(b"=", 1)[0]
+    found = re.search(rb"^" + re.escape(key) + rb"=[^\r\n]*", data, re.M)
+    if found:
+        data = data[: found.start()] + line + data[found.end() :]
+    else:
+        data += (b"" if data.endswith(b"\n") or not data else b"\n") + line + b"\n"
+open(out, "wb").write(data)
+' "$src" "$tmpdir/.env" "$@" && chmod 600 "$tmpdir/.env" && mv -f "$tmpdir/.env" "$real"; then
+    exit 0
+  fi
+  log_err "could not write ${dotenv}; it is unchanged"
+  exit 1
+)
+
+OFFER_TIMEOUT_SECONDS="${PR_REVIEW_OFFER_TIMEOUT_SECONDS:-30}"
+
+# A blank REVIEW_HARNESS key opts into the offer; no key leaves the file alone.
+# Declining suppresses future offers; no answer does not. Don't fail without a TTY:
+# launchd would restart the job.
+offer_model_setup() {
+  local answer rc=0
+  [[ -z "${REVIEW_HARNESS:-}" && -z "${REVIEW_MODEL:-}" ]] || return 0
+  [[ "$({ grep -E '^REVIEW_HARNESS=' "$1" 2>/dev/null || true; } | head -1)" == REVIEW_HARNESS= ]] || return 0
+  if [[ ! -t 0 ]]; then
+    log_info "no agent CLI or model chosen, so reviews run on the defaults; run bash bin/setup-model.sh in a terminal to choose them"
+    return 0
+  fi
+  printf 'No agent CLI or model chosen for reviews. Set them up now? [Y/n] ' >&2
+  if ! IFS= read -t "$OFFER_TIMEOUT_SECONDS" -r answer; then
+    printf '\n' >&2
+    log_info "no answer, so the daemon continues on the defaults; run bash bin/setup-model.sh to choose an agent CLI and model later"
+    return 0
+  fi
+  case "$answer" in
+    "" | [Yy]*)
+      bash "$(dirname "${BASH_SOURCE[0]}")/../bin/setup-model.sh" "$1" || rc=$?
+      if ((rc == TIMEOUT_EXIT)); then
+        log_info "the daemon continues on the defaults; run bash bin/setup-model.sh to choose an agent CLI and model later"
+        return 0
+      fi
+      return "$rc"
+      ;;
+    *)
+      set_dotenv_keys "$1" REVIEW_HARNESS=claude || return 0
+      log_info "continuing on the defaults; wrote REVIEW_HARNESS=claude to .env so this is not asked again; run bash bin/setup-model.sh to choose later"
+      ;;
+  esac
+}
+
+# Warn about missing template keys: they silently use code defaults. A commented
+# key is absent too.
+warn_env_drift() {
+  local env_file="$1" template_file="$2" key missing=()
+  [[ -r "$env_file" && -r "$template_file" ]] || return 0
+  while IFS= read -r key; do
+    # A key exported in the environment is live (resolve_tunable resolves env
+    # before .env), not a code default — don't flag it as drift.
+    [[ -n "${!key:-}" ]] && continue
+    grep -qE "^${key}=" "$env_file" || missing+=("$key")
+  done < <(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$template_file")
+  ((${#missing[@]} > 0)) || return 0
+  log_info "config drift: ${missing[*]} in templates/.env.example but not in .env; running on code defaults; add the key(s) to .env if that is not intended"
+}

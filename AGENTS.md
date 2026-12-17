@@ -24,7 +24,7 @@ The daemon is the `daemon/run.sh` polling loop (ADR 0009): each cycle drives `da
 
 Prereqs: a registered GitHub App the daemon authenticates as (its id in `GITHUB_APP_ID`, its private key at `~/.pr-review-agent/app.pem`), so no `gh auth login` (ADR 0036); `gh`, `claude` (or `codex` under `REVIEW_HARNESS=codex`), `openssl`, `curl` on PATH; `jq`; `python3` 3.13+. Scripts preflight and bail with an actionable hint if any are missing. `docs/github-app.md` is the registration walkthrough: permissions (`contents: write` buys thread resolution alone), webhook off, key at mode 0600, install per watched repo.
 
-The daemon supplies every agent definition from its own `.claude/agents/` (ADR 0007), so target repos carry nothing and cannot override a role, and nothing in the per-PR clone configures the agent; `run_agent` in `daemon/lib.sh` is where that is enforced.
+The daemon supplies every agent definition from its own `.claude/agents/` (ADR 0007), so target repos carry nothing and cannot override a role, and nothing in the per-PR clone configures the agent; `run_agent` in `daemon/lib-agent.sh` is where that is enforced.
 
 ## Set the review CLI and model
 
@@ -36,7 +36,7 @@ The daemon supplies every agent definition from its own `.claude/agents/` (ADR 0
 
 ## Forking
 
-The review footer names the App the daemon posts as, linking to its page (`github.com/apps/<slug>`). The slug comes from the installation probe's `app_slug` (`render_review_footer` in `daemon/lib.sh`), so attribution follows the App you register and install (ADR 0036), not the clone's git remote. A fork attributes to its own App once `GITHUB_APP_ID` and the private key are set.
+The review footer names the App the daemon posts as, linking to its page (`github.com/apps/<slug>`). The slug comes from the installation probe's `app_slug` (`render_review_footer` in `daemon/lib-review-status.sh`), so attribution follows the App you register and install (ADR 0036), not the clone's git remote. A fork attributes to its own App once `GITHUB_APP_ID` and the private key are set.
 
 ## Branching
 
