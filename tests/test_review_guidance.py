@@ -104,6 +104,7 @@ role_count=2
         text=True,
     )
     assert result.returncode == 0, result.stderr
+    assert "fatal: Not a valid object name" not in result.stderr
     assert "REVIEW.md lookup failed" not in result.stderr
     guide = scratch / GUIDANCE_NAME
     if expected:
