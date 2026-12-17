@@ -111,12 +111,30 @@ def parse_rename_path(line: str) -> str | None:
 def _file_blocks(text: str) -> list[list[str]]:
     """The diff split into one list of lines per `diff --git` header."""
     blocks: list[list[str]] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line.startswith("diff --git "):
             blocks.append([])
         if blocks:
             blocks[-1].append(line)
     return blocks
+
+
+def _same_name_header_path(line: str) -> str | None:
+    """Recover a path without extended headers (e.g. a mode or binary change).
+
+    A split is safe here only when the two names are identical.
+    """
+    names = line.removeprefix("diff --git ")
+    if names.startswith('"a/'):
+        path = _dequote(names)
+        _, sep, right = names.rpartition(' "b/')
+        if path is not None and sep and _dequote('"b/' + right) == "b/" + path[2:]:
+            return path[2:]
+    elif names.startswith("a/"):
+        middle = (len(names) - 1) // 2
+        if names[middle : middle + 3] == " b/" and names[2:middle] == names[middle + 3 :]:
+            return names[2:middle]
+    return None
 
 
 def paths_in_diff(text: str) -> list[str]:
@@ -128,14 +146,21 @@ def paths_in_diff(text: str) -> list[str]:
     Callers wanting one entry per file want `changed_files`.
     """
     seen: dict[str, None] = {}
-    for line in text.splitlines():
-        for path in (
-            parse_diff_path(line, "a/"),
-            parse_diff_path(line, "b/"),
-            parse_rename_path(line),
-        ):
-            if path is not None:
-                seen.setdefault(path, None)
+    for header, *lines in _file_blocks(text):
+        paths = []
+        for line in lines:
+            if line.startswith("@@"):
+                break
+            for path in (
+                parse_diff_path(line, "a/"),
+                parse_diff_path(line, "b/"),
+                parse_rename_path(line),
+            ):
+                if path is not None:
+                    paths.append(path)
+        if not paths and (path := _same_name_header_path(header)) is not None:
+            paths.append(path)
+        seen.update(dict.fromkeys(paths))
     return list(seen)
 
 
