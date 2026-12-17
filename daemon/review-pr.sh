@@ -479,6 +479,7 @@ HEAD_REPO_NAME="$(jq -r '.headRepository.name' <<<"$meta")"
 HEAD_REF="$(jq -r '.headRefName' <<<"$meta")"
 HEAD_OID="$(jq -r '.headRefOid' <<<"$meta")"
 BASE_REF="$(jq -r '.baseRefName // empty' <<<"$meta")"
+BASE_OID="$(jq -r '.baseRefOid // empty' <<<"$meta")"
 HEAD_REPO="${HEAD_REPO_OWNER}/${HEAD_REPO_NAME}"
 # Base URL for status-comment SHA/scope links (#102). Target the HEAD repo where
 # HEAD_OID lives so links resolve on fork PRs, the same rule the finding blob
@@ -746,6 +747,18 @@ fi
 # Line-numbered diff for the agents (ADR 0018, layer A).
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
+GUIDANCE_BASENAME=".pr-review-guidance.json"
+if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+  python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
+  >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+fi
+
 # Post (or reuse) the durable status comment before the multi-minute review, so
 # the operator sees the PR is being looked at and the scope being read (#60).
 # Scope comes from the same diff: file list plus commit range (full PR first,
@@ -854,13 +867,14 @@ for role_i in "${!LENS_LABELS[@]}"; do
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
-  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" >"$role_prompt"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" >"$role_prompt"
   role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label")
 done
+review_rc=0
 (
   cd "$SCRATCH" || exit 1
   run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
-) || log_info "continuing with whatever role payloads landed"
+) || review_rc=$?
 
 # Preserve only accounting sidecars from the Intent finder in the clone.
 if [[ -n "$INTENT_DIR" ]]; then
@@ -874,9 +888,6 @@ while [[ "$role_i" -lt "$role_count" ]]; do
   # payload (timeout, subagent failure) leaves nothing, and merge_findings.py
   # crashes on a missing path where it tolerates an empty one (ADR 0023).
   [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
-  if [[ ! -s "${LENS_RAW_FILES[$role_i]}" ]]; then
-    log_info "${LENS_LABELS[$role_i]} role produced no payload; continuing without it"
-  fi
   role_i=$((role_i + 1))
 done
 
@@ -901,14 +912,22 @@ log_step "merging role findings"
 # On a quota hit the sentinel lands in the role output; a pause reaches the
 # failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
 # resume time rather than the default promise of a retry next cycle.
-if ! merge_role_payloads "$REVIEW_HARNESS" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-  "${LENS_RAW_FILES[@]}"; then
+merge_rc=0
+merge_role_payloads "$REVIEW_HARNESS" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+  "${LENS_RAW_FILES[@]}" || merge_rc=$?
+if [[ "$review_rc" -eq "$TIMEOUT_EXIT" && "$MERGE_CATEGORY" != session-limit ]]; then
+  log_failure review-timeout "$PR_URL" "$HEAD_OID" "review roles exceeded ${REVIEW_AGENT_TIMEOUT}s"
+  exit 1
+fi
+if [[ "$merge_rc" -ne 0 ]]; then
   log_failure "$MERGE_CATEGORY" "$PR_URL" "$HEAD_OID" "merge_findings.py exited non-zero"
   exit 1
 fi
-# The merge succeeded, but its stderr may still carry quality-degradation
-# warnings (a lens skipped, findings dropped); forward them before cleanup
-# deletes the scratch dir, or a broken lens stays invisible forever (#196).
+if [[ "$review_rc" -ne 0 ]]; then
+  log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "review roles exited ${review_rc}"
+  exit 1
+fi
+# A valid merge can still warn about individual findings it dropped (#196).
 log_degradation_warnings "$EXTRACT_ERR"
 # Surfaced in the posted summary (ADR 0023), not just this stderr log: a
 # healthy multi-lens union clearing the cap is not an error, so the count
@@ -922,12 +941,7 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then posts
 # the merged, gated draft directly, testing whether the editor's precision cleanup
 # earns its separate claude -p or the gated lens output already suffices.
-# --on-editor-error post-author: an unusable editor result (a miscount, corrupted
-# body, or unparseable output) posts the merged author draft with a bypass note
-# instead of discarding a review that already passed generation (#258). The
-# author draft is independently valid and gets its own gate; apply_edits keeps
-# --author on the clean file, so the fallback never applies a partial edit.
-EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT" --on-editor-error post-author)
+EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   # Stamp an explicit index onto each finding so the editor reads it rather than
   # counting array positions, a fragile cue it miscounted (#258). apply_edits
@@ -990,6 +1004,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   fi
   if [[ ! -s "$EDIT_RAW_FILE" ]]; then
     log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "editor produced no output"
+    exit 1
+  fi
+  if [[ "$edit_rc" -ne 0 ]]; then
+    log_failure "$FAIL_EDIT_AGENT" "$PR_URL" "$HEAD_OID" "editor agent exited ${edit_rc}"
     exit 1
   fi
   EDIT_ARGS+=(--edits "$EDIT_RAW_FILE")

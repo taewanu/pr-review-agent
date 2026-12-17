@@ -234,17 +234,13 @@ def merge(
     validate_style: bool = False,
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
+    require_all: bool = False,
 ) -> ReviewPayload:
     """Parse each lens payload, union and dedup findings, then gate and truncate.
 
-    One lens's malformed payload (a schema-invalid severity value, a missing
-    fence, etc.) does not sink the others: dogfooding hit exactly this case,
-    where one lens's bad output crashed the merge and discarded four other
-    already-completed lenses' valid findings. Each payload is parsed
-    independently; a lens that fails to parse is skipped (logged to stderr with
-    its label and category) rather than aborting the whole merge, the same
-    "one bad component doesn't sink everyone" principle _truncate_to_cap
-    already applies to the cap. Only failing every lens is fatal.
+    Each payload is parsed independently; a lens that fails to parse is logged
+    to stderr with its label and category. At least one valid payload is
+    required, or all of them when require_all is set.
 
     Style is off by default: the daemon runs lenses with --no-style (the voice
     gate lives behind the editor, ADR 0016), and the merged draft is handed to
@@ -273,8 +269,7 @@ def merge(
         # Orchestrator dispatch (#299): the roles write only their payload
         # files, so a quota hit leaves those empty and the sentinel lands in
         # the orchestrator's own transcript instead. The probe is that
-        # transcript, consulted only when NO payload parsed, so a mixed run
-        # (a role that landed before the wall) stays a degraded success.
+        # transcript, consulted only when NO payload parsed.
         if session_limit_probe is not None:
             probe_reset = session_limit_reset(session_limit_probe)
             if probe_reset is not None:
@@ -284,6 +279,11 @@ def merge(
                 )
         raise ExtractError(
             "all-lenses-failed", f"every one of {len(raws)} lens payload(s) failed to parse"
+        )
+    if require_all and len(payloads) != len(raws):
+        raise ExtractError(
+            "partial-lenses-failed",
+            f"{len(raws) - len(payloads)} of {len(raws)} lens payload(s) failed to parse",
         )
     merged = ReviewPayload(
         summary=_merge_summaries([p.summary for p in payloads]),
@@ -314,6 +314,8 @@ def main() -> int:
     lens's raw ```json-fenced output; the first stderr line is the parseable
     failure category for review-pr.sh's log_failure routing (ADR 0005)."""
     argv = sys.argv[1:]
+    require_all = "--require-all" in argv
+    argv = [arg for arg in argv if arg != "--require-all"]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -336,7 +338,11 @@ def main() -> int:
     labels = [_label_from_path(p) for p in paths]
     try:
         merged = merge(
-            raws, validate_style=validate_style, labels=labels, session_limit_probe=probe_text
+            raws,
+            validate_style=validate_style,
+            labels=labels,
+            session_limit_probe=probe_text,
+            require_all=require_all,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)

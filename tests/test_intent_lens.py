@@ -65,6 +65,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
     NUMBERED_BASENAME=diff.txt
+    GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
     PRA_APP_ID=1
     PRA_INSTALLATION_ID=2
@@ -121,6 +122,7 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
     EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
     NUMBERED_BASENAME=diff.txt
+    GUIDANCE_BASENAME=""
     touch "$SCRATCH/$NUMBERED_BASENAME"
     REVIEW_AGENT_TIMEOUT=10
     TRUNCATED_COUNT=0
