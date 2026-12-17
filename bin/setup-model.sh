@@ -559,9 +559,27 @@ test_council() {
 }
 
 choose_council() {
-  local current="$1" p model_slug levels parsed="" initial="$1"
-  local choices=()
-  if [[ "$council_stage" == picking ]]; then initial="$saved_council"; fi
+  local current="$1" p model_slug levels parsed="" initial="$1" default
+  local choices=() actions=()
+  if [[ "$council_stage" == picking ]]; then
+    initial="$saved_council"
+  elif picker_size; then
+    default='Use only the review model'
+    if [[ -n "$current" ]]; then
+      default='Keep the existing council'
+      actions+=("$default" "")
+    fi
+    actions+=('Use only the review model' '' 'Choose council models' '')
+    single_picker 'Code Finder council:' "$default" "${actions[@]}"
+    case "$prompt_reply" in
+      'Keep the existing council')
+        saved_council="$current"; return
+        ;;
+      'Use only the review model')
+        saved_council=""; return
+        ;;
+    esac
+  fi
   for p in claude codex agy; do
     if command -v "$p" >/dev/null 2>&1; then
       while IFS=$'\t' read -r model_slug levels; do
@@ -586,7 +604,7 @@ choose_council() {
 council_numbered() {
   local current="$1" default answer entry picked batch parsed spec
   shift
-  local options=("done" "Finish; no selections uses the default review model") entries specs
+  local options=("done" "Finish; with no selections, use only the review model") entries specs
   [[ -z "$current" ]] || options+=(keep "Keep the existing council")
   for entry in "$@"; do
     options+=("$entry" "$(cli_label "${entry%%:*}")")

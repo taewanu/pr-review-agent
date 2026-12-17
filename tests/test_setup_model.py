@@ -1069,6 +1069,8 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
                 respond(b"Up/Down or j/k: move   Enter: select", b"\n")
                 respond(b"> send (default)", b"\x1b[B")
                 respond(b"> skip", b"\n")
+                respond(b"> Keep the existing council (default)", b"jj")
+                respond(b"> Choose council models", b"\n")
                 respond(b"Rows 1-5 of 6", b"\x1b[B ", idle=1.1)
                 respond(b"> [x] 2. default-model", b"jj ", idle=1.1)
                 respond(b"> [ ] example-second", b"\x1b[A ", idle=1.1)
@@ -1093,11 +1095,25 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
     )
 
 
-@pytest.mark.parametrize("width", [35, 70])
-def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(base, width):
+@pytest.mark.parametrize(
+    ("width", "council", "clear"),
+    [
+        (35, "", False),
+        (70, "", False),
+        (70, "codex:example-first", False),
+        (70, "codex:example-first", True),
+    ],
+)
+def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
+    base, width, council, clear
+):
     dotenv = _dotenv(base)
-    dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-second\nREVIEW_EFFORT=low\n")
-    env = _env(base, FAKE_CATALOG=_catalog(base), TERM="xterm")
+    dotenv.write_text(
+        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-second\nREVIEW_EFFORT=low\n"
+        f"CODE_FINDER_COUNCIL_MODELS={council}\n"
+    )
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls), TERM="xterm")
     master, slave = pty.openpty()
     termios.tcsetwinsize(slave, (12, width))
     original = termios.tcgetattr(slave)
@@ -1123,7 +1139,12 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(ba
                     respond(b"> low (default)", b"\n")
                     respond(b"> send (default)", b"\x1b[B")
                     respond(b"> skip", b"\n")
-                    respond(b"Code Finder council (0 selected)", b"\n")
+                    if council:
+                        respond(b"> Keep the existing council (default)", b"j" if clear else b"\n")
+                        if clear:
+                            respond(b"> Use only the review model", b"\n")
+                    else:
+                        respond(b"> Use only the review model (default)", b"\n")
                 else:
                     respond(b"Agent CLI [codex]:", b"\n")
                     respond(b"Model [example-second]:", b"\n")
@@ -1142,6 +1163,9 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(ba
     assert _resolve("REVIEW_HARNESS", dotenv) == "codex"
     assert _resolve("REVIEW_MODEL", dotenv) == "example-second"
     assert _resolve("REVIEW_EFFORT", dotenv) == "low"
+    assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == ("" if clear else council)
+    if width == 70:
+        assert _calls(calls).count("codex debug models") == 1
 
 
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
@@ -1175,6 +1199,8 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
                 wait_for(b"Up/Down or j/k: move   Enter: select", b"\n")
                 wait_for(b"> send (default)", b"\x1b[B")
                 wait_for(b"> skip", b"\n")
+                wait_for(b"> Use only the review model (default)", b"j")
+                wait_for(b"> Choose council models", b"\n")
                 wait_for(b"Rows 1-6 of 6", b"jj ")
                 wait_for(b"> [x] 1. example-first", b"k ")
                 wait_for(b"> [x] 2. default-model")
