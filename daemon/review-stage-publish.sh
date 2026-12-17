@@ -6,6 +6,7 @@ if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
   log_info "dry-run: ${new_findings_total} finding(s), posting nothing (per-PR clone kept)"
   emit_dryrun_contract "$new_findings_total"
 elif [[ "$new_findings_total" -gt 0 ]]; then
+  token_usage="$(python3 "$SCRIPT_DIR/review_tokens.py" "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"})"
   post_args=(
     --owner "$BASE_OWNER"
     --repo "$BASE_REPO"
@@ -17,6 +18,7 @@ elif [[ "$new_findings_total" -gt 0 ]]; then
     --file-level "$FILE_LEVEL_FILE"
     --unanchored "$UNANCHORED_FILE"
     --dropped-combo "$DROPPED_COMBO"
+    --token-usage "$token_usage"
   )
   log_step "submitting review"
   post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID" --app-slug "$PRA_BOT_LOGIN_GQL")

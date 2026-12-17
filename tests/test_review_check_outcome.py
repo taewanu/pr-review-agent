@@ -253,7 +253,15 @@ acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
 edit_status_comment() { :; }
 fetch_open_review_threads() { printf '[]'; }
-submit_review() { printf '{}'; }
+submit_review() {
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --token-usage ]]; then
+      printf '%s\n' "$2" >"$SCRATCH/token-usage"
+    fi
+    shift 2
+  done
+  printf '{}'
+}
 run_with_app_token() {
   [[ "$*" == *"gh api -X PATCH repos/owner/repo/check-runs/42 --input -" ]] || return 1
   cat >>"$SCRATCH/check.json"
@@ -266,6 +274,7 @@ run_agent() {
       cp code "$4"
       printf 'first finder diagnostic\n' >"$4.stderr"
       printf '0.01\n' >"$4.cost"
+      printf '1000\n' >"$4.tokens"
       ;;
     code-2:council)
       case "$REVIEW_HARNESS:$REVIEW_MODEL" in
@@ -313,6 +322,7 @@ run_agent() {
       [[ ! -e .pr-review-raw.txt && ! -e .pr-review-raw-code-2.txt ]] || return 1
       cp "$3" "$SCRATCH/verifier-input"
       cp editor "$4"
+      printf '300\n' >"$4.tokens"
       ;;
     *) cp "$5" "$4" ;;
   esac
@@ -413,6 +423,9 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     ).read_text() == "second finder diagnostic\n"
     assert (tmp_path / ".pr-review-raw.txt.cost").read_text() == "0.01\n"
     assert (tmp_path / ".pr-review-raw-code-2.txt.tokens").read_text() == "100\n"
+    assert (tmp_path / "token-usage").read_text() == (
+        "Token usage: 1,400 tokens (code: 1,000 · code-2: 100 · editor: 300)\n"
+    )
 
 
 @pytest.mark.parametrize("scenario", ["council-empty", "council-failed"])
