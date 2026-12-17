@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { root } from './backend.js';
-import { settingKeys, isSettings, isSettingsRecord, type Settings } from '../domain/setup.js';
+import { settingKeys, isSettingsRecord, type Settings } from '../domain/setup.js';
 
 const stateDir = join(homedir(), '.pr-review-agent');
 const draftPath = join(
@@ -32,7 +32,7 @@ export function readConfiguration(): { settings: Settings; defaultModel: string 
 export function readDraft(): Settings | undefined {
   try {
     const draft: unknown = JSON.parse(readFileSync(draftPath, 'utf8'));
-    if (isSettings(draft)) return draft;
+    if (isSettingsRecord(draft)) return draft;
   } catch {
     /* No saved setup prompts. */
   }

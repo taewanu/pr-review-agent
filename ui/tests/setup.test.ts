@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isSettings, saveArguments, type Settings } from '../domain/setup.js';
+import { isSettingsRecord, saveArguments, type Settings } from '../domain/setup.js';
 
 const settings: Settings = { harness: 'claude', model: '', effort: 'high', council: '' };
 
@@ -37,8 +37,8 @@ test('malformed and oversized saved drafts cannot restore UI state', () => {
     {},
     { ...settings, council: [] },
     { ...settings, model: 'a'.repeat(2001) },
-    { ...settings, harness: 'x' },
   ])
-    assert.equal(isSettings(value), false);
-  assert.equal(isSettings(settings), true);
+    assert.equal(isSettingsRecord(value), false);
+  assert.equal(isSettingsRecord(settings), true);
+  assert.equal(isSettingsRecord({ ...settings, harness: 'needs-repair' }), true);
 });

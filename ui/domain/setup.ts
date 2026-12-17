@@ -16,10 +16,6 @@ export function isSettingsRecord(value: unknown): value is Settings {
   );
 }
 
-export function isSettings(value: unknown): value is Settings {
-  return isSettingsRecord(value) && harnesses.includes(value.harness);
-}
-
 export function saveArguments(settings: Settings, probe: boolean): string[] {
   if (!harnesses.includes(settings.harness)) throw new Error('Choose a supported CLI.');
   if (!settings.model && settings.harness !== 'claude')

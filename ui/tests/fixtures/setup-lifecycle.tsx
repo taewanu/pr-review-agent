@@ -62,6 +62,12 @@ assert.match(current.notice, /invalid/);
 assert.equal(current.settings.model, 'old-model');
 assert.equal(current.settings.effort, 'medium');
 assert.equal(current.settings.council, 'claude:kept-council');
+await act(async () => current.update('effort', 'low'));
+await unmount();
+await mount();
+assert.equal(current.settings.harness, 'invalid-cli');
+assert.equal(current.settings.effort, 'low', 'partial repairs must resume before the CLI is fixed');
+assert.equal(current.settings.council, 'claude:kept-council');
 await act(async () =>
   current.setSettings({ ...current.settings, harness: 'codex', model: 'repaired' }),
 );
@@ -75,7 +81,7 @@ assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--model\nrepaired\n--no-test-call/,
 );
-assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--effort\nmedium/);
+assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--effort\nlow/);
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--council-models\nclaude:kept-council/,
