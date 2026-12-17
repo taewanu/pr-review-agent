@@ -99,7 +99,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
     "$(render_status_headline "$PRA_BOT_LOGIN_GQL" "$review_state" \
       "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
     "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "$index_block" "$status_trail_block" \
-    "$HEAD_OID")"
+    "$HEAD_OID" "$PRA_BOT_LOGIN_GQL")"
   edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewed_body"
 
   conclude_review_check "$BASE_OWNER" "$BASE_REPO" "$CHECK_RUN_ID" "$review_state" || true

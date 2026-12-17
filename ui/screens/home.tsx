@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
+import { Banner } from '../components/banner.js';
 import { Field, Menu, Panel } from '../components/primitives.js';
 import type { ReviewMode } from '../core/use-dashboard.js';
 
@@ -23,6 +24,7 @@ export function Home({
   });
   return (
     <Box flexDirection="column">
+      <Banner />
       <Panel title="Reviews from your machine">
         <Text>Follow the router, Finders, and Verifiers as they run.</Text>
         <Text dimColor>React + Ink interface · your existing Python/bash review engine</Text>

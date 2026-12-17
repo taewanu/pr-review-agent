@@ -214,7 +214,8 @@ flip_status_failed() {
   failed_block=""
   [[ -n "$reason" ]] && failed_block="> ${reason}"
   failed_body="$(render_status_comment \
-    "$failed_head" "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "$failed_block" "$STATUS_TRAIL_PRIOR")"
+    "$failed_head" "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "$failed_block" "$STATUS_TRAIL_PRIOR" "" \
+    "${PRA_BOT_LOGIN_GQL:-}")"
   edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$failed_body"
   log_info "status comment flipped to failed (${LAST_FAILURE_CATEGORY:-unknown})"
   return 0

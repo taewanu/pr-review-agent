@@ -95,7 +95,8 @@ if [[ $DRY_RUN -eq 0 ]]; then
   reviewing_body="$(render_status_comment \
     "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
       "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
-    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR")"
+    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR" "" \
+    "$PRA_BOT_LOGIN_GQL" reviewing)"
   if [[ -n "$STATUS_COMMENT_ID" ]]; then
     edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewing_body"
     log_info "status comment reused (${STATUS_COMMENT_ID})"

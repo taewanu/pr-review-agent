@@ -130,7 +130,7 @@ def _status_body(
         '--add-time "2026-11-13 09:00 UTC")"; '
         f'render_status_comment "$(render_status_headline {SLUG} {state} '
         f'"$(status_sha_link {REPO_URL} {REVIEWED})" {REVIEWED})" "the scope" 1 src/f1.py '
-        f'"$index" "$trail" "{sha or ""}"'
+        f'"$index" "$trail" "{sha or ""}" {SLUG}'
     )
     result = _bash(script)
     assert result.returncode == 0, result.stderr
@@ -347,6 +347,7 @@ def test_the_refresh_keeps_what_describes_the_review_itself(tmp_path):
     body = fx.comment_patch()
     assert body is not None
     for kept in (
+        "docs/gandalf-balrog.svg)",
         "_Scope: the scope_",
         "_+1 new · +1 advisory_",
         f"_+ 1 outside the diff → [review]({PR_URL}#review)_",

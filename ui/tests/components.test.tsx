@@ -64,6 +64,17 @@ test('editing preserves Unicode and Ctrl+U clears without submitting', async () 
   assert.equal(submitted, 'new');
 });
 
+test('home shows the banner above the menu and hides it when it cannot fit', async () => {
+  const app = await mount(<Home onRun={() => {}} onSetup={() => {}} onQuit={() => {}} />);
+  assert.match(app.lastFrame() ?? '', /[▀▄█][\s\S]+Try the demo/);
+  await act(async () => {
+    Object.defineProperty(app.stdout, 'columns', { value: 40 });
+    app.stdout.emit('resize');
+  });
+  assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
+  assert.match(app.lastFrame() ?? '', /Try the demo/);
+});
+
 test('live polling cannot start from the home screen without confirmation', async () => {
   let started = false;
   const app = await mount(
