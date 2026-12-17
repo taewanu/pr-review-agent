@@ -130,7 +130,8 @@ export function useSetup() {
     operation.current = undefined;
     setBusy(false);
   };
-  const discover = async (harness = editingStep ? pickerHarness : settings.harness) => {
+  const discover = async (step = editingStep) => {
+    const harness = step ? pickerHarness : settings.harness;
     const controller = begin();
     setNotice('Asking the selected CLI for its model list…');
     const result = await capture(
@@ -145,7 +146,7 @@ export function useSetup() {
     }
     if (result.code !== 0) {
       setNotice(clean(result.output) || 'Could not list models. Enter a model name instead.');
-      setScreen(editingStep ? 'stepModel' : 'model');
+      setScreen(step ? 'stepModel' : 'model');
       return;
     }
     const options = result.output
@@ -155,7 +156,7 @@ export function useSetup() {
       .filter(([name]) => /^[\w][\w./:-]*$/.test(name))
       .map(([name, efforts]) => ({ label: name, value: name, hint: efforts }));
     setModels(options);
-    setScreen(options.length ? 'models' : editingStep ? 'stepModel' : 'model');
+    setScreen(options.length ? 'models' : step ? 'stepModel' : 'model');
     setNotice('Choose a model, or Esc to go back.');
   };
   const save = async (probe: boolean) => {
@@ -230,7 +231,7 @@ export function useSetup() {
     discover,
     discoverDefault: () => {
       setEditingStep('');
-      return discover(settings.harness);
+      return discover('');
     },
     save,
     overrides: environmentOverrides(),

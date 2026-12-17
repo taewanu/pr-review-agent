@@ -125,6 +125,23 @@ await act(async () => current.save(false));
 await unmount();
 
 saveConfig('claude', 'rendered');
+for (const status of [0, 1]) {
+  saveConfig('codex', 'old-default');
+  writeFileSync(
+    join(root, 'bin/setup-model.sh'),
+    `#!/usr/bin/env bash\nif [[ "$1" == --list-models ]]; then exit ${status}; else printf "%s\\n" "$@" > save-argv.txt; fi\n`,
+  );
+  await mount();
+  await act(async () => current.pickStep('security'));
+  await act(async () => current.discoverDefault());
+  assert.equal(current.screen, 'model', 'failed or empty default catalogs use the default editor');
+  await act(async () => current.update('model', 'manual-default'));
+  assert.equal(current.settings.model, 'manual-default');
+  assert.equal(current.settings.steps?.security, '');
+  await act(async () => current.save(false));
+  await unmount();
+}
+saveConfig('claude', 'rendered');
 let app!: ReturnType<typeof render>;
 await act(async () => {
   app = render(<Setup onBack={() => {}} />);
