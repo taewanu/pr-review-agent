@@ -189,6 +189,9 @@ on_exit() {
   conclude_check_incomplete
   flip_status_failed "$1"
   cleanup
+  if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 ]]; then
+    offer_review_model_retry
+  fi
 }
 
 # Parse the `file_level_failed=<n>` count; a missing count means none failed.
@@ -270,6 +273,7 @@ resolution() {
         release_claude_slot "$slot"
         exit "$inner_rc"
       ) || rc=$?
+      if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || return 1; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"
         continue

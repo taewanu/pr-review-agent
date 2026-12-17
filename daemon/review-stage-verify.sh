@@ -69,6 +69,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
       release_claude_slot "$slot"
       exit "$rc"
     ) || edit_rc=$?
+    if ((edit_rc != 0)); then stop_on_review_account_failure "$batch_raw"; fi
     for artifact in "${batch_raw}.cost" "${batch_raw}.tokens"; do
       [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
     done
