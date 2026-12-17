@@ -21,8 +21,8 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       setIndex((i) => Math.max(0, i - 1));
       setOffset(0);
     }
-    if (key.downArrow) setOffset((i) => i + 1);
-    if (key.upArrow) setOffset((i) => Math.max(0, i - 1));
+    if (key.downArrow) setOffset((i) => Math.min(i + 1, maxOffset));
+    if (key.upArrow) setOffset((i) => Math.max(0, Math.min(i, maxOffset) - 1));
   });
   const review = state.reviews[Math.max(0, Math.min(index, state.reviews.length - 1))];
   const route = review?.route;
@@ -32,7 +32,8 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const logRows = Math.max(1, Math.min(3, terminal.rows - 20));
   const visibleSteps = Math.max(1, terminal.rows - 16 - (displayLogs ? logRows + 3 : 0));
   const workflow = review ? liveWorkflow(steps, review) : steps;
-  const start = Math.max(0, Math.min(offset, workflow.length - visibleSteps));
+  const maxOffset = Math.max(0, workflow.length - visibleSteps);
+  const start = Math.min(offset, maxOffset);
   const rows = workflow.slice(start, start + visibleSteps);
   const status = stopping
     ? 'Stopping owned processes…'
