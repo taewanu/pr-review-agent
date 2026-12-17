@@ -1173,7 +1173,7 @@ run_agent_agy() {
     ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains" &&
     jq -cn --rawfile system "$system" --rawfile prompt "$prompt" '
       {event: "user", message: {role: "user", content:
-        (if $system == "" then $prompt else $system + "\n\n" + $prompt end)}}' >"$run/prompt.jsonl"; }; then
+        (if $system == "" then $prompt else ($system | sub("\n+$"; "")) + "\n\n" + $prompt end)}}' >"$run/prompt.jsonl"; }; then
     rm -rf "$run"
     return 1
   fi
