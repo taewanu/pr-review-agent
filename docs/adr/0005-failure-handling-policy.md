@@ -38,7 +38,8 @@ A PR-tick stops on system failures and degrades on per-finding failures.
 | Schema invalid (required missing, enum off) | system | exit non-zero, no post |
 | Cosmetic voice miss in a posted payload: `style-violation` (em dash, forbidden opener, task-scoped ref; shared rules in `voice.py` per ADR 0010) | degrade | warn to the daemon log, post anyway |
 | Editor produced no usable output: timeout or empty (`edit-timeout`, `edit-empty`; ADR 0016) | system | exit non-zero, no post (transient, retried next cycle) |
-| Editor decisions unusable: unparseable, schema-invalid, non-covering, or fidelity-corrupt (`edit-no-fence`, `edit-parse-error`, `edit-schema-invalid`, `edit-coverage`, `edit-fidelity`; ADR 0016 amended, #258) | degrade | post the author draft with a bypass note |
+| A selected Finder fails, times out, or produces an unusable payload (#350) | system | exit non-zero, no post |
+| Editor fails or produces unusable decisions: unparseable, schema-invalid, non-covering, or fidelity-corrupt (#350, supersedes the #258 fallback) | system | exit non-zero, no post |
 | Forbidden combo (`polish + important`) | per-finding | drop, note in summary, post remaining |
 | `line` outside diff | per-finding | demote per ADR 0040: file-level comment when the diff touches the path, else `## Findings outside the diff`; post remaining |
 | `quote` matches no new-side line (ADR 0018) | per-finding | demote per ADR 0040, post remaining |

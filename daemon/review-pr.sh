@@ -840,9 +840,7 @@ fi
 # can push this further. Under Shape C (#299) this bounds the whole orchestrator
 # session, not one role: the roles run in parallel inside it, so the budget is
 # still sized to the slowest role plus the orchestrator's own dispatch overhead,
-# and the CLI offers no per-subagent cap to restore the per-role bound. A role's
-# payload written before the timeout survives it (see the orchestrator exit
-# handling below).
+# and the CLI offers no per-subagent cap to restore the per-role bound.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
 # Global claude_slot pool size (ADR 0023 revision): resolve from env, then
@@ -959,24 +957,12 @@ else
   ) || orch_rc=$?
 fi
 
-# A bad orchestrator exit is not fatal by itself: a role that finished writing
-# its payload before a timeout still counts, exactly as a surviving lens did
-# under the process fan-out. The per-role check logs what is missing, and
-# merge_findings.py rolls a total loss up to all-lenses-failed (ADR 0023).
-if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" ]]; then
-  log_info "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s; continuing with whatever payloads landed"
-elif [[ "$orch_rc" -ne 0 ]]; then
-  log_info "${orch_stage} exited ${orch_rc}; continuing with whatever payloads landed"
-fi
 role_i=0
 while [[ "$role_i" -lt "$role_count" ]]; do
   # Ensure the file exists before merge reads it: a role that never landed its
   # payload (timeout, subagent failure) leaves nothing, and merge_findings.py
   # crashes on a missing path where it tolerates an empty one (ADR 0023).
   [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
-  if [[ ! -s "${LENS_RAW_FILES[$role_i]}" ]]; then
-    log_info "${LENS_LABELS[$role_i]} role produced no payload; continuing without it"
-  fi
   role_i=$((role_i + 1))
 done
 
@@ -1002,14 +988,30 @@ log_step "merging role findings"
 # the orchestrator transcript, so merge probes it; a pause it writes reaches the
 # failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
 # resume time rather than the default promise of a retry next cycle.
-if ! merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-  "${LENS_RAW_FILES[@]}"; then
+merge_rc=0
+merge_role_payloads "$REVIEW_HARNESS" "$ORCH_RAW" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+  "${LENS_RAW_FILES[@]}" || merge_rc=$?
+if [[ "$orch_rc" -eq "$TIMEOUT_EXIT" && "$MERGE_CATEGORY" != session-limit ]]; then
+  log_failure review-timeout "$PR_URL" "$HEAD_OID" "${orch_stage} exceeded ${REVIEW_AGENT_TIMEOUT}s"
+  exit 1
+fi
+if [[ "$merge_rc" -ne 0 ]]; then
   log_failure "$MERGE_CATEGORY" "$PR_URL" "$HEAD_OID" "merge_findings.py exited non-zero"
   exit 1
 fi
-# The merge succeeded, but its stderr may still carry quality-degradation
-# warnings (a lens skipped, findings dropped); forward them before cleanup
-# deletes the scratch dir, or a broken lens stays invisible forever (#196).
+if [[ "$orch_rc" -ne 0 ]]; then
+  log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "${orch_stage} exited ${orch_rc}"
+  exit 1
+fi
+if [[ "$REVIEW_HARNESS" == claude && -s "$ORCH_RAW" ]]; then
+  for role_label in "${LENS_LABELS[@]}"; do
+    if grep -Eq -- "^[[:space:]]*([-*][[:space:]]+)?${role_label}:[[:space:]]+failed([^[:alnum:]_]|$)" "$ORCH_RAW"; then
+      log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "orchestrator reported $role_label role failed"
+      exit 1
+    fi
+  done
+fi
+# A valid merge can still warn about individual findings it dropped (#196).
 log_degradation_warnings "$EXTRACT_ERR"
 # Surfaced in the posted summary (ADR 0023), not just this stderr log: a
 # healthy multi-lens union clearing the cap is not an error, so the count
@@ -1023,12 +1025,7 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then posts
 # the merged, gated draft directly, testing whether the editor's precision cleanup
 # earns its separate claude -p or the gated lens output already suffices.
-# --on-editor-error post-author: an unusable editor result (a miscount, corrupted
-# body, or unparseable output) posts the merged author draft with a bypass note
-# instead of discarding a review that already passed generation (#258). The
-# author draft is independently valid and gets its own gate; apply_edits keeps
-# --author on the clean file, so the fallback never applies a partial edit.
-EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT" --on-editor-error post-author)
+EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   # Stamp an explicit index onto each finding so the editor reads it rather than
   # counting array positions, a fragile cue it miscounted (#258). apply_edits
@@ -1081,6 +1078,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   fi
   if [[ ! -s "$EDIT_RAW_FILE" ]]; then
     log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "editor produced no output"
+    exit 1
+  fi
+  if [[ "$edit_rc" -ne 0 ]]; then
+    log_failure "$FAIL_EDIT_AGENT" "$PR_URL" "$HEAD_OID" "editor agent exited ${edit_rc}"
     exit 1
   fi
   EDIT_ARGS+=(--edits "$EDIT_RAW_FILE")
