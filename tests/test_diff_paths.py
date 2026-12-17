@@ -186,6 +186,24 @@ def test_paths_in_diff_keeps_both_names_of_a_rename():
     assert diff_paths.paths_in_diff(_PURE_RENAME) == ["n.py", "f.py"]
 
 
+def test_paths_in_diff_handles_header_only_changes():
+    diff = (
+        "diff --git a/x b/y/tool b/x b/y/tool\nold mode 100644\nnew mode 100755\n"
+        'diff --git "a/caf\\303\\251.png" "b/caf\\303\\251.png"\n'
+        'Binary files "a/caf\\303\\251.png" and "b/caf\\303\\251.png" differ\n'
+    )
+    assert diff_paths.paths_in_diff(diff) == ["x b/y/tool", "café.png"]
+
+
+def test_paths_in_diff_ignores_path_like_hunk_content():
+    diff = (
+        "diff --git a/README.md b/README.md\n"
+        "--- a/README.md\n+++ b/README.md\n"
+        "@@ -1 +1 @@\n--- a/outside/example\n+++ b/outside/example\n"
+    )
+    assert diff_paths.paths_in_diff(diff) == ["README.md"]
+
+
 def test_cli_counts_a_renamed_file_once(tmp_path):
     out, rc = _cli(tmp_path, _RENAME_WITH_EDITS + _PURE_RENAME)
     assert rc == 0

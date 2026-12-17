@@ -474,6 +474,7 @@ HEAD_REPO_NAME="$(jq -r '.headRepository.name' <<<"$meta")"
 HEAD_REF="$(jq -r '.headRefName' <<<"$meta")"
 HEAD_OID="$(jq -r '.headRefOid' <<<"$meta")"
 BASE_REF="$(jq -r '.baseRefName // empty' <<<"$meta")"
+BASE_OID="$(jq -r '.baseRefOid // empty' <<<"$meta")"
 HEAD_REPO="${HEAD_REPO_OWNER}/${HEAD_REPO_NAME}"
 # Base URL for status-comment SHA/scope links (#102). Target the HEAD repo where
 # HEAD_OID lives so links resolve on fork PRs, the same rule the finding blob
@@ -750,6 +751,18 @@ fi
 # Line-numbered diff for the agents (ADR 0018, layer A).
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
+GUIDANCE_BASENAME=".pr-review-guidance.json"
+if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+  python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
+  >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+fi
+
 # Post (or reuse) the durable status comment before the multi-minute review, so
 # the operator sees the PR is being looked at and the scope being read (#60).
 # Scope comes from the same diff: file list plus commit range (full PR first,
@@ -894,7 +907,7 @@ if [[ "$REVIEW_HARNESS" == codex ]]; then
     role_label="${LENS_LABELS[$role_i]}"
     role_prompt="$SCRATCH/.pr-review-role-prompt-$role_label.txt"
     print_role_task "$role_label" codex "$NUMBERED_BASENAME" "$INTENT_BASENAME" \
-      "$(basename "${LENS_RAW_FILES[$role_i]}")" >"$role_prompt"
+      "$(basename "${LENS_RAW_FILES[$role_i]}")" "$GUIDANCE_BASENAME" >"$role_prompt"
     role_args+=("$role_label" "$role_prompt" "${LENS_RAW_FILES[$role_i]}" "review-agent-$role_label")
     role_i=$((role_i + 1))
   done
@@ -915,7 +928,7 @@ else
       # shellcheck disable=SC2016  # the backticks are a markdown code span in the prompt, not a command substitution
       printf -- '--- Role %d: agent type `review-agent-%s` ---\n' "$((role_i + 1))" "$role_label"
       printf 'BEGIN TASK PROMPT\n'
-      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" "$role_raw_basename"
+      print_role_task "$role_label" claude "$NUMBERED_BASENAME" "$INTENT_BASENAME" "$role_raw_basename" "$GUIDANCE_BASENAME"
       printf 'END TASK PROMPT\n\n'
       role_i=$((role_i + 1))
     done
