@@ -94,10 +94,8 @@ class IncrementDiff:
                 paths = []
                 seen_hunk = False
                 continue
-            # Old and new paths come off the `--- a/` and `+++ b/` headers, which
-            # precede the first hunk and each carry a single unambiguous path,
-            # unlike the `diff --git a/… b/…` line (#13). The header-zone guard
-            # keeps an in-hunk deletion line (`-- a/…`) from being read as one.
+            # Use the unambiguous single-path headers and guard against in-hunk lines
+            # that resemble them.
             if not seen_hunk and line.startswith("--- "):
                 old_path = parse_diff_path(line, "a/")
                 continue
@@ -180,10 +178,8 @@ def select_candidates(
         path = t.get("path") or ""
         line = t.get("original_line")
         if not isinstance(line, int):
-            # A file-level thread has no line at all (ADR 0040), and the judge does
-            # not need one: it treats the line as a hint and re-reads the file at
-            # HEAD. With nothing to test against the increment's hunks, it routes
-            # through the untouched bucket below.
+            # A file-level thread has no hunk coordinates; verify it in the untouched
+            # bucket rather than dropping it.
             line = None
         start_line = t.get("original_start_line")
         if not isinstance(start_line, int):
@@ -273,10 +269,7 @@ def parse_verdict(raw: str) -> dict:
     return {"fixed": fixed, "rationale": rationale.strip()}
 
 
-# A voice-clean stand-in for a fix rationale that trips the voice gate (#168). The
-# stamp is a silent in-place edit (ADR 0019), so losing the agent's exact wording on
-# the rare miss costs little; the resolve must proceed either way, and the daemon's
-# own PR text stays voice-clean (ADR 0010).
+# Use a voice-clean fallback so a cosmetic failure doesn't prevent resolution.
 FALLBACK_RATIONALE = "fix verified against the updated code"
 
 

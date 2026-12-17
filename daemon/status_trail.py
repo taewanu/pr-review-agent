@@ -22,9 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-# The trail block is fenced by this summary so parsing reads only its own rows,
-# never a findings-index list item (ADR 0020) that resembles an entry. The inner
-# group is the block body; _ENTRY_RE then pulls the rows from inside it.
+# Fence the trail so the parser doesn't mistake an index list item for a SHA row.
 _BLOCK_RE = re.compile(
     r"<details><summary>Commits reviewed so far \(\d+\)</summary>(.*?)</details>",
     re.DOTALL,

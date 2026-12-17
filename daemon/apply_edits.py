@@ -27,8 +27,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-# daemon/ is not a package and this script is run by path, so add its own dir to
-# the import path before importing the shared voice rules (ADR 0010).
+# This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import merge_findings  # noqa: E402
 import verifier_prompt  # noqa: E402
@@ -148,9 +147,7 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
             continue
         survivors.append(comment)
     if dropped:
-        # Surfaced by log_degradation_warnings' `editor-drop` prefix, the same way
-        # the confidence gate's own drops are, so a Verifier drop leaves a trace in
-        # the daemon log rather than vanishing silently (#259).
+        # Use the prefix log_degradation_warnings forwards on success.
         print(
             f"editor-drop: dropped {len(dropped)} finding(s) at author index(es) {dropped}",
             file=sys.stderr,
@@ -220,10 +217,7 @@ def append_truncation_note(payload: dict, truncated_count: int) -> dict:
     if truncated_count <= 0:
         return payload
     plural = "" if truncated_count == 1 else "s"
-    # No severity word: the cap keeps the top-ranked findings and drops the
-    # lowest-ranked tail, which is low-severity in a mixed set but is important
-    # when a PR carries more important findings than the cap. The note only
-    # knows the count, so it must not assert a severity it cannot verify (#194).
+    # The note knows only how many findings were cut, not their severity.
     return _append_note(
         payload,
         f"{truncated_count} additional finding{plural} omitted by the review cap.",

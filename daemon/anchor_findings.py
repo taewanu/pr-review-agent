@@ -31,10 +31,8 @@ from diff_paths import parse_diff_path  # noqa: E402
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
-# Combos reserved for surfacing system issues out-of-band, never posted as
-# review comments. Per ADR 0002 + ADR 0005. `pre_existing` + `intent` joins
-# them because an intent finding compares this PR's description against this
-# PR's diff, so neither side of it can pre-date the change under review.
+# An Intent finding compares this PR's description and diff, so neither side
+# can predate the PR.
 FORBIDDEN_COMBOS: frozenset[tuple[str, str]] = frozenset(
     {("important", "polish"), ("pre_existing", "intent")}
 )
@@ -93,10 +91,7 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
 @dataclass
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
-    # Per path, the new-side lines as (new_line_number, text) with the diff
-    # marker stripped. Added and context lines are indexed (both are anchorable
-    # new-file lines); deleted lines have no new-side number. Used by content
-    # anchoring (ADR 0018) to match a finding's `quote` to its true line.
+    # Index added and context lines for quote matching; deletions have no HEAD line.
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
 
     @classmethod
@@ -172,10 +167,7 @@ def drop_forbidden_combos(findings: list[dict]) -> tuple[list[dict], int]:
     return kept, dropped
 
 
-# The three surfaces a finding can land on, in descending order of what the
-# anchor evidence justifies (ADR 0040): an inline comment on a verified line, a
-# file-level comment when the PR touches the file but no line verified, and the
-# review body when the PR never touched the file, where GitHub accepts no comment.
+# GitHub accepts no file comment on an untouched file; use the review body.
 INLINE = "inline"
 FILE_LEVEL = "file"
 BODY = "body"
@@ -226,9 +218,7 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
         if len(matches) > 1 and line in matches:
             return _anchor_at(finding, diff, path, line, line, end_line)
         return _demote(finding, diff, path)
-    # No quote: a region-level finding (file-level, an absence, a block) with no
-    # single line to verify. The emitted line was read off the leading number,
-    # not counted, so fall back to the range check on it (ADR 0018).
+    # A region-level finding may have no line to quote; fall back to the range check.
     if diff.is_anchored(path, line, end_line):
         return INLINE, finding
     return _demote(finding, diff, path)

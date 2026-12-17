@@ -126,9 +126,7 @@ def load(checkout_root: Path) -> DaemonConfig:
         )
     env = parse_env(env_path.read_text())
 
-    # The .pr-review.yaml layer was parsed but never read, and #199 removed it.
-    # A leftover file must not fail the load, but ignoring it silently would
-    # recreate the original defect (editing it looks like it works), so say so.
+    # Warn about an ignored config file so editing it doesn't look effective.
     if (checkout_root / ".pr-review.yaml").exists():
         print(
             "load_config: ignoring .pr-review.yaml — its keys were never read "

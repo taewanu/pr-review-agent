@@ -268,8 +268,6 @@ def main() -> int:
         except OSError:
             summary = ""
 
-    # A re-review passes both counts; a first review passes neither and gets no
-    # delta line (ADR 0033 Decision 3).
     delta = (
         Delta(args.new, args.fixed, args.advisory)
         if args.new is not None and args.fixed is not None

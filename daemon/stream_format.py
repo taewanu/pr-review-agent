@@ -185,9 +185,7 @@ def run(
     cost_out: Path | None = None,
     clock=time.monotonic,
 ) -> int:
-    # Truncate --raw-out up front so it always exists, matching the old
-    # `>"$RAW_FILE"` redirect: an empty file on a no-result (timeout) stream, the
-    # reconstructed agent text on a complete one.
+    # Create the raw output up front so timeout leaves an empty file.
     raw_out.write_text("")
     start = clock()
     roots = clone_roots()
@@ -217,27 +215,13 @@ def run(
             result_text = event.get("result")
             if isinstance(result_text, str):
                 raw_out.write_text(result_text)
-            # cost_out (ADR 0023 dogfood follow-up): the per-call cost was only
-            # ever visible as one line per lens in the live log; the operator
-            # had to hand-sum it to see what a review actually cost. Written
-            # only on a real result event, so a timeout (no result) leaves no
-            # cost file, matching --raw-out's own empty-on-timeout contract.
+            # Write cost only on a completed result so timeouts don't imply a known cost.
             if cost_out is not None:
                 cost = event.get("total_cost_usd")
                 if isinstance(cost, (int, float)):
                     cost_out.write_text(str(cost))
-                # Tokens sidecar (#209): the rate-limit an operator actually hits
-                # is tokens, not dollars, so record the call's total token count
-                # next to the cost, for the caller to sum the same way. Written
-                # parallel to .cost, so a timeout leaves neither.
-                #
-                # Read from modelUsage, not the sibling `usage`: `usage` counts
-                # only the top-level conversation, and every lens spends nearly
-                # all of its tokens inside a subagent, so summing `usage` here
-                # measured the dispatcher and ignored the reviewer. modelUsage
-                # agrees with total_cost_usd, which is how the discrepancy
-                # surfaced. Fields are named explicitly because modelUsage also
-                # carries maxOutputTokens, a ceiling rather than a spend.
+                # Use modelUsage: usage counts only the top-level conversation, and agent
+                # work may happen in subagents. Exclude ceilings such as maxOutputTokens.
                 tokens = 0
                 for per_model in (event.get("modelUsage") or {}).values():
                     if not isinstance(per_model, dict):

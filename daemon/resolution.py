@@ -24,22 +24,14 @@ RESOLVE_MUTATION = (
     "mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) "
     "{ thread { id isResolved } } }"
 )
-# Replaces a review comment's whole body (#159, ADR 0019): the resolution stamp is
-# appended to the Finding's root comment in place, so the caller sends the existing
-# body plus the stamp. `updatePullRequestReviewComment` overwrites body wholesale,
-# which is why append-vs-overwrite is the caller's concern (append_stamp).
+# The mutation replaces the whole body, so send the existing text plus the stamp.
 UPDATE_COMMENT_MUTATION = (
     "mutation UpdateComment($commentId: ID!, $body: String!) { "
     "updatePullRequestReviewComment(input: {pullRequestReviewCommentId: $commentId, body: $body}) "
     "{ pullRequestReviewComment { id } } }"
 )
 
-# Hidden dedup marker on a Resolution stamp (ADR 0019, #159). The stamp is edited
-# into the Finding's own root comment, so this marker lives there, not on a separate
-# note. Both resolution drivers (commit-driven resolve_threads, reply-driven
-# create_reply) build the stamp here so neither imports the other; lib.sh's
-# fetch_open_review_threads scans the root comment for this same literal to compute
-# has_resolution_stamp, and test_resolve_threads pins the two identical.
+# Keep this root-comment marker in sync with fetch_open_review_threads in lib.sh.
 RESOLUTION_SENTINEL = "<!-- pr-review-agent:resolved -->"
 
 

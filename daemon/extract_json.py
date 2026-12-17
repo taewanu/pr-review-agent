@@ -10,19 +10,13 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-# daemon/ is not a package and this script is run by path, so add its own dir to
-# the import path before importing the shared voice rules (ADR 0010).
+# This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice  # noqa: E402
 
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
-# Findings cap; env MAX_FINDINGS overrides (#199), read per-call via
-# max_findings() so review-pr.sh's export lands the same way as
-# CONFIDENCE_THRESHOLD's.
 DEFAULT_MAX_FINDINGS = 10
-# ADR 0022 as amended. The precision floor for the confidence gate; env
-# CONFIDENCE_THRESHOLD overrides. The value is a boundary in the roles' scoring
-# rubric, not a tuned number; ADR 0022's Consequences holds the reasoning.
+# Match the boundary in the roles' scoring rubric rather than tuning it here.
 DEFAULT_CONFIDENCE_THRESHOLD = 60
 
 
@@ -42,23 +36,13 @@ class Finding(BaseModel):
     severity: Literal["important", "nit", "pre_existing"]
     type: Literal["bug", "refactor", "polish", "intent"]
     body: str
-    # Exact source text of the flagged line, used to content-anchor the finding
-    # to its true line (ADR 0018). Optional with graceful fallback: a missing
-    # quote never fails the review (#44); the agent omits it only for region-level
-    # findings with no single line to quote.
+    # A missing quote is valid for a region with no single line to cite.
     quote: str | None = None
-    # How far the role's verification got, 0-100, not a probability that the
-    # finding is real (ADR 0022). Optional like `quote`: an unscored finding
-    # (None) is never dropped by the gate, so an older payload or a #44 omission
-    # is kept, not culled.
+    # This is verification depth, not a probability. Keep unscored findings.
     confidence: int | None = Field(default=None, ge=0, le=100)
-    # One line naming what the score above did not reach, which is what makes a
-    # score comparable across runs (#302). Optional on the same terms, and read
-    # by no gate.
+    # Note the verification limit so scores can be compared across runs.
     verification_gap: str | None = None
-    # Which Finder produced this candidate (e.g. "code", "intent", "security").
-    # Stamped by merge_findings from the Finder label so the Verifier can dedup
-    # within one Finder type while judging different Finder types separately (#353).
+    # The Verifier judges different Finder types separately.
     finder: str | None = None
 
     @model_validator(mode="after")
@@ -70,10 +54,7 @@ class Finding(BaseModel):
 
 class ReviewPayload(BaseModel):
     summary: str
-    # `comments` defaults to `[]` so a payload like `{"summary": "..."}` validates
-    # cleanly when the agent omits the field on a zero-finding review (intermittent
-    # behavior tracked in #44). The prompt still asks for explicit `comments: []`,
-    # but the pipeline absorbs the omission instead of failing schema-invalid.
+    # Accept an omitted comments field on a zero-finding review.
     comments: list[Finding] = []
 
 
@@ -158,13 +139,9 @@ def enforce_cap(payload: ReviewPayload) -> None:
 
 
 def extract(raw: str, *, validate_style: bool = True) -> ReviewPayload:
-    # Order: style, then the confidence gate (ADR 0022), then the cap. Style
-    # first so an em-dash finding surfaces before count noise (culling to N=cap
-    # doesn't fix em-dashes); the gate before the cap so a low-confidence finding
-    # never takes a cap slot. The editor stage (#133) parses the author payload
-    # with --no-style: the voice gate moves behind the Editor (ADR 0016), so the
-    # author parse only shapes the findings to hand on. The gate and cap are not
-    # style and always apply.
+    # Check style before culling so the cap cannot hide a style error. Gate before
+    # the cap so an unverified finding can't take a slot. If style is deferred to
+    # the final payload, still apply the confidence gate and cap.
     payload = parse_payload(raw, validate_style=validate_style)
     _drop_low_confidence(payload)
     enforce_cap(payload)

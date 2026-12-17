@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# setup-model.sh: choose the agent CLI, model, and effort the review agents run
-# on, check them, and write REVIEW_HARNESS, REVIEW_MODEL, and REVIEW_EFFORT to
-# .env (or to the path given). Re-runnable; .env stays untouched unless every
-# step passes. --help describes the flag form, --check, and --list-models.
 
 set -euo pipefail
 
@@ -125,7 +121,6 @@ OUT=""
 cleanup() { rm -rf "${WORK:+$(dirname "$WORK")}" "$OUT"; }
 trap cleanup EXIT
 
-# Seconds each prompt waits. Override PR_REVIEW_ANSWER_TIMEOUT_SECONDS for tests.
 ANSWER_TIMEOUT_SECONDS="${PR_REVIEW_ANSWER_TIMEOUT_SECONDS:-120}"
 
 fail() {
@@ -147,8 +142,6 @@ ask() {
   printf '%s' "${answer:-$2}"
 }
 
-# print_options <name> <description> ...: prints one numbered line per pair, with
-# the descriptions starting in one column.
 print_options() {
   local options=("$@") width=0 k
   for ((k = 0; k < ${#options[@]}; k += 2)); do
@@ -163,8 +156,6 @@ print_options() {
   done
 }
 
-# menu <heading> <question> <default> <name> <description> ...: lists the options
-# and asks until the answer is one of them, by number or by name.
 menu() {
   local heading="$1" question="$2" default="$3" answer k
   shift 3
@@ -186,8 +177,7 @@ menu() {
   done
 }
 
-# ask_model <prompt> <default>: asks until the answer is a name .env can hold,
-# before any call is spent on it.
+# Check the .env alphabet before spending a model call.
 ask_model() {
   local answer
   while true; do
@@ -230,7 +220,6 @@ check_claude_login() {
   return 1
 }
 
-# find_real_codex: sets codex_bin to the codex every agent call runs.
 find_real_codex() {
   require_real_codex || return 1
   codex_bin="$(python3 -c 'import os, sys
@@ -280,7 +269,6 @@ refuse_bad_harness() {
   fail "REVIEW_HARNESS is set to $(resolve_tunable REVIEW_HARNESS "$DOTENV") in ${source}, which is not claude, codex, or agy; pass --harness with one of them, or fix it there${1:-}"
 }
 
-# catalog_command: the command that lists the account's models, for messages.
 catalog_command() {
   case "$cli" in
     codex) printf 'codex debug models' ;;
@@ -288,9 +276,8 @@ catalog_command() {
   esac
 }
 
-# catalog_json: the account's models as codex debug models prints them. agy
-# lists one slug per model and effort, such as name-high, so its slugs are
-# folded into one entry per name holding the levels its suffixes name.
+# agy lists one slug per model and effort; group those slugs so the picker can
+# offer the effort levels supported by each model.
 catalog_json() {
   if [[ "$cli" == codex ]]; then
     # Without --bundled the catalog is the account's own list, not the binary's.
@@ -312,9 +299,6 @@ catalog_json() {
     | {models: .}' <<<"$listing"
 }
 
-# load_catalog: reads the account's models into catalog, and the ones it lists
-# for choosing into slugs and descriptions, by priority; fails when the command
-# does.
 load_catalog() {
   local slug description
   slugs=()
@@ -334,8 +318,6 @@ load_catalog() {
   ((${#slugs[@]} > 0)) || catalog=""
 }
 
-# usable_levels <model>: the daemon's effort levels the catalog lists for
-# the model, space-separated, or all of them when the catalog lists none.
 usable_levels() {
   local supported="" level out=""
   if [[ -n "$catalog" ]]; then
@@ -490,7 +472,6 @@ fi
 
 if [[ "$mode" == --check ]]; then
   failed=0
-  # check <name> <command...>: prints the check's result line on stdout.
   check() {
     local name="$1"
     shift
@@ -591,7 +572,6 @@ if [[ "$mode" == wizard ]]; then
   set_cli "$cli"
 else
   set_cli "${harness_arg:-$current_harness}"
-  # Values are refused here, before any CLI call is spent on them.
   [[ -z "$model_arg" || "$model_arg" =~ $DOTENV_VALUE_RE ]] ||
     fail "a model name holds only letters, digits, and . _ : / @ [ ] -; nothing was written"
   [[ -z "$effort_arg" || " $REVIEW_EFFORT_LEVELS " == *" $effort_arg "* ]] ||
@@ -685,7 +665,7 @@ else
   [[ " $levels " == *" $default_effort "* ]] || default_effort="${levels%% *}"
   effort_options=()
   for level in $levels; do
-    # Descriptions reach the terminal, so control characters are stripped.
+    # Strip control characters before printing descriptions to the terminal.
     description=""
     [[ -z "$catalog" ]] || description="$(jq -r --arg m "$model" --arg l "$level" 'first(.models[]?
       | select(.slug == $m) | .supported_reasoning_levels[]? | objects | select(.effort == $l)
@@ -696,8 +676,7 @@ else
   effort="$(menu "Effort levels $model takes:" "Effort" "$default_effort" "${effort_options[@]}")"
 fi
 effort_out="$effort"
-# Under codex and agy the effort stays written, because a later default might
-# be a level the pinned model does not support.
+# Pin effort for codex and agy: a future default might not suit the pinned model.
 if [[ "$cli" == claude && "$effort" == "$daemon_effort" ]]; then
   effort_out=""
   printf 'REVIEW_EFFORT stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_effort" >&2
