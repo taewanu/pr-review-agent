@@ -169,14 +169,7 @@ if [[ $KEEP_SCRATCH -eq 1 ]]; then
   log_info "per-PR clone (kept): $SCRATCH"
 fi
 
-arm_git_stall_timeout
-run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
-  gh repo clone "$HEAD_REPO" "$SCRATCH" -- --quiet --depth=1 --no-tags
-(
-  cd "$SCRATCH"
-  git fetch --quiet --depth=1 origin "refs/pull/${PR_NUMBER}/head"
-  git checkout --quiet --detach "$HEAD_OID"
-)
+checkout_pr_head "$SCRATCH" "${OWNER}/${REPO}" "$PR_NUMBER" "$HEAD_OID"
 clear_reserved_names "$SCRATCH"
 
 # Use bare reserved filenames so the prompt doesn't depend on $TMPDIR quoting.

@@ -1,5 +1,28 @@
 # shellcheck shell=bash
 
+git_with_app_token() {
+  run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
+    python3 "$SCRIPT_DIR/app_git.py" "$@"
+}
+
+fetch_pr_ref() {
+  git_with_app_token "$1" fetch --quiet --depth=1 --no-tags -- origin "$2"
+}
+
+checkout_pr_head() {
+  local scratch="$1" base_repo="$2" pr="$3" head_oid="$4" pinned_sha="${5:-}"
+  arm_git_stall_timeout
+  git -C "$scratch" init --quiet || return 1
+  git -C "$scratch" remote add origin "https://github.com/${base_repo}.git" || return 1
+  # GitHub exposes the PR ref on the base even when the head lives in a fork.
+  fetch_pr_ref "$scratch" "refs/pull/${pr}/head" || return 1
+  if [[ -n "$pinned_sha" ]]; then
+    fetch_pr_ref "$scratch" "$pinned_sha" || return 1
+  fi
+  # Checkout filters such as Git LFS can also need the installation credentials.
+  git_with_app_token "$scratch" checkout --quiet --detach "$head_oid"
+}
+
 _status_is_fast_forward() {
   [[ "$1" == "ahead" || "$1" == "identical" ]]
 }
