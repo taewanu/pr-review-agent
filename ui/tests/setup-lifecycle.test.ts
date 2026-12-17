@@ -9,7 +9,7 @@ import { root } from '../services/backend.js';
 test('setup opening stays clean, accepted edits resume, and repaired settings can save', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'pra-setup-test-'));
   try {
-    for (const path of ['ui', 'bin', 'daemon', 'package.json'])
+    for (const path of ['ui', 'bin', 'daemon', 'package.json', 'tsconfig.json'])
       cpSync(join(root, path), join(scratch, path), {
         recursive: true,
         filter: (path) => !path.includes('/dist'),

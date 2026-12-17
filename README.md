@@ -66,7 +66,7 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
 
 ## How to tell it worked
 
-### Optional terminal console (React + Ink)
+### Optional TUI (React + Ink)
 
 For a live review dashboard and editable setup prompts, install Node.js 22.13+ and run:
 
@@ -76,11 +76,11 @@ npm start -- --demo
 ```
 
 The demo makes no GitHub or model calls. `npm start` opens the home screen: start the
-polling loop, review one PR (dry run or post), or edit setup prompts. The console shows
+polling loop, review one PR (dry run or post), or edit setup prompts. The TUI shows
 the router decision, each Finder and Verifier, and reported token/cost totals as calls
 finish. The Python/bash daemon still does the reviews; Node.js is optional.
 
-See [Terminal console](docs/terminal-console.md) for controls, setup, and process ownership.
+See [TUI](docs/tui.md) for controls, setup, and process ownership.
 
 ### Daemon output
 

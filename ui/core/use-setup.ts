@@ -8,6 +8,7 @@ import {
   writeDraft,
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
+import { chooseStepModel, modelTarget, workflowSteps } from '../domain/workflow.js';
 import {
   changeHarness,
   isHarness,
@@ -18,7 +19,18 @@ import {
 } from '../domain/setup.js';
 
 type SetupScreen =
-  'summary' | 'harness' | 'effort' | 'model' | 'council' | 'models' | 'confirm' | 'saving' | 'done';
+  | 'summary'
+  | 'harness'
+  | 'effort'
+  | 'model'
+  | 'council'
+  | 'models'
+  | 'confirm'
+  | 'saving'
+  | 'done'
+  | 'picker'
+  | 'stepHarness'
+  | 'stepModel';
 
 export function useSetup() {
   const [configuration] = useState(() => {
@@ -32,8 +44,16 @@ export function useSetup() {
       };
     }
   });
-  const [draft] = useState(readDraft);
-  const [settings, setSettings] = useState<Settings>(draft ?? configuration.settings);
+  const [draft] = useState(() => readDraft());
+  const [settings, setSettings] = useState<Settings>(() =>
+    draft
+      ? {
+          ...configuration.settings,
+          ...draft,
+          steps: { ...configuration.settings.steps, ...draft.steps },
+        }
+      : configuration.settings,
+  );
   const [screen, setScreen] = useState<SetupScreen>('summary');
   const [notice, setNotice] = useState(
     configuration.error ||
@@ -45,18 +65,15 @@ export function useSetup() {
         : 'Changes stay in a draft until you save.'),
   );
   const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
+  const [editingStep, setEditingStep] = useState('');
+  const [pickerHarness, setPickerHarness] = useState<Harness>('claude');
   const [busy, setBusy] = useState(false);
   const operation = useRef<AbortController | undefined>(undefined);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
     if (!saved)
       try {
-        if (
-          Object.keys(settings).some(
-            (key) =>
-              settings[key as keyof Settings] !== configuration.settings[key as keyof Settings],
-          )
-        )
+        if (JSON.stringify(settings) !== JSON.stringify(configuration.settings))
           writeDraft(settings);
         else clearDraft();
       } catch {
@@ -76,6 +93,25 @@ export function useSetup() {
     setSettings((s) => ({ ...s, [field]: value }));
     setScreen('summary');
   };
+  const steps = workflowSteps(settings, configuration.defaultModel);
+  const pickStep = (id: string) => {
+    const step = steps.find((step) => step.id === id);
+    if (!step?.editable) {
+      setNotice('Router uses rules, not a model. Choose a Finder, Verifier, or Risk Check.');
+      return;
+    }
+    setEditingStep(id);
+    const harness = step.model.split(':')[0];
+    setPickerHarness(isHarness(harness) ? harness : 'claude');
+    setScreen('picker');
+  };
+  const chooseModel = (target: string) => {
+    setSettings((settings) =>
+      chooseStepModel(settings, editingStep, target, configuration.defaultModel),
+    );
+    setScreen('summary');
+    setNotice('Model changed in the draft. Save settings to apply it.');
+  };
   const begin = () => {
     const controller = new AbortController();
     operation.current = controller;
@@ -87,17 +123,22 @@ export function useSetup() {
     setBusy(false);
   };
   const discover = async () => {
+    const harness = editingStep ? pickerHarness : settings.harness;
     const controller = begin();
     setNotice('Asking the selected CLI for its model list…');
     const result = await capture(
       'bin/setup-model.sh',
-      ['--list-models', '--harness', settings.harness],
+      ['--list-models', '--harness', harness],
       controller.signal,
     );
     end();
+    if (controller.signal.aborted) {
+      setScreen('summary');
+      return;
+    }
     if (result.code !== 0) {
       setNotice(clean(result.output) || 'Could not list models. Enter a model name instead.');
-      setScreen('model');
+      setScreen(editingStep ? 'stepModel' : 'model');
       return;
     }
     const options = result.output
@@ -107,7 +148,7 @@ export function useSetup() {
       .filter(([name]) => /^[\w][\w./:-]*$/.test(name))
       .map(([name, efforts]) => ({ label: name, value: name, hint: efforts }));
     setModels(options);
-    setScreen(options.length ? 'models' : 'model');
+    setScreen(options.length ? 'models' : editingStep ? 'stepModel' : 'model');
     setNotice('Choose a model, or Esc to go back.');
   };
   const save = async (probe: boolean) => {
@@ -136,10 +177,16 @@ export function useSetup() {
     );
     const result = await capture('bin/setup-model.sh', args, controller.signal);
     end();
+    if (controller.signal.aborted) {
+      setScreen('summary');
+      return;
+    }
     if (result.code === 0) {
       setSaved(true);
       clearDraft();
-      setNotice('Saved to .env. Restart a running daemon to apply these settings.');
+      setNotice(
+        'Saved to .env. New reviews use these settings; active calls keep their original model.',
+      );
       setScreen('done');
     } else {
       setNotice(clean(result.output) || `Setup exited ${result.code}. Your draft is kept.`);
@@ -157,6 +204,22 @@ export function useSetup() {
     selectHarness,
     selectEffort,
     update,
+    steps,
+    editingStep,
+    pickerHarness,
+    pickStep,
+    chooseModel,
+    selectPickerHarness: (harness: Harness) => {
+      setPickerHarness(harness);
+      setScreen('picker');
+    },
+    submitStepModel: (model: string) => chooseModel(model ? modelTarget(model, pickerHarness) : ''),
+    selectCatalogModel: (model: string) =>
+      editingStep ? chooseModel(modelTarget(model, pickerHarness)) : update('model', model),
+    editDefault: () => {
+      setEditingStep('');
+      setScreen('model');
+    },
     discover,
     save,
     overrides: environmentOverrides(),

@@ -2,18 +2,27 @@ import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
-import { agentLabel } from '../domain/review.js';
+import { liveWorkflow } from '../domain/workflow.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
-  const { state, logs, exitCode, now, stopping, stop } = useDashboard(mode);
+  const { state, logs, exitCode, now, stopping, stop, steps } = useDashboard(mode);
   const [index, setIndex] = useState(0);
   const [showLogs, setShowLogs] = useState(false);
+  const [offset, setOffset] = useState(0);
   const terminal = useTerminalSize();
   useInput((input, key) => {
     if ((input === 'q' || key.escape) && !stopping) void stop().then(onBack);
     if (input === 'l') setShowLogs((s) => !s);
-    if (key.rightArrow || key.downArrow) setIndex((i) => Math.min(i + 1, state.reviews.length - 1));
-    if (key.leftArrow || key.upArrow) setIndex((i) => Math.max(0, i - 1));
+    if (key.rightArrow) {
+      setIndex((i) => Math.min(i + 1, state.reviews.length - 1));
+      setOffset(0);
+    }
+    if (key.leftArrow) {
+      setIndex((i) => Math.max(0, i - 1));
+      setOffset(0);
+    }
+    if (key.downArrow) setOffset((i) => i + 1);
+    if (key.upArrow) setOffset((i) => Math.max(0, i - 1));
   });
   const review = state.reviews[Math.max(0, Math.min(index, state.reviews.length - 1))];
   const route = review?.route;
@@ -21,11 +30,10 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const cost = review?.agents.reduce((sum, a) => sum + (a.cost ?? 0), 0) ?? 0;
   const displayLogs = showLogs || (exitCode !== undefined && exitCode !== 0);
   const logRows = Math.max(1, Math.min(3, terminal.rows - 20));
-  const visibleAgents = Math.max(
-    1,
-    Math.floor((terminal.rows - 17 - (displayLogs ? logRows + 3 : 0)) / 2),
-  );
-  const rows = review?.agents.slice(-visibleAgents) ?? [];
+  const visibleSteps = Math.max(1, terminal.rows - 16 - (displayLogs ? logRows + 3 : 0));
+  const workflow = review ? liveWorkflow(steps, review) : steps;
+  const start = Math.max(0, Math.min(offset, workflow.length - visibleSteps));
+  const rows = workflow.slice(start, start + visibleSteps);
   const status = stopping
     ? 'Stopping owned processes…'
     : exitCode === undefined
@@ -68,29 +76,38 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
                 {route.run_security_finder ? 'enabled' : 'skipped'}
               </Text>
             )}
-            {review.agents.length > rows.length && (
-              <Text dimColor wrap="truncate-end">
-                {review.agents.length - rows.length} earlier agent calls hidden in this terminal
-              </Text>
-            )}
-            {rows.map((a) => (
-              <Box key={a.id} flexDirection="column">
+            <Text dimColor wrap="truncate-end">
+              Workflow · ↑↓ scroll · {start + 1}–{start + rows.length}/{workflow.length}
+            </Text>
+            {rows.map((step) => {
+              const a = step.agent;
+              return (
                 <Text
-                  color={a.status === 'failed' ? 'red' : a.status === 'done' ? 'green' : 'cyan'}
+                  key={step.id}
+                  color={
+                    step.status === 'failed'
+                      ? 'red'
+                      : step.status === 'done'
+                        ? 'green'
+                        : step.status === 'running'
+                          ? 'cyan'
+                          : undefined
+                  }
                   wrap="truncate-end"
                 >
-                  {a.status === 'running' ? '●' : a.status === 'done' ? '✓' : '×'}{' '}
-                  {agentLabel(a.name)} · {a.status} ·{' '}
-                  {Math.max(0, Math.floor((a.ended ?? now) - a.started))}s
+                  {step.status === 'running' ? '●' : step.status === 'done' ? '✓' : '·'}{' '}
+                  {step.label} · {step.status} ·{' '}
+                  {step.id === 'router'
+                    ? 'no tokens'
+                    : a?.tokens === undefined
+                      ? 'tokens —'
+                      : `${a.tokens.toLocaleString()} tokens`}
+                  {' · '}
+                  {step.model}
+                  {a ? ` · ${Math.max(0, Math.floor((a.ended ?? now) - a.started))}s` : ''}
                 </Text>
-                <Text dimColor wrap="truncate-end">
-                  {' '}
-                  {a.model} ·{' '}
-                  {a.tokens === undefined ? 'tokens —' : `${a.tokens.toLocaleString()} tokens`}
-                  {a.cost === undefined ? '' : ` · $${a.cost.toFixed(3)}`}
-                </Text>
-              </Box>
-            ))}
+              );
+            })}
             <Text bold wrap="truncate-end">
               Tokens {tokens.toLocaleString()} · Cost ${cost.toFixed(3)}
             </Text>
@@ -119,7 +136,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
         </Panel>
       )}
       <Text dimColor wrap="truncate-end">
-        l logs · q/Esc back · Ctrl+C quit
+        ↑↓ steps · ←→ reviews · l logs · q/Esc back · Ctrl+C quit
       </Text>
     </Box>
   );

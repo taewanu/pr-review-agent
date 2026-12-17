@@ -16,7 +16,7 @@ def test_read_saved_settings_ignores_shell_overrides_without_evaluating_dotenv(t
         f"CODE_FINDER_COUNCIL_MODELS='$(touch {marker})'\nPRIVATE_TOKEN=not-returned\n"
     )
     result = subprocess.run(
-        ["bash", str(ROOT / "bin/console-settings.sh"), str(dotenv)],
+        ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
         env={
             **os.environ,
             "REVIEW_HARNESS": "codex",
@@ -34,6 +34,32 @@ def test_read_saved_settings_ignores_shell_overrides_without_evaluating_dotenv(t
         "model": "saved-model",
         "effort": "medium",
         "council": f"$(touch {marker})",
+        "steps": dict.fromkeys(
+            [
+                "risk-check",
+                "intent",
+                "security",
+                "verifier-code",
+                "verifier-intent",
+                "verifier-security",
+            ],
+            "",
+        ),
     }
     assert not marker.exists()
     assert "not-returned" not in result.stdout
+
+
+def test_step_settings_read_saved_or_effective_values(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("RISK_CHECK_MODEL=haiku\nINTENT_VERIFIER_MODEL=codex:saved\n")
+    env = {**os.environ, "INTENT_VERIFIER_MODEL": "claude:exported"}
+    for effective, expected in [("0", "codex:saved"), ("1", "claude:exported")]:
+        result = subprocess.run(
+            ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
+            env={**env, "PRA_TUI_EFFECTIVE": effective},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(result.stdout)["settings"]["steps"]["verifier-intent"] == expected

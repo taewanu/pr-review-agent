@@ -194,6 +194,111 @@ def _dotenv(base: Path) -> Path:
     return dotenv
 
 
+def test_workflow_step_flags_write_atomically_and_preserve_other_settings(base):
+    dotenv = _dotenv(base)
+    result = subprocess.run(
+        [
+            "bash",
+            str(SETUP),
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "risk-check",
+            "haiku",
+            "--step-model",
+            "verifier-code",
+            "codex:chosen",
+            "--step-model",
+            "intent",
+            "claude:intent-model",
+            "--no-test-call",
+            str(dotenv),
+        ],
+        env=_env(base),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    data = dotenv.read_text()
+    assert f"GITHUB_APP_ID={SECRET}" in data
+    assert "RISK_CHECK_MODEL=haiku" in data
+    assert "CODE_VERIFIER_MODEL=codex:chosen" in data
+    assert "INTENT_FINDER_MODEL=claude:intent-model" in data
+    result = subprocess.run(
+        ["bash", str(SETUP), "--step-model", "verifier-code", "", "--no-test-call", str(dotenv)],
+        env=_env(base),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CODE_VERIFIER_MODEL=\n" in dotenv.read_text()
+    assert "INTENT_FINDER_MODEL=claude:intent-model" in dotenv.read_text()
+
+
+@pytest.mark.parametrize(
+    "step,target",
+    [
+        ("router", "claude:one"),
+        ("intent", "claude:one,codex:two"),
+        ("security", "$(touch nope)"),
+        ("verifier-code", "invalid:model"),
+        ("verifier-security", "codex:claude-invalid"),
+    ],
+)
+def test_invalid_workflow_target_never_writes_partial_settings(base, step, target):
+    dotenv = _dotenv(base)
+    original = dotenv.read_bytes()
+    result = subprocess.run(
+        [
+            "bash",
+            str(SETUP),
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "intent",
+            "claude:valid",
+            "--step-model",
+            step,
+            target,
+            "--no-test-call",
+            str(dotenv),
+        ],
+        env=_env(base),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert dotenv.read_bytes() == original
+
+
+def test_workflow_override_probe_failure_leaves_all_settings_unchanged(base):
+    dotenv = _dotenv(base)
+    original = dotenv.read_bytes()
+    result = subprocess.run(
+        [
+            "bash",
+            str(SETUP),
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "verifier-code",
+            "codex:chosen",
+            str(dotenv),
+        ],
+        env=_env(base, fakes=("claude",)),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert dotenv.read_bytes() == original
+
+
 def _catalog(base: Path, catalog: dict = CATALOG) -> str:
     path = base / "catalog.json"
     path.write_text(json.dumps(catalog))

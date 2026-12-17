@@ -48,6 +48,32 @@ resolve_risk_check_model() {
   fi
 }
 
+step_model_key() {
+  case "$1" in
+    risk-check) printf RISK_CHECK_MODEL ;;
+    intent) printf INTENT_FINDER_MODEL ;;
+    security) printf SECURITY_FINDER_MODEL ;;
+    verifier-code) printf CODE_VERIFIER_MODEL ;;
+    verifier-intent) printf INTENT_VERIFIER_MODEL ;;
+    verifier-security) printf SECURITY_VERIFIER_MODEL ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_step_target() {
+  local key spec
+  key="$(step_model_key "$1")" || return 1
+  spec="$(resolve_tunable "$key" "$2")"
+  if [[ -z "$spec" ]]; then
+    printf '%s:%s\n' "$3" "$4"
+  else
+    [[ "$spec" != *,* ]] || {
+      log_err "$key takes one model"; return 1
+    }
+    parse_code_finder_models "$spec" "$3"
+  fi
+}
+
 resolve_code_finder_council() {
   local count="$2" harness="$3" model="$4" configured parsed
   configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"

@@ -8,11 +8,30 @@ import {
   type DashboardState,
 } from '../domain/review.js';
 import { demoEvents } from '../domain/demo.js';
+import { readConfiguration } from '../services/settings.js';
+import { defaultSettings, workflowSteps } from '../domain/workflow.js';
 
 export type ReviewMode =
   { kind: 'demo' } | { kind: 'watch' } | { kind: 'review'; url: string; dryRun: boolean };
 
 export function useDashboard(mode: ReviewMode) {
+  const [steps] = useState(() => {
+    if (mode.kind === 'demo')
+      return workflowSteps(
+        {
+          ...defaultSettings,
+          council: 'claude:example-model-a,codex:example-model-b',
+          steps: { 'risk-check': 'claude:example-small' },
+        },
+        'example-model-a',
+      );
+    try {
+      const configuration = readConfiguration(true);
+      return workflowSteps(configuration.settings, configuration.defaultModel);
+    } catch {
+      return workflowSteps(defaultSettings);
+    }
+  });
   const [state, setState] = useState<DashboardState>(emptyState);
   const [logs, setLogs] = useState<string[]>([]);
   const [exitCode, setExitCode] = useState<number>();
@@ -61,5 +80,5 @@ export function useDashboard(mode: ReviewMode) {
     clearInterval(demoTimer.current);
     await backend.current?.stop();
   };
-  return { state, logs, exitCode, now, stopping, stop };
+  return { state, logs, exitCode, now, stopping, stop, steps };
 }

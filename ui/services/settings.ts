@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { root } from './backend.js';
-import { settingKeys, isSettingsRecord, type Settings } from '../domain/setup.js';
+import { settingKeys, stepModelKeys, isSettingsRecord, type Settings } from '../domain/setup.js';
 
 const stateDir = join(homedir(), '.pr-review-agent');
 const draftPath = join(
@@ -12,10 +12,11 @@ const draftPath = join(
   `ink-setup-${createHash('sha256').update(root).digest('hex').slice(0, 12)}.json`,
 );
 
-export function readConfiguration(): { settings: Settings; defaultModel: string } {
-  const result = spawnSync('bash', [join(root, 'bin/console-settings.sh')], {
+export function readConfiguration(effective = false): { settings: Settings; defaultModel: string } {
+  const result = spawnSync('bash', [join(root, 'bin/tui-settings.sh')], {
     cwd: root,
     encoding: 'utf8',
+    env: { ...process.env, PRA_TUI_EFFECTIVE: effective ? '1' : '0' },
   });
   if (result.status !== 0)
     throw new Error(
@@ -54,4 +55,6 @@ export function clearDraft() {
 }
 
 export const environmentOverrides = () =>
-  Object.values(settingKeys).filter((key) => process.env[key]);
+  [...Object.values(settingKeys), ...Object.values(stepModelKeys)].filter(
+    (key) => process.env[key],
+  );

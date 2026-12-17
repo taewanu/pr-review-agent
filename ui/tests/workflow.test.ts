@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  chooseStepModel,
+  defaultSettings,
+  liveWorkflow,
+  workflowSteps,
+} from '../domain/workflow.js';
+import { isSettingsRecord, saveArguments, stepModelKeys } from '../domain/setup.js';
+import { demoEvents } from '../domain/demo.js';
+import { emptyState, reduceEvent } from '../domain/review.js';
+
+test('workflow includes every model step and a non-model router, without a fixed council', () => {
+  const steps = workflowSteps(defaultSettings, 'review-model');
+  assert.equal(steps.length, 8);
+  assert.equal(steps.filter((step) => step.id.startsWith('code')).length, 1);
+  assert.equal(steps.find((step) => step.id === 'router')?.editable, false);
+  assert.equal(steps[0].model, 'claude:haiku');
+  assert.equal(steps.at(-1)?.model, 'claude:review-model');
+});
+
+test('each step edit changes only its target and round-trips through setup arguments', () => {
+  for (const id of Object.keys(stepModelKeys)) {
+    const before = { ...defaultSettings, model: 'base' };
+    const changed = chooseStepModel(before, id, 'codex:selected');
+    assert.equal(before.steps, undefined);
+    const steps = workflowSteps(changed);
+    for (const step of workflowSteps(before))
+      assert.equal(
+        steps.find((s) => s.id === step.id)?.model,
+        step.id === id ? 'codex:selected' : step.model,
+      );
+    assert.ok(isSettingsRecord(changed));
+    assert.deepEqual(saveArguments(changed, false).slice(-4), [
+      '--step-model',
+      id,
+      'codex:selected',
+      '--no-test-call',
+    ]);
+    const reset = chooseStepModel(changed, id, '');
+    assert.deepEqual(workflowSteps(reset), workflowSteps(before));
+    assert.ok(saveArguments(reset, false).includes(''));
+  }
+});
+
+test('council edits preserve ordering and do not change any other workflow model', () => {
+  const original = { ...defaultSettings, model: 'base', council: 'claude:one,codex:two' };
+  const changed = chooseStepModel(original, 'code-2', 'agy:three');
+  assert.equal(changed.council, 'claude:one,agy:three');
+  assert.equal(changed.model, 'base');
+  assert.equal(chooseStepModel(changed, 'code', '').council, 'agy:three');
+  assert.equal(
+    chooseStepModel({ ...defaultSettings }, 'code', 'claude:chosen', 'resolved').council,
+    'claude:chosen',
+  );
+  assert.deepEqual(chooseStepModel(original, 'router', 'codex:no'), original);
+});
+
+test('live steps retain identity across routing and every event; recorded model and usage win', () => {
+  const steps = workflowSteps({ ...defaultSettings, council: 'claude:one,codex:two' });
+  let state = emptyState();
+  for (const event of demoEvents(1)) {
+    state = reduceEvent(state, event);
+    const live = liveWorkflow(steps, state.reviews[0]);
+    assert.deepEqual(
+      live.map((step) => step.id),
+      steps.map((step) => step.id),
+    );
+    for (const agent of state.reviews[0].agents) {
+      const step = live.find((step) => step.id === agent.name);
+      assert.equal(step?.status, agent.status);
+      assert.equal(step?.model, agent.model);
+      assert.equal(step?.agent?.tokens, agent.tokens);
+    }
+  }
+});
+
+test('all route combinations show absent branches skipped, not running or successful', () => {
+  for (const intent of [true, false])
+    for (const security of [true, false]) {
+      const review = {
+        id: 'r',
+        label: 'r',
+        started: 0,
+        status: 'running',
+        agents: [],
+        route: { run_intent_finder: intent, run_security_finder: security, code_finder_models: 1 },
+      };
+      const live = liveWorkflow(workflowSteps({ ...defaultSettings, council: 'a,b' }), review);
+      assert.equal(live.find((s) => s.id === 'intent')?.status, intent ? 'pending' : 'skipped');
+      assert.equal(live.find((s) => s.id === 'security')?.status, security ? 'pending' : 'skipped');
+      assert.equal(live.find((s) => s.id === 'code-2')?.status, 'skipped');
+      assert.equal(live.find((s) => s.id === 'router')?.status, 'done');
+      assert.equal(
+        liveWorkflow(workflowSteps(defaultSettings), { ...review, status: 'failed' }).find(
+          (s) => s.id === 'verifier-code',
+        )?.status,
+        'not run',
+      );
+    }
+});
+
+test('invalid step drafts cannot restore unbounded or unknown settings', () => {
+  for (const steps of [
+    [],
+    { unknown: 'a' },
+    { intent: 1 },
+    { security: 'x'.repeat(2001) },
+    JSON.parse('{"__proto__":"x"}'),
+  ])
+    assert.equal(isSettingsRecord({ ...defaultSettings, steps }), false);
+});
