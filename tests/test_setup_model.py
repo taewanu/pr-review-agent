@@ -438,7 +438,7 @@ def test_a_bad_model_name_with_no_second_answer_never_reaches_the_cli(base):
     assert dotenv.read_bytes() == ENV_BODY.encode()
 
 
-def test_wizard_refuses_a_read_only_dotenv_before_any_question(base):
+def test_wizard_refuses_a_read_only_dotenv_before_any_setup_prompt(base):
     dotenv = _dotenv(base)
     dotenv.chmod(0o400)
     result = _wizard(base, ["claude", "claude-example-model", "high"], dotenv)
@@ -684,7 +684,7 @@ def test_codex_empty_model_is_asked_again_because_codex_has_no_default(base):
     assert _resolve("REVIEW_MODEL", dotenv) == "example-typed"
 
 
-def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_question(base):
+def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_prompt(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
     env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls))
@@ -1082,6 +1082,62 @@ def test_numbered_council_can_keep_or_clear_the_existing_choices(base, answer, e
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == expected
 
 
+SGR = re.compile(rb"\x1b\[[0-9;]*m")
+
+
+@pytest.mark.parametrize(
+    ("term", "width", "no_color", "colored"),
+    [
+        ("xterm", 70, None, True),
+        ("xterm", 70, "", False),
+        ("xterm", 35, None, False),
+        ("dumb", 70, None, False),
+    ],
+)
+def test_setup_prompt_colors_follow_terminal_capabilities(base, term, width, no_color, colored):
+    dotenv = _dotenv(base)
+    env = _env(base, TERM=term, PR_LOG_COLOR="auto", PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    if no_color is None:
+        env.pop("NO_COLOR", None)
+    else:
+        env["NO_COLOR"] = no_color
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (12, width))
+        result = subprocess.run(
+            ["bash", str(SETUP), str(dotenv)],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            timeout=10,
+        )
+        output = os.read(master, 4096)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert result.returncode == 142, output
+    if colored:
+        assert b"\x1b[1;36mAgent CLI:" in output
+        assert b"\x1b[1;32m> claude\x1b[0m\x1b[33m (default)\x1b[0m" in output
+        assert b"\x1b[36mUp/Down or j/k: move" in output
+        assert b"\x1b[1;31mno answer" in output
+    else:
+        assert not SGR.search(output)
+    assert dotenv.read_bytes() == ENV_BODY.encode()
+
+
+def test_piped_setup_prompts_are_plain(base):
+    dotenv = _dotenv(base)
+    env = _env(base, TERM="xterm", PR_LOG_COLOR="always")
+    env.pop("NO_COLOR", None)
+    result = _run(base, [], dotenv, env)
+    assert result.returncode == 142, result.stderr
+    assert "Agent CLI, a number or a name [claude]:" in result.stderr
+    assert "\x1b" not in result.stderr
+    assert not result.stdout
+
+
 def test_terminal_council_toggles_in_order_and_confirms_once(base):
     dotenv = _dotenv(base)
     dotenv.write_text(ENV_BODY + "CODE_FINDER_COUNCIL_MODELS=codex:example-second\n")
@@ -1096,7 +1152,7 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
         nonlocal output
         start = len(output)
         deadline = time.monotonic() + 10
-        while prompt not in output[start:]:
+        while prompt not in SGR.sub(b"", output[start:]):
             if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
                 pytest.fail(f"Expected {prompt!r} in {output!r}")
             output += os.read(master, 4096)
@@ -1131,6 +1187,7 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
         os.close(master)
         os.close(slave)
 
+    output = SGR.sub(b"", output)
     assert b"\r\n  Claude Code\r\n" in output
     assert b"\r\n  Codex CLI\r\n" in output
     assert b"\x1b[9A\r\x1b[J" in output
@@ -1169,10 +1226,10 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
     def respond(prompt, keys):
         nonlocal pending
         deadline = time.monotonic() + 8
-        while prompt not in pending:
+        while prompt not in SGR.sub(b"", pending):
             assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], pending
             pending += os.read(master, 4096)
-        pending = pending.split(prompt, 1)[1]
+        pending = SGR.sub(b"", pending).split(prompt, 1)[1]
         os.write(master, keys)
 
     try:
@@ -1181,6 +1238,7 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
         ) as process:
             try:
                 if width == 70:
+                    respond(b"> full (default)", b"\n")
                     respond(b"> codex (default)", b"\n")
                     respond(b"> example-second (default)", b"\n")
                     respond(b"> low (default)", b"\n")
@@ -1193,6 +1251,7 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
                     respond(b"> send (default)", b"\x1b[B")
                     respond(b"> skip", b"\n")
                 else:
+                    respond(b"Setup option [full]:", b"\n")
                     respond(b"Agent CLI [codex]:", b"\n")
                     respond(b"Model [example-second]:", b"\n")
                     respond(b"Effort [low]:", b"\n")
@@ -1226,7 +1285,7 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
     def wait_for(marker, keys=b""):
         output = b""
         deadline = time.monotonic() + 8
-        while marker not in output:
+        while marker not in SGR.sub(b"", output):
             assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], output
             output += os.read(master, 4096)
         if keys:
@@ -1391,6 +1450,126 @@ def test_flags_can_write_and_clear_a_council_without_test_calls(base):
         assert result.returncode == 0, result.stderr
         assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == normalized
     assert _model_calls(calls) == []
+
+
+@pytest.mark.parametrize(
+    ("answers", "replacements", "settings"),
+    [
+        (
+            "harness\nclaude\nclaude-next\nskip\n",
+            (("codex", "claude"), ('"example-first"', "claude-next")),
+            "REVIEW_HARNESS=claude\nREVIEW_MODEL=claude-next\n",
+        ),
+        (
+            "model\nexample-second\nskip\n",
+            (('"example-first"', "example-second"),),
+            "REVIEW_MODEL=example-second\n",
+        ),
+        ("effort\nmedium\nskip\n", (("=high", "=medium"),), "REVIEW_EFFORT=medium\n"),
+        ("council\ndone\nskip\n", (("=claude:alternate", "="),), "CODE_FINDER_COUNCIL_MODELS=\n"),
+    ],
+)
+def test_configured_terminal_changes_only_selected_settings(base, answers, replacements, settings):
+    dotenv = _dotenv(base)
+    previous = (
+        'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
+        "CODE_FINDER_COUNCIL_MODELS=claude:alternate\n"
+    )
+    dotenv.write_bytes((ENV_BODY + previous).encode())
+    result = _on_terminal(
+        ["bash", str(SETUP), str(dotenv)], _env(base, FAKE_CATALOG=_catalog(base)), answers
+    )
+    assert result.returncode == 0, result.stderr
+    assert "What do you want to change?" in result.stderr
+    assert "REVIEW_EFFORT stays empty" not in result.stderr
+    for old, new in replacements:
+        previous = previous.replace(old, new)
+    assert dotenv.read_bytes() == (ENV_BODY + previous).encode()
+    assert result.stdout == settings
+
+
+def test_harness_change_draft_resumes_before_a_new_harness_is_selected(base):
+    dotenv = _dotenv(base)
+    body = "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n"
+    dotenv.write_text(body)
+    env = _env(base, PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    args = ["bash", str(SETUP), str(dotenv)]
+    stopped = _on_terminal(args, env, "harness\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert "Agent CLI, a number or a name [codex]:" in stopped.stderr
+    assert "Setup progress saved." in stopped.stderr
+    assert dotenv.read_text() == body
+
+    resumed = _on_terminal(args, env, "resume\nclaude\nclaude-next\nskip\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert "Continue setup?" in resumed.stderr
+    assert "What do you want to change?" not in resumed.stderr
+    assert resumed.stdout == "REVIEW_HARNESS=claude\nREVIEW_MODEL=claude-next\n"
+    assert dotenv.read_text() == body.replace("codex", "claude").replace(
+        "example-first", "claude-next"
+    )
+    assert not list((base / "state").glob("setup-model-*.json"))
+
+
+def test_targeted_effort_draft_resumes_without_entering_full_setup(base):
+    dotenv = _dotenv(base)
+    body = 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
+    dotenv.write_text(body)
+    env = _env(base, FAKE_CATALOG=_catalog(base), PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    stopped = _on_terminal(["bash", str(SETUP), str(dotenv)], env, "effort\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert dotenv.read_text() == body
+    (draft,) = (base / "state").glob("setup-model-*.json")
+    assert json.loads(draft.read_text())["action"] == "effort"
+
+    resumed = _run(base, [], dotenv, env, stdin="resume\nmedium\nskip\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert resumed.stdout == "REVIEW_EFFORT=medium\n"
+    assert "Agent CLI:" not in resumed.stderr
+    assert "Council models [" not in resumed.stderr
+    assert dotenv.read_text() == body.replace("high", "medium")
+    assert not draft.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "old", "new"),
+    [
+        (["--effort", "medium"], "=high", "=medium"),
+        (["--council-models", "claude:other"], "=claude:alternate", "=claude:other"),
+        (["--model", "example-second"], '="example-first"', "=example-second"),
+    ],
+)
+def test_partial_flags_leave_unmentioned_dotenv_settings_untouched(base, args, old, new):
+    dotenv = _dotenv(base)
+    body = (
+        ENV_BODY + 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
+        "CODE_FINDER_COUNCIL_MODELS=claude:alternate\n"
+    )
+    dotenv.write_bytes(body.encode())
+    env = _env(base, FAKE_CATALOG=_catalog(base), REVIEW_HARNESS="claude", REVIEW_EFFORT="low")
+    result = _run(base, [*args, "--no-test-call"], dotenv, env)
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) == 1
+    assert dotenv.read_bytes() == body.replace(old, new).encode()
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--effort", "max"], "not max"),
+        (["--model", "example-second"], "not the current medium"),
+        (["--harness", "claude"], "--model is required when changing the harness"),
+    ],
+)
+def test_partial_flags_reject_an_incompatible_update_without_writing(base, args, error):
+    dotenv = _dotenv(base)
+    body = 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=medium\n'
+    dotenv.write_text(body)
+    result = _run(base, [*args, "--no-test-call"], dotenv, _env(base, FAKE_CATALOG=_catalog(base)))
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert result.stdout == ""
+    assert dotenv.read_text() == body
 
 
 def test_harness_change_test_calls_existing_bare_council_on_the_new_cli(base):
@@ -1940,3 +2119,5 @@ def test_help_prints_usage_and_exit_statuses_on_stdout(base):
     assert result.returncode == 0
     for text in ("--check", "--list-models", "--no-test-call", "usage error", "142"):
         assert text in result.stdout
+    assert "a setup prompt went unanswered" in result.stdout
+    assert "Set NO_COLOR to disable terminal colors." in result.stdout

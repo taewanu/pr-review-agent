@@ -57,7 +57,7 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
    GITHUB_APP_ID=<your-app-id>
    ```
 
-4. **Start the daemon.** Then open a non-draft PR on a watched repository. The first start offers to [choose the agent CLI and model](docs/running.md#choosing-the-agent-cli-and-model); `n` keeps Claude Code and its default model.
+4. **Start the daemon.** Then open a non-draft PR on a watched repository. On first interactive startup with the template settings, [setup prompts](docs/running.md#choosing-the-agent-cli-and-model) let you choose the review CLI and model; `n` keeps Claude Code and its default model. Run `bash bin/setup-model.sh` to resume saved progress or change settings later.
 
    ```bash
    source .venv/bin/activate
