@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="352" height="108" viewBox="0 0 352 108" role="img" aria-labelledby="title">
+  <title id="title">Gandalf faces the fiery Balrog on the bridge</title>
+  <rect width="352" height="108" rx="6" fill="#161b22"/>
+  <g font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">
+    <text x="8" y="18">     /\         <tspan fill="#7ee787">*</tspan>            <tspan fill="#ffa657">/\     /\</tspan></text>
+    <text x="8" y="31">    /__\        <tspan fill="#7ee787">+</tspan>         <tspan fill="#ffa657">___/  \_M_/  \___</tspan></text>
+    <text x="8" y="44">   ( o&gt; )       <tspan fill="#7ee787">|</tspan>        <tspan fill="#ffa657">/ _/\/\ (v v) /\/\_\</tspan></text>
+    <text x="8" y="57">   /|~~|\_______<tspan fill="#7ee787">|</tspan>        <tspan fill="#ffa657">\/      \_V_/     \/</tspan></text>
+    <text x="8" y="70">  /_|__|_\      <tspan fill="#7ee787">|</tspan>             <tspan fill="#ffa657">: /###\ :</tspan></text>
+    <text x="8" y="83">    /  \        <tspan fill="#7ee787">|</tspan>          <tspan fill="#ffa657">. : /#/#\#\ : .</tspan></text>
+    <text x="8" y="96" fill="#8b949e">==========\_____|___________/==============</text>
+  </g>
+</svg>

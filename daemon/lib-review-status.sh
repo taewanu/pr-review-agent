@@ -94,13 +94,22 @@ render_status_headline() {
 # Working or failed statuses must not carry the completion sentinel or polling may skip them.
 render_status_comment() {
   local head_line="$1" scope_label="$2" file_count="$3" files="$4" index_block="${5:-}" trail_block="${6:-}"
-  local sentinel_sha="${7:-}"
+  local sentinel_sha="${7:-}" slug="${8:-}" state="${9:-}"
   local noun="files"
   [[ "$file_count" == "1" ]] && noun="file"
   local bullets
   # shellcheck disable=SC2016
   bullets="$(printf '%s\n' "$files" | sed '/^[[:space:]]*$/d; s/^/- `/; s/$/`/')"
-  local body="$head_line"$'\n\n'"_Scope: ${scope_label}_"
+  local body="$head_line"
+  if [[ "$slug" == "youshallnotmerge" ]]; then
+    local banner='![Gandalf faces the fiery Balrog on the bridge](https://raw.githubusercontent.com/taewanu/pr-review-agent/main/docs/gandalf-balrog.svg)'
+    if [[ "$state" == "reviewing" ]]; then
+      printf -v body '> [!NOTE]\n> %s\n>\n> ---\n>\n> %s' "$banner" "$head_line"
+    else
+      body+=$'\n\n'"$banner"
+    fi
+  fi
+  body+=$'\n\n'"_Scope: ${scope_label}_"
   [[ -n "$index_block" ]] && body+=$'\n\n'"$index_block"
   body+=$'\n\n'"<details><summary>${file_count} ${noun}</summary>"$'\n\n'"${bullets}"$'\n\n</details>'
   [[ -n "$trail_block" ]] && body+=$'\n\n'"$trail_block"
