@@ -130,8 +130,7 @@ export function useSetup() {
     operation.current = undefined;
     setBusy(false);
   };
-  const discover = async () => {
-    const harness = editingStep ? pickerHarness : settings.harness;
+  const discover = async (harness = editingStep ? pickerHarness : settings.harness) => {
     const controller = begin();
     setNotice('Asking the selected CLI for its model list…');
     const result = await capture(
@@ -229,6 +228,10 @@ export function useSetup() {
       setScreen('model');
     },
     discover,
+    discoverDefault: () => {
+      setEditingStep('');
+      return discover(settings.harness);
+    },
     save,
     overrides: environmentOverrides(),
     cancel: () => {

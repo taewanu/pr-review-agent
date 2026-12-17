@@ -42,6 +42,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
           onSelect={(value) => {
             if (value === 'back') onBack();
             else if (value === 'model') setup.editDefault();
+            else if (value === 'discover-default') void setup.discoverDefault();
             else if (['harness', 'effort', 'council', 'confirm'].includes(value))
               setScreen(value as 'harness' | 'effort' | 'council' | 'confirm');
             else setup.pickStep(value);
@@ -54,6 +55,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
             })),
             { label: 'Change default CLI', value: 'harness' },
             { label: 'Change default model', value: 'model' },
+            ...(settings.harness !== 'claude'
+              ? [{ label: 'Discover default models', value: 'discover-default' }]
+              : []),
             { label: 'Change effort', value: 'effort' },
             { label: 'Add/remove Code Finder council members', value: 'council' },
             { label: 'Save settings…', value: 'confirm' },

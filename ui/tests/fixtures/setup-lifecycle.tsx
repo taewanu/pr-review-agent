@@ -109,6 +109,21 @@ assert.equal(drafts().length, 0);
 await unmount();
 
 // Exercise the rendered Ink controls against isolated files and the stub writer.
+saveConfig('codex', 'old-default');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nif [[ "$1" == --list-models ]]; then printf "catalog-model\\thigh\\n"; else printf "%s\\n" "$@" > save-argv.txt; fi\n',
+);
+await mount();
+await act(async () => current.pickStep('security'));
+await act(async () => current.discoverDefault());
+assert.equal(current.screen, 'models');
+await act(async () => current.selectCatalogModel('catalog-model'));
+assert.equal(current.settings.model, 'catalog-model');
+assert.equal(current.settings.steps?.security, '', 'default discovery cannot edit the last step');
+await act(async () => current.save(false));
+await unmount();
+
 saveConfig('claude', 'rendered');
 let app!: ReturnType<typeof render>;
 await act(async () => {
