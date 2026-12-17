@@ -1,9 +1,4 @@
-"""Tests for daemon/route_diff.py's prose-vs-behaviour classification (#219).
-
-The verdict only feeds a log line today, but it is the evidence a routing
-decision would later rest on, so a wrong classification is a wrong dataset.
-Every case here pins the safe-biased contract: unclassified is behaviour.
-"""
+"""Tests for pre-review routing (#354) and the legacy observation CLI (#219)."""
 
 from __future__ import annotations
 
@@ -280,3 +275,118 @@ def test_a_rename_out_of_a_code_suffix_is_behaviour():
 def test_a_pure_rename_between_prose_names_stays_prose():
     diff = "diff --git a/a.md b/b.md\nsimilarity index 100%\nrename from a.md\nrename to b.md\n"
     assert route_diff.has_executable_change(diff) is False
+
+
+@pytest.mark.parametrize(
+    ("paths", "kind", "model_count"),
+    [
+        (("README.md",), "tidying", 1),
+        (("main.py",), "behavior_change", 2),
+        (("README.md", "main.py"), "mixed", 2),
+        ((), "behavior_change", 2),
+    ],
+)
+def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_count):
+    diff = _diff(*paths)
+    assert route_diff.classify_pr_kind(diff) == kind
+    assert route_diff.route_pr(diff) == {
+        "pr_kind": kind,
+        "risky": False,
+        "risky_paths": [],
+        "risky_patterns": [],
+        "code_finder_models": model_count,
+        "run_intent_finder": False,
+        "run_security_finder": False,
+    }
+    if paths:
+        result = route_diff.route_pr(diff.replace("+new", "+eval(value)"))
+        assert result["risky"] is True
+        assert result["risky_patterns"] == ["eval"]
+        assert result["code_finder_models"] == model_count
+        assert result["run_security_finder"] is False
+
+
+def test_routes_paths_to_security_finder():
+    risky = [
+        "src/Auth/Login.py",
+        "src/sessionToken.ts",
+        "config/permissions.yml",
+        ".github/workflows/test.yml",
+        "deploy/Dockerfile.prod",
+        "deploy/docker-compose.override.yml",
+        "infra/main.tf",
+        "db/migrations/123.sql",
+        "db/schema.sql",
+    ]
+    result = route_diff.route_pr(_diff("src/authority.py", "src/theme.py", *risky))
+    assert result["risky"] is True
+    assert result["risky_paths"] == risky
+    assert result["risky_patterns"] == []
+    assert result["run_security_finder"] is True
+    assert result["code_finder_models"] == 2
+
+
+@pytest.mark.parametrize("path", ["src/TLSConfig.java", "src/JWTFilter.java"])
+def test_risky_paths_recognize_acronym_prefixes(path):
+    assert route_diff.find_risky_paths([path, "src/HTTPConfig.java"]) == [path]
+
+
+@pytest.mark.parametrize("path", ["deploy/HAProxy.cfg", "src/ACLs.py"])
+def test_risky_paths_preserve_unsplit_tokens(path):
+    assert route_diff.find_risky_paths([path]) == [path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["compose.yaml", "deploy/compose.yml", "deploy/compose.local.yaml", "deploy/Compose.dev.YML"],
+)
+def test_risky_paths_recognize_compose_v2_yaml(path):
+    assert route_diff.find_risky_paths([path, "compose.py", "compose.yaml.bak"]) == [path]
+
+
+def test_risky_patterns_only_come_from_added_lines():
+    diff = _diff("eval(example).py").replace(
+        "-old\n+new",
+        "-pickle.loads(old)\n+verify = False\n+subprocess.run(cmd, shell = True)\n+verify=False",
+    )
+    assert route_diff.find_risky_patterns(diff) == ["shell=True", "subprocess", "verify=False"]
+
+
+def test_yaml_pattern_excludes_safe_loader():
+    assert route_diff.find_risky_patterns("+yaml.load(config, Loader=yaml.SafeLoader)") == []
+    assert route_diff.find_risky_patterns("+yaml.load(config)") == ["yaml.load"]
+
+
+@pytest.mark.parametrize(
+    ("body", "issues", "expected"),
+    [
+        ("", 0, False),
+        ("  <!-- Describe changes\n here -->\n  ", 0, False),
+        ("<!-- Overview -->\nDocument the result.", 0, True),
+        ("", 1, True),
+    ],
+)
+def test_route_intent_depends_on_description_or_linked_issue(body, issues, expected):
+    assert route_diff.route_pr("", body, issues)["run_intent_finder"] is expected
+
+
+def test_route_cli_reads_metadata(tmp_path):
+    diff_file = tmp_path / "pr.diff"
+    diff_file.write_text(_diff("src/auth.py", "README.md"))
+    result = subprocess.run(
+        ["python3", str(MODULE_PATH), "route", str(diff_file), "--meta-stdin"],
+        input=json.dumps({"body": None, "closingIssuesReferences": [{"number": 42}]}),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == route_diff.route_pr(diff_file.read_text(), "", 1)
+
+
+@pytest.mark.parametrize("metadata", [None, "invalid JSON", "null"])
+def test_route_cli_missing_diff_and_metadata_use_defaults(tmp_path, metadata):
+    args = ["python3", str(MODULE_PATH), "route", str(tmp_path / "missing.diff")]
+    if metadata is not None:
+        args.append("--meta-stdin")
+    result = subprocess.run(args, input=metadata, capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == route_diff.route_pr("")

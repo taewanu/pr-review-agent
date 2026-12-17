@@ -13,10 +13,13 @@ other's raw file.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
@@ -38,8 +41,6 @@ def test_role_arrays_stay_index_aligned():
     assert len(labels) == len(raws), (
         f"role arrays diverged: {len(labels)} labels, {len(raws)} raw files"
     )
-    # ADR 0038: the set is fixed. A third entry here is a design change that
-    # belongs in an ADR before it belongs in this array.
     assert labels == ["code", "intent"]
 
 
@@ -50,9 +51,20 @@ def test_every_role_label_has_an_agent():
         )
 
 
+def _routing_source() -> str:
+    routing = REVIEW_PR.read_text().split("# Line-numbered diff for the agents", 1)[1]
+    return routing.split("\n", 1)[1].split("GUIDANCE_BASENAME=", 1)[0]
+
+
+def _intent_setup_source(source: str) -> str:
+    return source[source.index("build_intent_file()") : source.index("PAYLOAD_FILE=")] + (
+        _routing_source()
+    )
+
+
 def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     source = REVIEW_PR.read_text()
-    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("AUTHOR_FILE=")]
+    intent = _intent_setup_source(source)
     dispatch = source[
         source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
             "# Confidence gate threshold"
@@ -61,10 +73,16 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     script = f"""
     set -euo pipefail
     source "{LIB}"
+    SCRIPT_DIR="{LIB.parent}"
     SCRATCH="$(make_clone_dir pr-review-test)"
     trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
     NUMBERED_BASENAME=diff.txt
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    DIFF_FILE="$SCRATCH/diff"
+    touch "$DIFF_FILE"
+    INTENT_DIR=""
+    INTENT_FILE=""
     GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
     PRA_APP_ID=1
@@ -106,7 +124,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
 
 def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
     source = REVIEW_PR.read_text()
-    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("PAYLOAD_FILE=")]
+    intent = _intent_setup_source(source)
     dispatch = source[
         source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
             "# Confidence gate threshold"
@@ -121,8 +139,10 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
     NUMBERED_BASENAME=diff.txt
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    DIFF_FILE="$SCRATCH/diff"
+    touch "$DIFF_FILE"
     GUIDANCE_BASENAME=""
-    touch "$SCRATCH/$NUMBERED_BASENAME"
     REVIEW_AGENT_TIMEOUT=10
     TRUNCATED_COUNT=0
     meta='{{"body":"private-pr-description"}}'
@@ -177,36 +197,65 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     assert result.returncode == 0, result.stderr
 
 
-def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
-    """Run review-pr.sh's substantive-intent test against a PR body.
-
-    The condition is inline in the script rather than in a function, so it is
-    lifted here by the same shape it has there. A drift between the two shows up
-    as this test passing while the daemon behaves differently, which is why the
-    assertions below pin the observable consequence (skip or run) rather than the
-    expression itself.
-
-    The body goes through a file, not through the script text. Interpolating it
-    would put Python's escapes inside bash single quotes, where a `\\n` stays two
-    literal characters and a whitespace-only body measures as non-empty.
-    """
-    body_file = tmp_path / "pr-body.txt"
-    body_file.write_text(body)
-    strip_comments = (
-        'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))'
+def _run_routing(
+    tmp_path: Path, body: str, issue_count: int, *, path: str = "main.py", security_agent=False
+) -> list[str]:
+    """Run the actual dispatch block with the metadata and diff of a single PR."""
+    scripts = tmp_path / "daemon"
+    scripts.mkdir(parents=True)
+    for name in ("route_diff.py", "anchor_findings.py"):
+        (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
+    if security_agent:
+        agents = tmp_path / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "review-agent-security.md").touch()
+    diff_file = tmp_path / "pr.diff"
+    diff_file.write_text(
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
     )
-    script = f"""
-    intent_body_len="$(python3 -c '{strip_comments}' <{body_file})"
-    intent_issue_count={issue_count}
-    if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
-      echo run
-    else
-      echo skip
-    fi
+    script = (
+        r"""
+    set -euo pipefail
+    SCRIPT_DIR="$1"
+    SCRATCH="$2"
+    DIFF_FILE="$3"
+    NUMBERED_FILE="$SCRATCH/numbered"
+    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    INTENT_DIR=""
+    INTENT_FILE=""
+    trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
+    meta="$4"
+    build_intent_file() { echo run; }
+    log_info() { printf '%s\n' "$*"; }
     """
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+        + _routing_source()
+        + r"""
+    printf 'roles=%s\n' "${LENS_LABELS[*]}"
+    printf 'payloads=%s\n' "${LENS_RAW_FILES[*]##*/}"
+    printf 'verdict=%s\n' "$ROUTE_VERDICT"
+    """
+    )
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            script,
+            "routing-test",
+            str(scripts),
+            str(tmp_path),
+            str(diff_file),
+            json.dumps({"body": body, "closingIssuesReferences": [{}] * issue_count}),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return result.stdout.splitlines()
+
+
+def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
+    return "run" if "run" in _run_routing(tmp_path, body, issue_count) else "skip"
 
 
 def test_a_described_pr_runs_the_role(tmp_path):
@@ -215,7 +264,7 @@ def test_a_described_pr_runs_the_role(tmp_path):
 
 def test_an_undescribed_pr_skips_the_role(tmp_path):
     assert _skip_decision(tmp_path, "", 0) == "skip"
-    assert _skip_decision(tmp_path, "   \n\n  ", 0) == "skip"
+    assert _skip_decision(tmp_path / "whitespace", "   \n\n  ", 0) == "skip"
 
 
 def test_template_boilerplate_alone_skips_the_role(tmp_path):
@@ -232,13 +281,25 @@ def test_a_linked_issue_alone_runs_the_role(tmp_path):
     assert _skip_decision(tmp_path, "", 1) == "run"
 
 
-def test_the_skip_leaves_the_code_role():
-    # The skip branch collapses the arrays to the code role alone, never to an
-    # empty set: the merge step downstream always has at least one payload.
-    body = REVIEW_PR.read_text()
-    m = re.search(r"(?ms)^else\n\s*LENS_LABELS=\((.*?)\)\n\s*LENS_RAW_FILES=", body)
-    assert m, "the intent-skip branch no longer resets the role arrays"
-    assert m.group(1).split() == ["code"]
+def test_the_skip_leaves_the_code_role(tmp_path):
+    output = _run_routing(tmp_path, "", 0, path="README.md", security_agent=True)
+    assert "intent role skipped: no description and no linked issue" in output
+    assert output[-3:] == ["roles=code", "payloads=.pr-review-raw.txt", "verdict=prose-only"]
+
+
+@pytest.mark.parametrize("security_agent", [False, True])
+def test_security_dispatch_requires_risky_path_and_installed_agent(tmp_path, security_agent):
+    output = _run_routing(
+        tmp_path, "Test the login change.", 0, path="src/auth.py", security_agent=security_agent
+    )
+    roles = "roles=code intent"
+    payloads = "payloads=.pr-review-raw.txt .pr-review-raw-intent.txt"
+    if security_agent:
+        roles += " security"
+        payloads += " .pr-review-raw-security.txt"
+    else:
+        assert any("Security finder selected by router but skipped" in line for line in output)
+    assert output[-3:] == [roles, payloads, "verdict=behaviour"]
 
 
 def test_intent_agent_forbids_the_other_types():

@@ -577,19 +577,7 @@ DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
 RAW_FILE="$SCRATCH/.pr-review-raw.txt"
-# ADR 0038: two fixed generator roles, each unaware of the other. `code` reads
-# the diff, the surrounding code, and the repo's conventions, quarantined from
-# every author claim; `intent` confronts the claims (description, linked issues,
-# commit messages) with the diff. Their raw outputs are unioned and deduped
-# before the confidence gate (daemon/merge_findings.py). The set is fixed: the
-# REVIEW_LENSES dial died with the lens taxonomy, and only the intent skip below
-# changes what runs. Parallel arrays, not an associative array, so this stays
-# bash-3.2-safe (ADR 0013's runtime constraint).
-LENS_LABELS=(code intent)
-LENS_RAW_FILES=(
-  "$RAW_FILE"
-  ".pr-review-raw-intent.txt"
-)
+
 # ADR 0035, extended by ADR 0038: assemble what the change says it does, for the
 # intent role to read against the diff. Three rungs. The PR's own title, body,
 # and commit messages come free with the metadata fetch above (commit messages
@@ -636,29 +624,6 @@ build_intent_file() {
     "\(.number) \(.repository.owner.login) \(.repository.name)"' <<<"$meta")
 }
 
-# The intent role is skipped when the change states nothing to contradict
-# (ADR 0035), leaving the code role to run alone. Title alone does not count: it
-# is too short to contradict a diff, and counting it would run the role on every
-# PR, which is the cost this branch exists to avoid. Commit messages do not count
-# either: they exist on every PR, so counting them would defeat the skip, and a
-# refactor-claim check with no description to cross-reference rarely beats its
-# cost. HTML comments are stripped first so a PR template's boilerplate does not
-# read as a description the author wrote.
-intent_body_len="$(jq -r '.body // ""' <<<"$meta" |
-  python3 -c 'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))')"
-intent_issue_count="$(jq '.closingIssuesReferences | length' <<<"$meta")"
-if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
-  INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
-  INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
-  LENS_RAW_FILES[1]="$INTENT_DIR/${LENS_RAW_FILES[1]}"
-  build_intent_file
-else
-  LENS_LABELS=(code)
-  LENS_RAW_FILES=("$RAW_FILE")
-  log_info "intent role skipped: no description and no linked issue"
-fi
-
-AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"
 PAYLOAD_FILE="$SCRATCH/.pr-review-payload.json"
 ANCHORED_FILE="$SCRATCH/.pr-review-anchored.json"
 FILE_LEVEL_FILE="$SCRATCH/.pr-review-file-level.json"
@@ -729,22 +694,49 @@ if [[ -z "$AT_SHA" && $diff_scoped -eq 0 ]]; then
   fi
 fi
 
-# Observation only, no behaviour change (#219). Whether routing the code role
-# away from prose-only diffs is worth building is undecided: the roles run in
-# parallel, so dropping one saves tokens but almost no wall-clock, and on
-# the eval corpus only one of five deliberately-trivial PRs
-# even qualifies. Recording the classification against real PRs is what decides
-# it, and it costs nothing to record. Read the count of these lines against the
-# per-review cost logged below before acting on them.
-if python3 "$SCRIPT_DIR/route_diff.py" "$DIFF_FILE"; then
-  ROUTE_VERDICT="behaviour"
-else
-  ROUTE_VERDICT="prose-only"
-  log_info "prose-only diff: the code role would be skippable here (#219, not skipped)"
-fi
-
 # Line-numbered diff for the agents (ADR 0018, layer A).
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
+
+route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin <<<"$meta")"
+PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
+PR_RISKY="$(jq -r '.risky' <<<"$route")"
+CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
+RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
+RUN_SECURITY_FINDER="$(jq -r '.run_security_finder' <<<"$route")"
+log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER"
+if [[ "$PR_KIND" == tidying ]]; then
+  ROUTE_VERDICT="prose-only"
+else
+  ROUTE_VERDICT="behaviour"
+fi
+
+# Parallel arrays keep the Finder payloads index-aligned on Bash 3.2.
+# The Code finder always runs; model fan-out belongs to #356.
+LENS_LABELS=(code intent)
+LENS_RAW_FILES=(
+  "$RAW_FILE"
+  ".pr-review-raw-intent.txt"
+)
+if [[ "$RUN_INTENT_FINDER" == true ]]; then
+  INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
+  INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
+  LENS_RAW_FILES[1]="$INTENT_DIR/${LENS_RAW_FILES[1]}"
+  build_intent_file
+else
+  LENS_LABELS=(code)
+  LENS_RAW_FILES=("$RAW_FILE")
+  log_info "intent role skipped: no description and no linked issue"
+fi
+if [[ "$RUN_SECURITY_FINDER" == true ]]; then
+  if [[ -f "$SCRIPT_DIR/../.claude/agents/review-agent-security.md" ]]; then
+    LENS_LABELS+=(security)
+    LENS_RAW_FILES+=("$SCRATCH/.pr-review-raw-security.txt")
+  else
+    log_info "Security finder selected by router but skipped: review-agent-security.md is not installed"
+  fi
+fi
+
+AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"
 
 GUIDANCE_BASENAME=".pr-review-guidance.json"
 if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
