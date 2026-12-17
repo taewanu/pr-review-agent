@@ -80,6 +80,7 @@ run_with_app_token() {{ shift 4; "$@"; }}
 run_role_agents() {{ printf '%s\n' "$REVIEW_HARNESS" >"$SCRATCH/harness"; }}
 BASE_OWNER=base BASE_REPO=repo PRA_APP_ID=1 PRA_INSTALLATION_ID=2
 NUMBERED_BASENAME=diff-numbered.txt INTENT_FILE="$INTENT_DIR/intent.md" REVIEW_AGENT_TIMEOUT=10
+CODE_FINDER_MODELS=2 REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt")
 role_count=2

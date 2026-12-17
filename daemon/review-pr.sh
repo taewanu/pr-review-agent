@@ -168,6 +168,7 @@ CHECK_RUN_CONCLUDED=0
 
 # Per-PR lock path (#67); set once acquired, released by cleanup().
 LOCK_FILE=""
+CODE_DIR=""
 INTENT_DIR=""
 INTENT_FILE=""
 
@@ -188,7 +189,7 @@ log_total_review_cost() {
   local total_cost="" cost_file
   while IFS= read -r cost_file; do
     total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
-  done < <(find "$SCRATCH" -maxdepth 1 -name ".pr-review-*.cost" -type f)
+  done < <(find "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} -maxdepth 1 -name ".pr-review-*.cost" -type f)
   if [[ -n "$total_cost" ]]; then
     log_info "total review cost: \$${total_cost}"
   fi
@@ -210,6 +211,15 @@ log_total_review_cost() {
 # reads default to empty, so it no-ops cleanly if the run dies before they're set.
 cleanup() {
   release_pr_lock "${LOCK_FILE:-}"
+  if [[ -n "${CODE_DIR:-}" ]]; then
+    if [[ $KEEP_SCRATCH -eq 1 && -d "$SCRATCH" ]]; then
+      local artifact
+      for artifact in "$CODE_DIR"/.pr-review-*.cost "$CODE_DIR"/.pr-review-*.tokens; do
+        [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
+      done
+    fi
+    rm -rf "$CODE_DIR"
+  fi
   if [[ -n "$INTENT_DIR" ]]; then
     rm -rf "$INTENT_DIR"
   fi
@@ -576,7 +586,10 @@ DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
 # pipeline's input (anchor_findings split, commit-driven resolution).
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
-RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+# Keep Code Finder output outside the clone so peers and the Verifier can't
+# read transcripts, model metadata, or each other's findings from their tools.
+CODE_DIR="$(mktemp -d /tmp/pr-review-code.XXXXXX)"
+RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 
 # ADR 0035, extended by ADR 0038: assemble what the change says it does, for the
 # intent role to read against the diff. Three rungs. The PR's own title, body,
@@ -711,7 +724,7 @@ else
 fi
 
 # Parallel arrays keep the Finder payloads index-aligned on Bash 3.2.
-# The Code finder always runs; model fan-out belongs to #356.
+# The Code Finder always runs.
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=(
   "$RAW_FILE"
@@ -836,14 +849,8 @@ REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
 [[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
 
-# Review reasoning model (#209). Every claude -p below pins this instead of
-# inheriting the operator's global ~/.claude/settings.json model, which silently
-# reviewed on whatever their shell happened to prefer. Resolved once here so the
-# lenses, editor, and judge-fix can't drift onto different models mid-review.
-# REVIEW_MODEL and REVIEW_HARNESS are resolved at the top of this script.
-# Named in the log because an unpinned model is invisible from the outside: a
-# review on the wrong one still reads like a review, which is how the original
-# defect survived weeks of dogfood. The dial is only trustworthy if it says so.
+# The default harness and model are pinned at startup (#209); Code Finder
+# council members can override both without changing the other agents.
 log_info "model: ${REVIEW_MODEL}"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 log_info "effort: ${REVIEW_EFFORT}"
@@ -851,6 +858,8 @@ log_info "effort: ${REVIEW_EFFORT}"
 role_count="${#LENS_LABELS[@]}"
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
+code_council="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" "$CODE_FINDER_MODELS" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+merge_harness="$REVIEW_HARNESS"
 role_args=()
 for role_i in "${!LENS_LABELS[@]}"; do
   role_label="${LENS_LABELS[$role_i]}"
@@ -859,8 +868,31 @@ for role_i in "${!LENS_LABELS[@]}"; do
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
   print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" >"$role_prompt"
-  role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label")
+  if [[ "$role_label" != code ]]; then
+    role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
+    continue
+  fi
+  member=0
+  while IFS=: read -r member_harness member_model; do
+    member=$((member + 1))
+    phase=code
+    member_raw="$role_raw"
+    if ((member > 1)); then
+      phase="code-$member"
+      member_raw="${role_raw%/*}/.pr-review-raw-$phase.txt"
+      LENS_RAW_FILES+=("$member_raw")
+    fi
+    if [[ "$member_harness" == codex ]]; then
+      [[ "$merge_harness" == codex ]] || require_real_codex
+      merge_harness=codex
+    elif [[ "$REVIEW_HARNESS" != claude ]]; then
+      require_claude_version
+    fi
+    log_info "Code Finder ($phase): $member_harness:$member_model"
+    role_args+=("$phase" "$role_prompt" "$member_raw" review-agent-code "$member_harness" "$member_model")
+  done <<<"$code_council"
 done
+role_count="${#LENS_RAW_FILES[@]}"
 review_rc=0
 (
   cd "$SCRATCH" || exit 1
@@ -897,15 +929,18 @@ MAX_FINDINGS="$(resolve_tunable MAX_FINDINGS "$SCRIPT_DIR/../.env")"
 [[ -n "$MAX_FINDINGS" ]] && export MAX_FINDINGS
 
 log_step "merging role findings"
-# --no-style: the voice gate moved behind the editor (ADR 0016). This union
-# only schema-validates each lens's draft, dedupes, and shapes the result to
-# hand to the editor; the final gate runs in apply_edits.py, on what is posted.
+# --no-style: the voice gate moved behind the Verifier (ADR 0016). The union
+# keeps duplicates together for the Verifier to judge.
 # On a quota hit the sentinel lands in the role output; a pause reaches the
 # failed status comment through STATUS_PAUSE_UNTIL, so the author reads the
 # resume time rather than the default promise of a retry next cycle.
 merge_rc=0
-merge_role_payloads "$REVIEW_HARNESS" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-  "${LENS_RAW_FILES[@]}" || merge_rc=$?
+merge_args=("${LENS_RAW_FILES[@]}")
+if ((CODE_FINDER_MODELS > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+  merge_args+=(--defer-gates)
+fi
+merge_role_payloads "$merge_harness" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+  "${merge_args[@]}" || merge_rc=$?
 if [[ "$review_rc" -eq "$TIMEOUT_EXIT" && "$MERGE_CATEGORY" != session-limit ]]; then
   log_failure review-timeout "$PR_URL" "$HEAD_OID" "review roles exceeded ${REVIEW_AGENT_TIMEOUT}s"
   exit 1
@@ -932,6 +967,9 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then
 # posts the merged, gated draft directly.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
+if ((${CODE_FINDER_MODELS:-1} > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+  EDIT_ARGS+=(--gate-candidates)
+fi
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   if [[ -z "$INTENT_DIR" ]]; then
     INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"

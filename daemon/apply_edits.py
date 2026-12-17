@@ -30,6 +30,7 @@ from pydantic import BaseModel, ValidationError
 # daemon/ is not a package and this script is run by path, so add its own dir to
 # the import path before importing the shared voice rules (ADR 0010).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import merge_findings  # noqa: E402
 import verifier_prompt  # noqa: E402
 import voice  # noqa: E402
 
@@ -258,6 +259,11 @@ def main() -> int:
         help="findings dropped by merge_findings.py's cap truncation (ADR 0023)",
     )
     parser.add_argument(
+        "--gate-candidates",
+        action="store_true",
+        help="apply the confidence and findings cap deferred for the Code Finder council",
+    )
+    parser.add_argument(
         "--on-editor-error",
         choices=("discard", "post-author"),
         default="discard",
@@ -272,7 +278,12 @@ def main() -> int:
     edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
 
     def emit(payload: dict) -> int:
-        payload = append_truncation_note(payload, args.truncated_count)
+        truncated = args.truncated_count
+        if args.gate_candidates:
+            candidates = merge_findings.ReviewPayload.model_validate(payload)
+            truncated += merge_findings.gate_candidates(candidates)
+            payload = candidates.model_dump()
+        payload = append_truncation_note(payload, truncated)
         print(json.dumps(payload))
         return 0
 

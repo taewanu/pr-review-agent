@@ -20,7 +20,7 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
     handlers = review[
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
     ]
-    helpers = review[review.index("extract_truncated_count()") : review.index("# resolution:")]
+    helpers = review[review.index("extract_file_level_failed()") : review.index("# resolution:")]
     stages = review[review.index("# Wall-clock backstop (#76)") :].replace(
         'bash "$SCRIPT_DIR/create-review.sh"', "submit_review"
     )
@@ -43,13 +43,38 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
     (tmp_path / "editor").write_text(
         _fenced({"summary": "No findings.", "decisions": [{"index": 0, "action": "drop"}]})
     )
+    if scenario == "council":
+        original = good["comments"][0]
+        (tmp_path / "code-2").write_text(
+            _fenced(
+                {
+                    "summary": "Second model's summary.",
+                    "comments": [
+                        {**original, "finder": "model-two"},
+                        {**original, "line": 43, "confidence": 75, "body": "Another bug."},
+                        {**original, "line": 44, "confidence": 10, "body": "Lower confidence."},
+                    ],
+                }
+            )
+        )
+        (tmp_path / "editor").write_text(
+            _fenced(
+                {
+                    "summary": "Verified findings.",
+                    "decisions": [
+                        {"index": index, "action": "drop" if index == 1 else "keep"}
+                        for index in range(4)
+                    ],
+                }
+            )
+        )
     (tmp_path / "diff").write_text("")
     setup = r"""
 set -euo pipefail
 SCRIPT_DIR="$1" SCRATCH="$2" REVIEW_HARNESS="$3" scenario="$4"
 source "$SCRIPT_DIR/lib.sh"
 BASE_OWNER=owner BASE_REPO=repo PR_NUMBER=1
-PRA_APP_ID=1 PRA_INSTALLATION_ID=2 PRA_BOT_LOGIN_GQL=app
+APP_ID=1 PRA_APP_ID=1 PRA_INSTALLATION_ID=2 PRA_BOT_LOGIN_GQL=app
 HEAD_OID=deadbeef HEAD_REPO_URL=https://github.com/owner/repo
 PR_URL="$HEAD_REPO_URL/pull/1"
 CHECK_RUN_ID=42 CHECK_RUN_CONCLUDED=0
@@ -57,11 +82,17 @@ STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
 REVIEW_MODEL=test SKIP_EDITOR=0
+CODE_FINDER_MODELS=1
+CODE_FINDER_COUNCIL_MODELS=
 GUIDANCE_BASENAME=""
 INTENT_DIR="" INTENT_FILE=""
 LENS_LABELS=(code)
 LENS_RAW_FILES=("$SCRATCH/code.raw")
-if [[ "$scenario" != code-only ]]; then
+if [[ "$scenario" == council* ]]; then
+  CODE_FINDER_MODELS=2 CODE_FINDER_COUNCIL_MODELS=model-one,codex:model-two
+  CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
+  LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
+elif [[ "$scenario" != code-only ]]; then
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
   printf 'PR claims\n' >"$INTENT_FILE"
@@ -75,8 +106,15 @@ PAYLOAD_FILE="$SCRATCH/payload" ANCHOR_OUT="$SCRATCH/anchor.out"
 ANCHORED_FILE="$SCRATCH/anchored" FILE_LEVEL_FILE="$SCRATCH/file_level"
 UNANCHORED_FILE="$SCRATCH/unanchored" SUMMARY_FILE="$SCRATCH/summary"
 POST_OUT="$SCRATCH/post.out" POST_ERR="$SCRATCH/post.err"
-resolve_tunable() { [[ "$1" != CONFIDENCE_THRESHOLD ]] || printf 0; }
+resolve_tunable() {
+  case "$1" in
+    CODE_FINDER_COUNCIL_MODELS) printf '%s' "$CODE_FINDER_COUNCIL_MODELS" ;;
+    CONFIDENCE_THRESHOLD) [[ "$scenario" == council ]] && printf 60 || printf 0 ;;
+    MAX_FINDINGS) [[ "$scenario" != council ]] || printf 1 ;;
+  esac
+}
 resolve_review_effort() { printf low; }
+require_real_codex() { :; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
 edit_status_comment() { :; }
@@ -89,6 +127,14 @@ run_with_app_token() {
 run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
+    code:council)
+      [[ "$REVIEW_MODEL" == model-one ]] || return 1
+      cp code "$4"
+      ;;
+    code-2:council)
+      [[ "$REVIEW_HARNESS:$REVIEW_MODEL" == codex:model-two ]] || return 1
+      cp code-2 "$4"
+      ;;
     code:code-exits) return 1 ;;
     code:code-output-then-exit) cp code "$4"; return 1 ;;
     intent:finder-timeout) return "$TIMEOUT_EXIT" ;;
@@ -99,6 +145,13 @@ run_agent() {
     editor:editor-timeout) return "$TIMEOUT_EXIT" ;;
     editor:editor-partial-output) cp editor "$4"; return 1 ;;
     code:code-only) cp intent "$4" ;;
+    code:council-empty|code-2:council-empty) cp intent "$4" ;;
+    code-2:council-failed) return 1 ;;
+    editor:council)
+      [[ "$REVIEW_MODEL" == test ]] || return 1
+      cp "$3" "$SCRATCH/verifier-input"
+      cp editor "$4"
+      ;;
     *) cp "$5" "$4" ;;
   esac
 }
@@ -153,3 +206,37 @@ def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, 
         assert result.returncode == 0, result.stderr
         assert check["conclusion"] == "success"
         assert check["output"]["title"] == "No findings open on this commit"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_code_council_reaches_one_blind_verifier_before_gating(tmp_path, harness):
+    result = _run_review(tmp_path, harness, "council")
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert sorted(calls[:2]) == ["code", "code-2"]
+    assert calls[2:] == ["editor"]
+    prompt = (tmp_path / "verifier-input").read_text()
+    assert "model-one" not in prompt
+    assert "model-two" not in prompt
+    assert "Second model's summary." not in prompt
+    candidates = json.loads(
+        prompt.split("=== CANDIDATE FINDINGS (keep or drop only) ===\n")[1].split("\n\n===")[0]
+    )["comments"]
+    assert [c["finder"] for c in candidates] == ["code"] * 4
+    assert candidates[0]["body"] == candidates[1]["body"]
+    assert [c["line"] for c in candidates] == [42, 42, 43, 44]
+    payload = json.loads((tmp_path / "payload").read_text())
+    assert [c["line"] for c in payload["comments"]] == [42]
+    assert "1 additional finding omitted" in payload["summary"]
+
+
+@pytest.mark.parametrize("scenario", ["council-empty", "council-failed"])
+def test_code_council_only_verifies_when_all_members_return_and_findings_exist(tmp_path, scenario):
+    result = _run_review(tmp_path, "claude", scenario)
+    assert sorted((tmp_path / "calls").read_text().splitlines()) == ["code", "code-2"]
+    if scenario == "council-failed":
+        assert result.returncode != 0
+        assert "failure: partial-lenses-failed " in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert json.loads((tmp_path / "payload").read_text())["comments"] == []

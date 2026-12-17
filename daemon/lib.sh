@@ -510,6 +510,51 @@ resolve_review_model() {
   printf '%s' "${model:-claude-opus-5-5}"
 }
 
+# resolve_code_finder_council <dotenv-path> <count> <harness> <model>
+resolve_code_finder_council() {
+  local count="$2" harness="$3" model="$4" configured alternate spec selected_harness selected_model i
+  local entries=() selected=()
+  configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"
+  if [[ -n "$configured" ]]; then
+    IFS=, read -r -a entries <<<"$configured"
+  else
+    entries=("$harness:$model")
+    if [[ "$harness" == claude ]]; then
+      alternate=claude-sonnet-4-6
+      if [[ "$model" == sonnet || "$model" == "$alternate" ]]; then
+        alternate=claude-opus-5-5
+      fi
+      entries+=("claude:$alternate")
+    fi
+  fi
+  if ((${#entries[@]} < count)); then
+    log_err "CODE_FINDER_COUNCIL_MODELS must provide $count distinct models for this PR kind"
+    return 1
+  fi
+  for ((i = 0; i < count; i++)); do
+    spec="${entries[$i]}"
+    spec="${spec#"${spec%%[![:space:]]*}"}"
+    spec="${spec%"${spec##*[![:space:]]}"}"
+    selected_harness="$harness"
+    selected_model="$spec"
+    if [[ "$spec" == *:* ]]; then
+      selected_harness="${spec%%:*}"
+      selected_model="${spec#*:}"
+    fi
+    if [[ "$selected_harness" != claude && "$selected_harness" != codex ]] ||
+      [[ -z "$selected_model" || "$selected_model" == [-:]* || "$selected_model" == *[[:space:]:]* ]]; then
+      log_err "CODE_FINDER_COUNCIL_MODELS entry $((i + 1)) must be a model or harness:model"
+      return 1
+    fi
+    if ((i > 0)) && [[ " ${selected[*]} " == *" $selected_harness:$selected_model "* ]]; then
+      log_err "CODE_FINDER_COUNCIL_MODELS must provide $count distinct models for this PR kind"
+      return 1
+    fi
+    selected+=("$selected_harness:$selected_model")
+  done
+  printf '%s\n' "${selected[@]}"
+}
+
 # resolve_review_effort <dotenv-path>
 # Resolve the effort level every daemon agent call pins beside the model, printing
 # it, because the API default effort varies by model and a model bump would
@@ -914,6 +959,7 @@ run_agent() (
       return 1
       ;;
   esac
+  unset -v CODE_FINDER_COUNCIL_MODELS
   local gh_denies='[]'
   if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-editor ]]; then
     unset -v GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
@@ -1057,7 +1103,7 @@ run_agent_codex() {
   return "$rc"
 }
 
-# run_role_agents <timeout-secs> {<role> <prompt-file> <raw-out> <agent-name>}...
+# run_role_agents <timeout-secs> {<phase> <prompt-file> <raw-out> <agent-name> <harness> <model>}...
 # Runs each role as its own read-only agent, in parallel, one slot each, with the role's name as its lines'
 # phase. Waits for every role, not just the first to fail, because a role still
 # running when this returns races the caller's scratch cleanup (ADR 0026).
@@ -1066,17 +1112,17 @@ run_agent_codex() {
 run_role_agents() {
   local secs="$1" i rc status=0 pids=() roles=()
   shift
-  while (($# >= 4)); do
+  while (($# >= 6)); do
     (
       slot="$(acquire_claude_slot "$1 role")"
       rc=0
-      run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
+      REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
       release_claude_slot "$slot"
       exit "$rc"
     ) &
     pids+=("$!")
     roles+=("$1")
-    shift 4
+    shift 6
   done
   for ((i = 0; i < ${#pids[@]}; i++)); do
     rc=0

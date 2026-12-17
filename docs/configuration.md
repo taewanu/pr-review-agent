@@ -22,8 +22,9 @@ For the other keys, a shell variable overrides `.env`.
 | `OPT_OUT_LABEL` | `no-ai-review` | label that skips a PR |
 | `CONFIDENCE_THRESHOLD` | `60` | minimum finding confidence, 0 to 100 |
 | `MAX_FINDINGS` | `10` | findings per review |
-| `REVIEW_HARNESS` | `claude` | agent CLI every role runs on, `claude` or `codex` ([Codex](running.md#codex)) |
-| `REVIEW_MODEL` | built in under `claude`; `bash bin/setup-model.sh --check` prints it | model for every role; required with `codex` |
+| `REVIEW_HARNESS` | `claude` | default agent CLI, `claude` or `codex` ([Codex](running.md#codex)) |
+| `REVIEW_MODEL` | built in under `claude`; `bash bin/setup-model.sh --check` prints it | default model; required with `codex` |
+| `CODE_FINDER_COUNCIL_MODELS` | Claude uses `REVIEW_MODEL` and a distinct Claude model. Codex uses `REVIEW_MODEL` for tidying and requires a pair for other PR kinds. | Comma-separated Code Finder models as `model` or `harness:model`; the router selects the first one or two. |
 | `REVIEW_EFFORT` | `high` | `low`, `medium`, `high`, `xhigh`, or `max` |
 
 `bin/setup-model.sh` writes `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` to `.env`. See [Choosing the agent CLI and model](running.md#choosing-the-agent-cli-and-model).
