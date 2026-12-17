@@ -119,6 +119,20 @@ def test_merge_preserves_description_routing_if_only_duplicate_was_marked():
     ]
 
 
+def test_description_classification_can_only_be_overridden_for_intent_findings():
+    author = _author("**Code needs changing.**", "**Other code needs changing.**")
+    author["comments"][0].update(finder="intent", type="intent", description_only=True)
+    decisions = [
+        {"index": 0, "action": "keep", "description_only": False},
+        {"index": 1, "action": "keep", "description_only": True},
+    ]
+    edits = apply_edits._parse_edits(_fence({"summary": "Two code fixes.", "decisions": decisions}))
+    assert apply_edits.apply_edits(author, edits)["comments"] == [
+        {**author["comments"][0], "description_only": False},
+        author["comments"][1],
+    ]
+
+
 @pytest.mark.parametrize(
     "decision",
     [

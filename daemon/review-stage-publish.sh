@@ -2,10 +2,7 @@
 # shellcheck disable=SC2034,SC2154
 
 review_url=""
-if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
-  log_info "dry-run: ${new_findings_total} finding(s), posting nothing (per-PR clone kept)"
-  emit_dryrun_contract "$new_findings_total"
-elif [[ "$new_findings_total" -gt 0 ]]; then
+if [[ "$new_findings_total" -gt 0 ]]; then
   token_usage="$(python3 "$SCRIPT_DIR/review_tokens.py" "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"})"
   post_args=(
     --owner "$BASE_OWNER"
@@ -19,9 +16,23 @@ elif [[ "$new_findings_total" -gt 0 ]]; then
     --unanchored "$UNANCHORED_FILE"
     --dropped-combo "$DROPPED_COMBO"
     --token-usage "$token_usage"
+    --app-slug "$PRA_BOT_LOGIN_GQL"
   )
+fi
+
+if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
+  log_info "dry-run: ${new_findings_total} finding(s), posting nothing (per-PR clone kept)"
+  preview="$SCRATCH/.pr-review-preview.json"
+  if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" --dry-run >"$preview" 2>"$POST_ERR"; then
+    cat "$POST_ERR" >&2
+    log_failure "$(extract_category "$POST_ERR")" "$PR_URL" "$HEAD_OID" "review preview failed"
+    exit 1
+  fi
+  emit_dryrun_contract "$new_findings_total"
+  printf 'dryrun_preview=%s\n' "$preview"
+elif [[ "$new_findings_total" -gt 0 ]]; then
   log_step "submitting review"
-  post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID" --app-slug "$PRA_BOT_LOGIN_GQL")
+  post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID")
   if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" >"$POST_OUT" 2>"$POST_ERR"; then
     cat "$POST_ERR" >&2
     category="$(extract_category "$POST_ERR")"
