@@ -1,7 +1,7 @@
 """Classify a diff and select Finders before review (#354).
 
-`route_diff.py route <diff-file> [--meta-stdin]` prints routing decisions as
-JSON. The optional stdin input is the GitHub PR metadata object.
+`route_diff.py route <diff-file> [--meta-stdin] [--repo-dir DIR]` prints
+routing decisions as JSON. The optional stdin input is GitHub PR metadata.
 
 Usage: `python3 route_diff.py <unified-diff-file>` exits 0 when the diff carries
 behaviour, 1 when every changed path is prose.
@@ -9,8 +9,11 @@ behaviour, 1 when every changed path is prose.
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,35 +70,7 @@ RISKY_PATH_WORDS = frozenset(
 )
 RISKY_PATH_NAMES = frozenset({"schema.sql", "docker-compose"})
 
-RISKY_PATTERNS = {
-    label: re.compile(pattern)
-    for label, pattern in {
-        "eval": r"\beval\s*\(",
-        "exec": r"\bexec\s*\(",
-        "subprocess": r"\bsubprocess\b",
-        "os.system": r"\bos\.system\b",
-        "shell=True": r"\bshell\s*=\s*True\b",
-        "child_process": r"\bchild_process\b",
-        "dangerouslySetInnerHTML": r"\bdangerouslySetInnerHTML\b",
-        "innerHTML": r"\binnerHTML\b",
-        "document.write": r"\bdocument\.write\b",
-        "pickle.loads": r"\bpickle\.loads\b",
-        "yaml.load": r"\byaml\.load\s*\("
-        r"(?![^)]*,\s*(?:Loader\s*=\s*)?(?:yaml\.)?SafeLoader\s*[,)]\s*)",
-        "marshal.loads": r"\bmarshal\.loads\b",
-        "unserialize": r"\bunserialize\s*\(",
-        "verify=False": r"\bverify\s*=\s*False\b",
-        "InsecureSkipVerify": r"\bInsecureSkipVerify\b",
-        "NODE_TLS_REJECT_UNAUTHORIZED": r"\bNODE_TLS_REJECT_UNAUTHORIZED\b",
-        "private key": r"BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY",
-        "AWS access key": r"\bAKIA[0-9A-Z]{16}\b",
-        "GitHub token": r"\b(?:ghp_|github_pat_)",
-        "chmod 777": r"\bchmod\s+777\b",
-        "chmod +s": r"\bchmod\s+\+s\b",
-        "setuid": r"\bsetuid\b",
-        "sudo": r"\bsudo\s+",
-    }.items()
-}
+DEFAULT_SEMGREP_CONFIG = "p/security-audit"
 
 
 def path_is_prose(path: str) -> bool:
@@ -155,46 +130,128 @@ def find_risky_paths(paths: list[str]) -> list[str]:
     return risky
 
 
-def find_risky_patterns(diff_text: str) -> list[str]:
-    matches = set()
-    for line in diff_text.splitlines():
-        if line.startswith("+") and not line.startswith("+++ "):
-            for label, pattern in RISKY_PATTERNS.items():
-                if pattern.search(line[1:]):
-                    matches.add(label)
-    return sorted(matches)
+def find_semgrep_risks(
+    paths: list[str],
+    repo_dir: Path,
+    config: str = DEFAULT_SEMGREP_CONFIG,
+    timeout: int = 60,
+) -> list[str]:
+    """Return rule IDs for findings on surviving changed files."""
+    targets = []
+    try:
+        root = repo_dir.resolve()
+        for path in paths:
+            relative = Path(path)
+            if relative.is_absolute() or ".." in relative.parts or "\x00" in path:
+                continue
+            target = root / relative
+            if target.is_file() and target.resolve() == target:
+                targets.append(f"./{relative}")
+        if not targets:
+            return []
+        if config != "auto" and not config.startswith(("p/", "r/", "s/", "https://", "http://")):
+            config = str(Path(config).absolute())
+        scan = subprocess.run(
+            [
+                "semgrep",
+                "--config",
+                config,
+                "--json",
+                "--quiet",
+                "--metrics=off",
+                "--disable-version-check",
+                "--",
+                *targets,
+            ],
+            cwd=root,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("Semgrep routing check unavailable: executable or checkout missing", file=sys.stderr)
+        return []
+    except subprocess.TimeoutExpired:
+        print(f"Semgrep routing check timed out after {timeout}s", file=sys.stderr)
+        return []
+    except OSError as exc:
+        print(f"Semgrep routing check could not run: {exc.strerror}", file=sys.stderr)
+        return []
+
+    try:
+        report = json.loads(scan.stdout)
+    except ValueError:
+        report = None
+    results = report.get("results") if isinstance(report, dict) else None
+    if not isinstance(results, list):
+        print(
+            f"Semgrep routing check returned invalid JSON (exit {scan.returncode})", file=sys.stderr
+        )
+        return []
+    if scan.returncode or report.get("errors"):
+        print(f"Semgrep routing check reported errors (exit {scan.returncode})", file=sys.stderr)
+    return sorted(
+        {
+            result["check_id"]
+            for result in results
+            if isinstance(result, dict) and isinstance(result.get("check_id"), str)
+        }
+    )
 
 
 def has_intent_input(body: str, linked_issue_count: int) -> bool:
     return linked_issue_count > 0 or bool(re.sub(r"<!--.*?-->", "", body, flags=re.S).strip())
 
 
-def route_pr(diff_text: str, body: str = "", linked_issue_count: int = 0) -> dict:
+def route_pr(
+    diff_text: str,
+    body: str = "",
+    linked_issue_count: int = 0,
+    *,
+    semgrep_findings: list[str] | None = None,
+    model_risky: bool = False,
+    repo_dir: Path | None = None,
+    semgrep_config: str = DEFAULT_SEMGREP_CONFIG,
+) -> dict:
     paths = paths_in_diff(diff_text)
     pr_kind = _classify_paths(paths)
     risky_paths = find_risky_paths(paths)
-    risky_patterns = find_risky_patterns(diff_text)
+    if (
+        semgrep_findings is None
+        and repo_dir is not None
+        and paths
+        and not risky_paths
+        and pr_kind != "tidying"
+    ):
+        semgrep_findings = find_semgrep_risks(paths, repo_dir, semgrep_config)
+    risky = bool(risky_paths or semgrep_findings or model_risky)
     return {
         "pr_kind": pr_kind,
-        "risky": bool(risky_paths or risky_patterns),
+        "risky": risky,
         "risky_paths": risky_paths,
-        "risky_patterns": risky_patterns,
+        "semgrep_findings": semgrep_findings or [],
+        "model_risky": model_risky,
         "code_finder_models": CODE_FINDER_MODEL_COUNTS[pr_kind],
         "run_intent_finder": has_intent_input(body, linked_issue_count),
-        "run_security_finder": bool(risky_paths),
+        "run_security_finder": risky,
     }
 
 
 def _route_cli(argv: list[str]) -> int:
-    if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] != "--meta-stdin"):
-        print("usage: route_diff.py route <unified-diff-file> [--meta-stdin]", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(prog="route_diff.py route")
+    parser.add_argument("diff_file", type=Path)
+    parser.add_argument("--meta-stdin", action="store_true")
+    parser.add_argument("--repo-dir", type=Path)
+    parser.add_argument(
+        "--semgrep-config", default=os.environ.get("SEMGREP_CONFIG") or DEFAULT_SEMGREP_CONFIG
+    )
+    args = parser.parse_args(argv)
     try:
-        text = Path(argv[0]).read_text(errors="replace")
+        text = args.diff_file.read_text(errors="replace")
     except OSError:
         text = ""
     metadata = {}
-    if len(argv) == 2:
+    if args.meta_stdin:
         try:
             metadata = json.load(sys.stdin)
         except (ValueError, OSError):
@@ -207,6 +264,8 @@ def _route_cli(argv: list[str]) -> int:
         text,
         body if isinstance(body, str) else "",
         len(issues) if isinstance(issues, list) else 0,
+        repo_dir=args.repo_dir,
+        semgrep_config=args.semgrep_config,
     )
     print(json.dumps(result))
     return 0

@@ -569,13 +569,35 @@ fi
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
-route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin <<<"$meta")"
+semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
+route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
+if [[ -n "$semgrep_config" ]]; then
+  route_args+=("--semgrep-config=$semgrep_config")
+fi
+route="$(python3 "$SCRIPT_DIR/route_diff.py" route "${route_args[@]}" <<<"$meta")"
 PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
 PR_RISKY="$(jq -r '.risky' <<<"$route")"
 CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
 RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
 RUN_SECURITY_FINDER="$(jq -r '.run_security_finder' <<<"$route")"
-log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER"
+risky_path_count="$(jq '.risky_paths | length' <<<"$route")"
+semgrep_rule_count="$(jq '.semgrep_findings | length' <<<"$route")"
+model_risky=skipped
+if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
+  risk_check_model="$(resolve_risk_check_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+  if ! model_risky="$(
+    REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")" \
+      CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")" \
+      run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$risk_check_model"
+  )"; then
+    log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
+    model_risky=unavailable
+  elif [[ "$model_risky" == true ]]; then
+    PR_RISKY=true
+    RUN_SECURITY_FINDER=true
+  fi
+fi
+log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER risky_paths=$risky_path_count semgrep_rules=$semgrep_rule_count model_risky=$model_risky"
 if [[ "$PR_KIND" == tidying ]]; then
   ROUTE_VERDICT="prose-only"
 else
