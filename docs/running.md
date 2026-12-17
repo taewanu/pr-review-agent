@@ -33,7 +33,9 @@ On a fresh `.env`, `run.sh` offers it at the first start in a terminal. To run i
 bash bin/setup-model.sh
 ```
 
-It asks for each value. Enter keeps the value shown in brackets.
+Enter accepts the value shown in brackets. For the Code Finder council, use Up/Down (or `j`/`k`) to move, Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order. An existing council is preselected; clear every selection to use only the review model.
+
+Without an interactive terminal, the wizard prints a numbered list once. Enter a comma-separated list of numbers or model names in the order you want them (for example, `4,2,codex:my-model`). You can also add one at a time and press Enter to finish. The wizard shows a summary before saving.
 
 To set the values without questions, pass flags. With `codex` or `agy`, list the models first; each line is a model name, a tab, and the effort levels the model takes:
 

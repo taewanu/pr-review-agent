@@ -115,6 +115,10 @@ DOTENV="${DOTENV:-$REPO_ROOT/.env}"
 # Only the wizard reads answers, so every other mode, and every CLI it starts,
 # reads no input from whatever stdin is.
 [[ "$mode" == wizard ]] || exec </dev/null
+terminal_wizard=0
+if [[ -t 0 && -t 1 && -t 2 && -n "${TERM:-}" && "$TERM" != dumb ]]; then
+  terminal_wizard=1
+fi
 
 WORK=""
 OUT=""
@@ -132,12 +136,22 @@ fail() {
 ask() {
   local answer
   printf '%s [%s]: ' "$1" "${3:-$2}" >&2
-  if ! IFS= read -t "$ANSWER_TIMEOUT_SECONDS" -r answer; then
-    printf '\n' >&2
-    log_err "no answer within ${ANSWER_TIMEOUT_SECONDS} seconds, or input ended; nothing was written"
-    exit "$TIMEOUT_EXIT"
-  fi
+  IFS= read -t "$ANSWER_TIMEOUT_SECONDS" -r answer || unanswered
   printf '%s' "${answer:-$2}"
+}
+
+unanswered() {
+  printf '\n' >&2
+  log_err "no answer within ${ANSWER_TIMEOUT_SECONDS} seconds, or input ended; nothing was written"
+  exit "$TIMEOUT_EXIT"
+}
+
+choice_question() {
+  if ((terminal_wizard)); then
+    printf '%s' "$1"
+  else
+    printf '%s, a number or a name' "$1"
+  fi
 }
 
 print_options() {
@@ -158,10 +172,11 @@ menu() {
   local heading="$1" question="$2" default="$3" answer k
   shift 3
   local options=("$@")
+  question="$(choice_question "$question")"
   printf '%s\n' "$heading" >&2
   print_options "$@"
   while true; do
-    answer="$(ask "$question, a number or a name" "$default")" || exit
+    answer="$(ask "$question" "$default")" || exit
     if [[ "$answer" =~ ^[0-9]{1,3}$ ]] && ((10#$answer >= 1 && 10#$answer * 2 <= ${#options[@]})); then
       answer="${options[$((10#$answer * 2 - 2))]}"
     fi
@@ -375,53 +390,206 @@ test_council() {
 }
 
 choose_council() {
-  local current="$1" p entry model_slug levels options=() picked default options_now=()
-  local selected=()
+  local current="$1" p model_slug levels size parsed
+  local choices=()
   for p in claude codex agy; do
-    command -v "$p" >/dev/null 2>&1 || continue
-    while IFS=$'\t' read -r model_slug levels; do
-      [[ -n "$model_slug" ]] || continue
-      [[ -z "$levels" || ",$levels," == *",$effort,"* ]] || continue
-      options+=("$p:$model_slug" "$(cli_label "$p")")
-    done < <(bash "$SCRIPT_DIR/setup-model.sh" --list-models --harness "$p" "$DOTENV" 2>/dev/null)
+    if command -v "$p" >/dev/null 2>&1; then
+      while IFS=$'\t' read -r model_slug levels; do
+        [[ -n "$model_slug" ]] || continue
+        [[ -z "$levels" || ",$levels," == *",$effort,"* ]] || continue
+        choices+=("$p:$model_slug")
+      done < <(bash "$SCRIPT_DIR/setup-model.sh" --list-models --harness "$p" "$DOTENV" 2>/dev/null)
+    fi
   done
-  if [[ " ${options[*]-} " != *" $cli:$model "* ]]; then
-    options+=("$cli:$model" "Default review model")
+  if [[ " ${choices[*]-} " != *" $cli:$model "* ]]; then
+    choices+=("$cli:$model")
   fi
+
+  if ((terminal_wizard)) && size="$(stty size 2>/dev/null)" &&
+    [[ "$size" =~ ^([0-9]+)\ ([0-9]+)$ ]] &&
+    ((BASH_REMATCH[1] >= 9 && BASH_REMATCH[2] >= 44)) &&
+    { [[ -z "$current" ]] || parsed="$(parse_code_finder_models "$current" "$cli" 2>/dev/null)"; }; then
+    council_picker "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${parsed:-}" "${choices[@]}"
+  else
+    council_numbered "$current" "${choices[@]}"
+  fi
+}
+
+council_numbered() {
+  local current="$1" default answer entry picked batch parsed selection="" spec
+  shift
+  local options=("done" "Finish; no selections uses the default review model") entries specs
+  [[ -z "$current" ]] || options+=(keep "Keep the existing council")
+  for entry in "$@"; do
+    options+=("$entry" "$(cli_label "${entry%%:*}")")
+  done
+  options+=(custom "Enter a model name or harness:model")
+  printf 'Code Finder council models (in selection order):\n' >&2
+  print_options "${options[@]}"
+  printf 'Enter comma-separated numbers or names to finish in one step.\n' >&2
+
   while true; do
     default="done"
-    [[ -z "$current" || ${#selected[@]} -ne 0 ]] || default=keep
-    options_now=("done" "Finish selecting; no selections uses the default review model")
-    if [[ -n "$current" && ${#selected[@]} -eq 0 ]]; then
-      options_now+=(keep "Keep the existing council")
-    fi
-    for ((entry = 0; entry < ${#options[@]}; entry += 2)); do
-      [[ " ${selected[*]-} " != *" ${options[$entry]} "* ]] || continue
-      options_now+=("${options[$entry]}" "${options[$((entry + 1))]}")
-    done
-    options_now+=(custom "Enter a model name or harness:model")
-    picked="$(menu "Code Finder council models (in order):" "Council model" "$default" "${options_now[@]}")" || return $?
-    case "$picked" in
-      keep)
-        printf '%s' "$current"
-        return
-        ;;
-      done) break ;;
-      custom)
-        picked="$(ask_model "Council model name" "")" || return $?
-        picked="$(parse_code_finder_models "$picked" "$cli")" || continue
-        ;;
-    esac
-    if [[ " ${selected[*]-} " == *" $picked "* ]]; then
-      log_err "Council models must be distinct"
+    [[ -z "$current" || -n "$selection" ]] || default=keep
+    answer="$(ask "Council models" "$default")" || return $?
+    if [[ "$answer" == *, ]]; then
+      printf 'Enter a model in each position of the list.\n' >&2
       continue
     fi
-    selected+=("$picked")
+    batch=0
+    [[ "$answer" != *,* ]] || batch=1
+    specs=""
+    IFS=, read -r -a entries <<<"$answer"
+    for entry in "${entries[@]}"; do
+      picked="${entry#"${entry%%[![:space:]]*}"}"
+      picked="${picked%"${picked##*[![:space:]]}"}"
+      if [[ -z "$picked" ]]; then
+        printf 'Enter a model in each position of the list.\n' >&2
+        continue 2
+      fi
+      if [[ "$picked" =~ ^[0-9]+$ ]]; then
+        if ((${#picked} > 3 || 10#$picked < 1 || 10#$picked * 2 > ${#options[@]})); then
+          printf 'Choose a number from the list.\n' >&2
+          continue 2
+        fi
+        picked="${options[$((10#$picked * 2 - 2))]}"
+      fi
+      case "$picked" in
+        done | keep | custom)
+          if ((batch)); then
+            printf 'Use %s on its own, or enter a list of models.\n' "$picked" >&2
+            continue 2
+          fi
+          case "$picked" in
+            done) break 2 ;;
+            keep)
+              if [[ -n "$current" && -z "$selection" ]]; then
+                printf '%s' "$current"
+                return
+              fi
+              printf 'Choose keep before adding models, or press Enter to finish.\n' >&2
+              continue 2
+              ;;
+            custom) picked="$(ask_model "Council model name" "")" || return $? ;;
+          esac
+          ;;
+      esac
+      specs+="${specs:+,}$picked"
+    done
+    spec="${selection:+$selection,}$specs"
+    parsed="$(parse_code_finder_models "$spec" "$cli")" || continue
+    selection="${parsed//$'\n'/,}"
+    ((batch == 0)) || break
   done
-  (
-    IFS=,
-    printf '%s' "${selected[*]-}"
-  )
+  printf '%s' "$selection"
+}
+
+council_picker() {
+  local height="$1" width="$2" current="$3"
+  shift 3
+  local p entry key suffix i j order marker line visible label top=0 focus=1 drawn=0 custom_at=0
+  local rows=() selected=("")
+  while IFS= read -r entry; do
+    [[ -z "$entry" ]] || selected+=("$entry")
+  done <<<"$current"
+  for p in claude codex agy; do
+    local group=0
+    for entry in "$@" "${selected[@]:1}"; do
+      [[ "$entry" == "$p:"* && " ${rows[*]-} " != *" $entry "* ]] || continue
+      ((group)) || rows+=("$(cli_label "$p")")
+      rows+=("$entry")
+      group=1
+    done
+  done
+  while true; do
+    visible=$((height - 5))
+    if ((visible > ${#rows[@]})); then visible=${#rows[@]}; fi
+    if ((focus < top)); then top=$focus; fi
+    if ((focus >= top + visible)); then top=$((focus - visible + 1)); fi
+    if ((focus == top && top > 0)) && [[ "${rows[$((top - 1))]}" != *:* ]]; then
+      top=$((top - 1))
+    fi
+    if ((drawn)); then printf '\033[%dA\r\033[J' "$drawn" >&2; fi
+    printf 'Code Finder council (%d selected)\n' "$((${#selected[@]} - 1))" >&2
+    printf 'Up/Down or j/k: move   Space: toggle\nEnter: confirm   c: add a custom model\n' >&2
+    for ((i = top; i < top + visible; i++)); do
+      entry="${rows[$i]}"
+      if [[ "$entry" != *:* ]]; then
+        line="  $entry"
+      else
+        marker=" " order="[ ]"
+        if ((i == focus)); then marker='>'; fi
+        for j in "${!selected[@]}"; do
+          [[ "${selected[$j]}" != "$entry" ]] || order="[x] $j."
+        done
+        label="${entry#*:}"
+        if ((custom_at && i >= custom_at)); then label="$entry"; fi
+        line="$marker $order $label"
+        if [[ "$entry" == "$cli:$model" ]]; then line+=" (review model)"; fi
+      fi
+      printf '%s\n' "${line:0:width-1}" >&2
+    done
+    printf 'Rows %d-%d of %d; none = review model\n' "$((top + 1))" "$((top + visible))" "${#rows[@]}" >&2
+    drawn=$((visible + 4))
+
+    if ! IFS= read -rsn1 -t "$ANSWER_TIMEOUT_SECONDS" key; then
+      printf '\033[%dA\r\033[J' "$drawn" >&2
+      unanswered
+    fi
+    if [[ "$key" == $'\e' ]]; then
+      IFS= read -rsn1 -t 1 suffix || continue
+      [[ "$suffix" == '[' || "$suffix" == O ]] || continue
+      IFS= read -rsn1 -t 1 suffix || continue
+      case "$suffix" in A) key=k ;; B) key=j ;; *) continue ;; esac
+    fi
+    case "$key" in
+      j | k)
+        i=$focus
+        if [[ "$key" == j ]]; then j=1; else j=-1; fi
+        while ((i + j >= 0 && i + j < ${#rows[@]})); do
+          i=$((i + j))
+          if [[ "${rows[$i]}" == *:* ]]; then
+            focus=$i; break
+          fi
+        done
+        ;;
+      ' ' | c)
+        entry="${rows[$focus]}"
+        if [[ "$key" == c ]]; then
+          printf '\033[%dA\r\033[J' "$drawn" >&2
+          drawn=0
+          while true; do
+            entry="$(ask_model 'Add council model (name or harness:model)' '')" || return $?
+            entry="$(parse_code_finder_models "$entry" "$cli")" && break
+          done
+          if [[ " ${rows[*]} " != *" $entry "* ]]; then
+            if ((custom_at == 0)); then
+              custom_at=${#rows[@]}
+              rows+=("Custom models")
+            fi
+            rows+=("$entry")
+            focus=$((${#rows[@]} - 1))
+          fi
+        fi
+        for j in "${!selected[@]}"; do
+          if [[ "${selected[$j]}" == "$entry" ]]; then
+            if [[ "$key" == ' ' ]]; then
+              unset 'selected[j]'
+              selected=("${selected[@]}")
+            fi
+            continue 2
+          fi
+        done
+        selected+=("$entry")
+        ;;
+      '' | $'\r')
+        printf '\033[%dA\r\033[J' "$drawn" >&2
+        local IFS=,
+        printf '%s' "${selected[*]:1}"
+        return
+        ;;
+    esac
+  done
 }
 
 for cmd in jq python3; do
@@ -607,7 +775,7 @@ if [[ "$cli" != claude ]]; then
     print_options "${model_options[@]}"
     printf '  %d) type a model name\n' "$((${#slugs[@]} + 1))" >&2
     while true; do
-      model="$(ask_model "Model, a number or a name" "${current_model:-1}")"
+      model="$(ask_model "$(choice_question Model)" "${current_model:-1}")"
       [[ "$model" =~ ^[0-9]+$ ]] || break
       pick=$((10#$model))
       if ((pick >= 1 && pick <= ${#slugs[@]})); then
@@ -698,6 +866,16 @@ fi
 council=""
 if [[ -n "$council_arg" ]]; then
   council="$(parse_code_finder_models "$council_arg" "$cli")" || exit 1
+fi
+if [[ "$mode" == wizard ]]; then
+  council_display="${council//$'\n'/, }"
+  printf '\nReview setup\n  CLI: %s\n  Model: %s\n  Effort: %s\n  Code Finder council: %s\n' \
+    "$(cli_label "$cli")" "$model" "$effort" "${council_display:-default review model}" >&2
+  if [[ "$test_call" == 1 ]]; then
+    printf '  Test calls: send before saving\n\n' >&2
+  else
+    printf '  Test calls: skip\n\n' >&2
+  fi
 fi
 if [[ "$test_call" == 1 ]]; then
   run_test_call || exit 1

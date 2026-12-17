@@ -12,10 +12,12 @@ import json
 import os
 import pty
 import re
+import select
 import shutil
 import signal
 import subprocess
 import tempfile
+import termios
 import time
 from pathlib import Path
 
@@ -993,6 +995,90 @@ def test_wizard_selects_council_models_from_the_installed_catalog(base):
         assert any(
             re.search(rf"(?:--model|-m) {model}(?: |$)", call) for call in _model_calls(calls)
         )
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (["4, 5, alternate"], "codex:example-second,claude:default-model,claude:alternate"),
+        (["codex:example-first, claude:other"], "codex:example-first,claude:other"),
+        (["4", "4", "3", ""], "codex:example-second,codex:example-first"),
+        ([""], ""),
+        (["done"], ""),
+    ],
+)
+def test_numbered_council_keeps_stable_numbers_and_accepts_ordered_lists(base, answers, expected):
+    dotenv = _dotenv(base)
+    env = _env(base, FAKE_CATALOG=_catalog(base))
+    result = _wizard(base, ["claude", "default-model", "high", "skip", *answers], dotenv, env)
+    assert result.returncode == 0, result.stderr
+    assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == expected
+    assert result.stderr.count("Code Finder council models (in selection order):") == 1
+    assert "\x1b[" not in result.stderr
+    summary = expected.replace(",", ", ") or "default review model"
+    assert f"  Code Finder council: {summary}\n" in result.stderr
+    assert result.stderr.index("Review setup") < result.stderr.index("Wrote these lines")
+
+
+@pytest.mark.parametrize(("answer", "expected"), [("", "codex:example-first"), ("done", "")])
+def test_numbered_council_can_keep_or_clear_the_existing_choices(base, answer, expected):
+    dotenv = _dotenv(base)
+    dotenv.write_text(ENV_BODY + "CODE_FINDER_COUNCIL_MODELS=codex:example-first\n")
+    result = _wizard(base, ["claude", "default-model", "high", "skip", answer], dotenv)
+    assert result.returncode == 0, result.stderr
+    assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == expected
+
+
+def test_terminal_council_toggles_in_order_and_confirms_once(base):
+    dotenv = _dotenv(base)
+    dotenv.write_text(ENV_BODY + "CODE_FINDER_COUNCIL_MODELS=codex:example-second\n")
+    env = _env(
+        base, FAKE_CATALOG=_catalog(base), TERM="xterm", PR_REVIEW_ANSWER_TIMEOUT_SECONDS="4"
+    )
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (10, 70))
+    output = b""
+
+    def respond(prompt: bytes, keys: bytes = b"", *, idle: float = 0) -> None:
+        nonlocal output
+        start = len(output)
+        deadline = time.monotonic() + 10
+        while prompt not in output[start:]:
+            if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                pytest.fail(f"Expected {prompt!r} in {output!r}")
+            output += os.read(master, 4096)
+        if keys:
+            time.sleep(idle)
+            os.write(master, keys)
+
+    try:
+        with subprocess.Popen(
+            ["bash", str(SETUP), str(dotenv)], stdin=slave, stdout=slave, stderr=slave, env=env
+        ) as process:
+            try:
+                respond(b"Agent CLI [claude]:", b"claude\ndefault-model\nhigh\nskip\n")
+                respond(b"Rows 1-5 of 6", b"\x1b[B ", idle=1.1)
+                respond(b"> [x] 2. default-model", b"jj ", idle=1.1)
+                respond(b"> [ ] example-second", b"\x1b[A ", idle=1.1)
+                respond(b"> [x] 2. example-first", b"c", idle=1.1)
+                respond(b"Add council model (name or harness:model)", b"agy:custom-model\n")
+                respond(b"> [x] 3. agy:custom-model", b"\n")
+                respond(b"Wrote these lines to")
+                assert process.wait(timeout=10) == 0, output
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+    assert b"\r\n  Claude Code\r\n" in output
+    assert b"\r\n  Codex CLI\r\n" in output
+    assert b"\x1b[9A\r\x1b[J" in output
+    assert b"Council models [" not in output
+    assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == (
+        "claude:default-model,codex:example-first,agy:custom-model"
+    )
 
 
 def test_flags_can_write_and_clear_a_council_without_test_calls(base):
