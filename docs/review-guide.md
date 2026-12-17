@@ -14,6 +14,20 @@ Look for both defects you can trace and costs the code imposes on its maintainer
 - Quote any documented repository convention the diff breaks. Flag temporary plan references in committed prose; stable ADR and standards references are fine.
 - Use severity `pre_existing` when the diff exposes a defect it did not introduce.
 
+### Engineering & Quality Rules
+
+For each finding from these rules, name the changed code it depends on and trace a concrete failure or maintenance cost. Use the diff, surrounding code, tests, and documented repository rules as evidence. Do not flag prose, style, or an API name alone.
+
+1. **Fix root causes, not symptoms.** Flag a changed workaround that hides an ownership, ordering, or state mismatch without fixing it. For example, show when `setTimeout`, `requestAnimationFrame`, or `requestIdleCallback` leaves the original problem reachable.
+2. **Respect architectural boundaries.** Name the import or dependency the diff adds and the established boundary it breaks, such as between main and renderer or server and client. Point to the allowed interface.
+3. **Use approved framework abstractions.** When changed product code bypasses an established abstraction, name the guarantee it loses. For example, flag raw `useEffect` when it bypasses the repository's state or lifecycle API, not when a core framework API explicitly needs it.
+4. **Keep comments minimal.** Prefer code that states the contract through names, types, tests, or lint rules. If a comment justifies a workaround, a skipped case, or a “do not touch” constraint, flag the underlying changed code only if it has a concrete failure or cost; do not ask to reword or delete the comment as a finding.
+5. **Do not copy tech debt.** Flag the changed code that repeats a known workaround or deprecated pattern and show the cost it carries forward. When proposing a fix, include nearby occurrences only if cleaning them up is safe and part of the same fix.
+6. **Make recurring fixes deterministic.** When changed code leaves a known, repeatable mistake possible, point to the affected path and suggest a lint rule with an actionable root-cause message, a type constraint, or an automated regression test instead of more prose.
+7. **Verify behavior at runtime.** Authors should run the application and exercise the changed behavior from the user's perspective before finishing, using available CLIs or debugging tools. In review, name a runtime assumption made by the changed code and a concrete scenario where it can fail; do not infer whether the author ran it.
+8. **Provide verification artifacts.** Authors should show concrete evidence alongside the diff, such as test output, screenshots, recordings, or state-transition diagrams. In review, flag only a concrete gap visible in the code or tests: name the changed behavior and what existing assertions or checks fail to demonstrate. Do not look for PR descriptions or external artifacts, or flag their absence.
+9. **Check system invariants.** For changed complex flows or UI state, name the invariant and the reachable edge case or transition that existing tests miss. Suggest an automated check suited to it, such as a property-based test or a model/state test, rather than another happy-path test.
+
 ### Judgment calls
 
 Name the concrete maintenance cost of each finding. Identify these patterns in the diff, not from history:
