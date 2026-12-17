@@ -344,6 +344,28 @@ def test_claude_finder_uses_only_its_daemon_definition_guide_and_output_contract
     assert system.strip() == (
         f"{body.strip()}\n\n{guide_sections[role.title()]}\n\n{contract.read_text().strip()}"
     )
+    engineering_rules = "### Engineering & Quality Rules"
+    assert (engineering_rules in system) == (role == "code")
+    if role == "code":
+        rules = system.split(engineering_rules, 1)[1].split("### Judgment calls", 1)[0]
+        assert "name the changed code it depends on" in rules
+        assert "Do not flag prose, style, or an API name alone." in rules
+        assert "Do not look for PR descriptions or external artifacts" in rules
+        for number, topic in enumerate(
+            (
+                "Fix root causes, not symptoms.",
+                "Respect architectural boundaries.",
+                "Use approved framework abstractions.",
+                "Keep comments minimal.",
+                "Do not copy tech debt.",
+                "Make recurring fixes deterministic.",
+                "Verify behavior at runtime.",
+                "Provide verification artifacts.",
+                "Check system invariants.",
+            ),
+            start=1,
+        ):
+            assert f"{number}. **{topic}**" in rules
 
 
 def test_definition_file_replaces_a_directory_left_at_its_path(tmp_path):
