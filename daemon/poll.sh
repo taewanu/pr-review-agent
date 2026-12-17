@@ -12,16 +12,8 @@ if PAUSE_UNTIL="$(session_pause_active)"; then
   exit 0
 fi
 
-for cmd in gh jq python3 openssl curl; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    log_err "missing '$cmd' on PATH"
-    exit 1
-  fi
-done
-if [[ ! -r "$APP_KEY_PATH" ]]; then
-  log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
-  exit 1
-fi
+require_commands gh jq python3 openssl curl || exit 1
+require_app_key || exit 1
 
 CONFIG_ERR="$(mktemp -t pr-review-poll-config.XXXXXX)"
 CYCLE_OUTCOME_DIR="$(mktemp -d -t pr-review-cycle.XXXXXX)"

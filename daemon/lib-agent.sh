@@ -126,6 +126,13 @@ write_run_file() {
 # Older Claude versions ignore the network allowlist and wait for approval nobody can give.
 CLAUDE_MIN_VERSION=2.1.281
 
+require_review_harness() {
+  case "$1" in
+    claude) require_claude_version || return 1 ;;
+    codex) require_real_codex || return 1 ;;
+  esac
+}
+
 require_claude_version() {
   local have
   have="$(claude --version 2>/dev/null)" || have=""

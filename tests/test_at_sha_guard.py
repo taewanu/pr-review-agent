@@ -55,7 +55,7 @@ def test_an_uppercase_or_overlong_sha_is_rejected():
 def test_the_guard_matches_the_script():
     """The lifted pattern must stay identical to the one review-pr.sh runs."""
     source = subprocess.run(
-        ["grep", "-c", r"\^\[0-9a-f\]{40}\$", "daemon/review-pr.sh"],
+        ["grep", "-c", r"\^\[0-9a-f\]{40}\$", "daemon/review-stage-init.sh"],
         capture_output=True,
         text=True,
     )

@@ -1,0 +1,170 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154
+
+# Line-numbered diff for the agents; anchoring still uses the raw diff.
+python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
+
+route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin <<<"$meta")"
+PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
+PR_RISKY="$(jq -r '.risky' <<<"$route")"
+CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
+RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
+RUN_SECURITY_FINDER="$(jq -r '.run_security_finder' <<<"$route")"
+log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER"
+if [[ "$PR_KIND" == tidying ]]; then
+  ROUTE_VERDICT="prose-only"
+else
+  ROUTE_VERDICT="behaviour"
+fi
+
+# Use parallel arrays to keep finder payloads index-aligned on Bash 3.2.
+LENS_LABELS=(code intent)
+LENS_RAW_FILES=(
+  "$RAW_FILE"
+  ".pr-review-raw-intent.txt"
+)
+if [[ "$RUN_INTENT_FINDER" == true ]]; then
+  INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
+  INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
+  LENS_RAW_FILES[1]="$INTENT_DIR/${LENS_RAW_FILES[1]}"
+  build_intent_file
+else
+  LENS_LABELS=(code)
+  LENS_RAW_FILES=("$RAW_FILE")
+  log_info "intent role skipped: no description and no linked issue"
+fi
+if [[ "$RUN_SECURITY_FINDER" == true ]]; then
+  LENS_LABELS+=(security)
+  LENS_RAW_FILES+=("$CODE_DIR/.pr-review-raw-security.txt")
+fi
+
+AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"
+
+GUIDANCE_BASENAME=".pr-review-guidance.json"
+if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+  python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
+  >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
+  rm -f "$SCRATCH/$GUIDANCE_BASENAME"
+  GUIDANCE_BASENAME=""
+fi
+
+# Post (or reuse) status before the review so the author can see its scope.
+STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
+STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
+if [[ $diff_scoped -eq 1 ]]; then
+  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "$LAST_SHA" "$HEAD_OID" "$BASE_REF")"
+else
+  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "" "$HEAD_OID" "$BASE_REF")"
+fi
+if [[ $DRY_RUN -eq 0 ]]; then
+  STATUS_COMMENT_ID="$(find_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")"
+  if [[ -n "$STATUS_COMMENT_ID" ]]; then
+    STATUS_TRAIL_PRIOR="$(status_comment_body "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" |
+      python3 "$SCRIPT_DIR/status_trail.py" 2>/dev/null || true)"
+  fi
+
+  # Do not add this SHA to the trail until the review is complete.
+  reviewing_body="$(render_status_comment \
+    "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
+      "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
+    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR")"
+  if [[ -n "$STATUS_COMMENT_ID" ]]; then
+    edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewing_body"
+    log_info "status comment reused (${STATUS_COMMENT_ID})"
+  else
+    STATUS_COMMENT_ID="$(post_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$reviewing_body")"
+    if [[ -n "$STATUS_COMMENT_ID" ]]; then
+      log_info "status comment posted (${STATUS_COMMENT_ID})"
+    else
+      log_info "status comment unavailable (non-fatal)"
+    fi
+  fi
+
+  check_details_url=""
+  [[ -n "$STATUS_COMMENT_ID" ]] && check_details_url="${PR_URL}#issuecomment-${STATUS_COMMENT_ID}"
+  CHECK_RUN_ID="$(start_check_run "$BASE_OWNER" "$BASE_REPO" "$HEAD_OID" "$check_details_url")"
+  if [[ -n "$CHECK_RUN_ID" ]]; then
+    log_info "check run started (${CHECK_RUN_ID})"
+  else
+    log_info "check run unavailable (non-fatal)"
+  fi
+fi
+
+# Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
+REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
+
+CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
+[[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
+
+log_info "model: ${REVIEW_MODEL}"
+REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
+log_info "effort: ${REVIEW_EFFORT}"
+
+role_count="${#LENS_LABELS[@]}"
+roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
+log_step "review: running roles ${roles_list%, }"
+code_council="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" "$CODE_FINDER_MODELS" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+code_member_count=0
+merge_harness="$REVIEW_HARNESS"
+role_args=()
+for role_i in "${!LENS_LABELS[@]}"; do
+  role_label="${LENS_LABELS[$role_i]}"
+  role_dir="$SCRATCH"
+  [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
+  role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
+  role_raw="${LENS_RAW_FILES[$role_i]}"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" >"$role_prompt"
+  if [[ "$role_label" != code ]]; then
+    role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
+    continue
+  fi
+  member=0
+  while IFS=: read -r member_harness member_model; do
+    member=$((member + 1))
+    code_member_count="$member"
+    phase=code
+    member_raw="$role_raw"
+    if ((member > 1)); then
+      phase="code-$member"
+      member_raw="${role_raw%/*}/.pr-review-raw-$phase.txt"
+      LENS_RAW_FILES+=("$member_raw")
+    fi
+    if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
+      case "$member_harness" in
+        claude) require_claude_version ;;
+        codex) require_real_codex ;;
+        agy)
+          command -v agy >/dev/null 2>&1 || {
+            log_err "Code Finder council requires 'agy' on PATH"; exit 1
+          }
+          ;;
+      esac
+    fi
+    [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
+    log_info "Code Finder ($phase): $member_harness:$member_model"
+    role_args+=("$phase" "$role_prompt" "$member_raw" review-agent-code "$member_harness" "$member_model")
+  done <<<"$code_council"
+done
+role_count="${#LENS_RAW_FILES[@]}"
+review_rc=0
+(
+  cd "$SCRATCH" || exit 1
+  run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
+) || review_rc=$?
+
+# Preserve only accounting sidecars from the Intent finder in the clone.
+if [[ -n "$INTENT_DIR" ]]; then
+  for artifact in "${LENS_RAW_FILES[1]}.cost" "${LENS_RAW_FILES[1]}.tokens"; do
+    [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
+  done
+fi
+role_i=0
+while [[ "$role_i" -lt "$role_count" ]]; do
+  # A failed agent may leave no payload; the merge tolerates an empty file, not a missing path.
+  [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
+  role_i=$((role_i + 1))
+done

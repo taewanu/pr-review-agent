@@ -19,6 +19,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from review_script_fixture import review_script_text
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "daemon" / "lib.sh"
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
@@ -161,7 +163,7 @@ def test_both_scripts_name_the_model_in_the_log():
     # reads like a review. Resolving the right value is only half of it; the run
     # has to say which model it used, or the next drift is silent too.
     for script in (REVIEW_PR, REPLY_PR):
-        assert 'log_info "model: ${REVIEW_MODEL}"' in script.read_text(), (
+        assert 'log_info "model: ${REVIEW_MODEL}"' in review_script_text(script), (
             f"{script.name}: resolves REVIEW_MODEL without logging it"
         )
 
@@ -214,6 +216,6 @@ def test_effort_template_default_matches_the_code_default():
 
 def test_both_scripts_name_the_effort_in_the_log():
     for script in (REVIEW_PR, REPLY_PR):
-        assert 'log_info "effort: ${REVIEW_EFFORT}"' in script.read_text(), (
+        assert 'log_info "effort: ${REVIEW_EFFORT}"' in review_script_text(script), (
             f"{script.name}: resolves REVIEW_EFFORT without logging it"
         )

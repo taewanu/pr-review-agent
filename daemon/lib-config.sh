@@ -1,5 +1,15 @@
 # shellcheck shell=bash
 
+require_commands() {
+  local cmd
+  for cmd in "$@"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      log_err "missing '$cmd' on PATH"
+      return 1
+    fi
+  done
+}
+
 # Parse .env as data rather than sourcing it, so a setting cannot run code.
 # Subprocesses see only settings the shell resolves and exports.
 resolve_tunable() {

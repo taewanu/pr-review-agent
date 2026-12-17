@@ -28,6 +28,7 @@ from agent_fixture import (
     run_agent,
     run_agent_calls,
 )
+from review_script_fixture import review_script_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS = REPO_ROOT / ".claude" / "agents"
@@ -379,7 +380,7 @@ def test_every_call_site_goes_through_run_agent():
     # A bare claude call would skip the model pin and the flags above.
     for script in (REVIEW_PR, REPLY_PR):
         assert run_agent_calls(script), f"{script.name} has no run_agent call"
-        text = re.sub(r"\\\n\s*", " ", script.read_text())
+        text = re.sub(r"\\\n\s*", " ", review_script_text(script))
         bare = re.findall(r"(?m)^\s*(?:run_with_timeout\s+\S+\s+)?claude\s.*$", text)
         assert not bare, f"{script.name} calls claude directly: {bare}"
 

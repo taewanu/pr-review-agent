@@ -10,21 +10,10 @@ REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
 log_info "harness: ${REVIEW_HARNESS}"
 
-for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    log_err "missing '$cmd' on PATH"
-    exit 1
-  fi
-done
-case "$REVIEW_HARNESS" in
-  claude) require_claude_version || exit 1 ;;
-  codex) require_real_codex || exit 1 ;;
-esac
+require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
+require_review_harness "$REVIEW_HARNESS" || exit 1
 # The App key substitutes for gh auth login. No footer means no App-owner probe.
-if [[ ! -r "$APP_KEY_PATH" ]]; then
-  log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
-  exit 1
-fi
+require_app_key || exit 1
 
 KEEP_SCRATCH=0
 APP_ID=""
