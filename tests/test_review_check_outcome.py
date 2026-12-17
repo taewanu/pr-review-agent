@@ -66,6 +66,7 @@ if [[ "$scenario" == code-only ]]; then
 fi
 NUMBERED_BASENAME=diff DIFF_FILE="$SCRATCH/diff"
 INTENT_BASENAME=intent-input INTENT_FILE="$SCRATCH/$INTENT_BASENAME"
+GUIDANCE_BASENAME=""
 AUTHOR_FILE="$SCRATCH/author" EXTRACT_ERR="$SCRATCH/merge.err"
 EDIT_RAW_FILE="$SCRATCH/edit.raw" EDIT_ERR="$SCRATCH/edit.err"
 PAYLOAD_FILE="$SCRATCH/payload" ANCHOR_OUT="$SCRATCH/anchor.out"
