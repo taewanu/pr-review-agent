@@ -937,7 +937,7 @@ log_step "merging role findings"
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
 if ((CODE_FINDER_MODELS > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
-  merge_args+=(--defer-gates)
+  merge_args+=(--defer-cap)
 fi
 merge_role_payloads "$merge_harness" "$AUTHOR_FILE" "$EXTRACT_ERR" \
   "${merge_args[@]}" || merge_rc=$?
@@ -968,7 +968,7 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # posts the merged, gated draft directly.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
 if ((${CODE_FINDER_MODELS:-1} > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
-  EDIT_ARGS+=(--gate-candidates)
+  EDIT_ARGS+=(--cap-findings)
 fi
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   if [[ -z "$INTENT_DIR" ]]; then

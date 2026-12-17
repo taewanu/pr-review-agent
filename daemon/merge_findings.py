@@ -122,7 +122,7 @@ def _merge_summaries(summaries: list[str]) -> str:
 _SEVERITY_RANK = {"important": 0, "nit": 1, "pre_existing": 2}
 
 
-def _truncate_to_cap(payload: ReviewPayload) -> int:
+def truncate_to_cap(payload: ReviewPayload) -> int:
     """Keep the top max_findings() findings when the merged set exceeds
     the cap, instead of hard-failing the way extract_json.enforce_cap does for
     a single payload. The cap was sized for one generator; a union of up
@@ -161,11 +161,6 @@ def _truncate_to_cap(payload: ReviewPayload) -> int:
     return dropped
 
 
-def gate_candidates(payload: ReviewPayload) -> int:
-    extract_json._drop_low_confidence(payload)
-    return _truncate_to_cap(payload)
-
-
 def merge(
     raws: list[str],
     *,
@@ -173,7 +168,7 @@ def merge(
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
     require_all: bool = False,
-    defer_gates: bool = False,
+    defer_cap: bool = False,
 ) -> ReviewPayload:
     """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
 
@@ -236,8 +231,9 @@ def merge(
         summary=_merge_summaries([p.summary for p in payloads]),
         comments=[c for p in payloads for c in p.comments],
     )
-    if not defer_gates:
-        gate_candidates(merged)
+    extract_json._drop_low_confidence(merged)
+    if not defer_cap:
+        truncate_to_cap(merged)
     return merged
 
 
@@ -260,8 +256,8 @@ def main() -> int:
     failure category for review-pr.sh's log_failure routing (ADR 0005)."""
     argv = sys.argv[1:]
     require_all = "--require-all" in argv
-    defer_gates = "--defer-gates" in argv
-    argv = [arg for arg in argv if arg not in ("--require-all", "--defer-gates")]
+    defer_cap = "--defer-cap" in argv
+    argv = [arg for arg in argv if arg not in ("--require-all", "--defer-cap")]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -289,7 +285,7 @@ def main() -> int:
             labels=labels,
             session_limit_probe=probe_text,
             require_all=require_all,
-            defer_gates=defer_gates,
+            defer_cap=defer_cap,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)

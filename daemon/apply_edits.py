@@ -259,9 +259,9 @@ def main() -> int:
         help="findings dropped by merge_findings.py's cap truncation (ADR 0023)",
     )
     parser.add_argument(
-        "--gate-candidates",
+        "--cap-findings",
         action="store_true",
-        help="apply the confidence and findings cap deferred for the Code Finder council",
+        help="apply the findings cap deferred for the Code Finder council",
     )
     parser.add_argument(
         "--on-editor-error",
@@ -279,9 +279,9 @@ def main() -> int:
 
     def emit(payload: dict) -> int:
         truncated = args.truncated_count
-        if args.gate_candidates:
+        if args.cap_findings:
             candidates = merge_findings.ReviewPayload.model_validate(payload)
-            truncated += merge_findings.gate_candidates(candidates)
+            truncated += merge_findings.truncate_to_cap(candidates)
             payload = candidates.model_dump()
         payload = append_truncation_note(payload, truncated)
         print(json.dumps(payload))

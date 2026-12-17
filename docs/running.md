@@ -60,7 +60,7 @@ For each remaining PR, the daemon:
 
 1. Makes a per-PR clone.
 2. Runs the Code Finder on one model for a tidying PR or two distinct models for a behavior change or mixed PR. Risk does not add Code Finder models. Each model independently reviews the same diff and base-revision guidance, alongside any other selected Finders.
-3. Sends council findings, including duplicates, to one Code Verifier session without model attribution. The Verifier judges duplicates within each Finder type. The confidence threshold and findings cap still apply before posting, after verification for a two-model council.
+3. Filters low-confidence findings, then sends the remaining council findings, including duplicates, to one Code Verifier session without model attribution. The Verifier judges duplicates within each Finder type. For a two-model council, the findings cap applies after verification.
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
 

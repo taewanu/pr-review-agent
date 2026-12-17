@@ -50,9 +50,9 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
                 {
                     "summary": "Second model's summary.",
                     "comments": [
-                        {**original, "finder": "model-two"},
+                        {**original, "finder": "model-two", "confidence": 85},
+                        {**original, "confidence": 40},
                         {**original, "line": 43, "confidence": 75, "body": "Another bug."},
-                        {**original, "line": 44, "confidence": 10, "body": "Lower confidence."},
                     ],
                 }
             )
@@ -63,7 +63,7 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
                     "summary": "Verified findings.",
                     "decisions": [
                         {"index": index, "action": "drop" if index == 1 else "keep"}
-                        for index in range(4)
+                        for index in range(3)
                     ],
                 }
             )
@@ -209,7 +209,9 @@ def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, 
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_code_council_reaches_one_blind_verifier_before_gating(tmp_path, harness):
+def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_capping(
+    tmp_path, harness
+):
     result = _run_review(tmp_path, harness, "council")
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls").read_text().splitlines()
@@ -222,9 +224,10 @@ def test_code_council_reaches_one_blind_verifier_before_gating(tmp_path, harness
     candidates = json.loads(
         prompt.split("=== CANDIDATE FINDINGS (keep or drop only) ===\n")[1].split("\n\n===")[0]
     )["comments"]
-    assert [c["finder"] for c in candidates] == ["code"] * 4
+    assert [c["finder"] for c in candidates] == ["code"] * 3
     assert candidates[0]["body"] == candidates[1]["body"]
-    assert [c["line"] for c in candidates] == [42, 42, 43, 44]
+    assert [c["line"] for c in candidates] == [42, 42, 43]
+    assert [c["confidence"] for c in candidates] == [100, 85, 75]
     payload = json.loads((tmp_path / "payload").read_text())
     assert [c["line"] for c in payload["comments"]] == [42]
     assert "1 additional finding omitted" in payload["summary"]
