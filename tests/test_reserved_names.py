@@ -131,7 +131,7 @@ def test_each_script_clears_the_prefix_before_its_first_write(script):
     # Nothing but git writes into the clone before this line, so it is the one
     # point where every reserved name is still the PR's.
     assert re.search(
-        r'git checkout --quiet --detach "\$HEAD_OID"\n\)\nclear_reserved_names "\$SCRATCH"\n',
+        r'\ncheckout_pr_head "\$SCRATCH" [^\n]+\nclear_reserved_names "\$SCRATCH"\n',
         review_script_text(script),
     ), f"{script.name}: clear_reserved_names must directly follow the checkout"
 
