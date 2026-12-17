@@ -618,6 +618,10 @@ _FAN_OUT = (
 def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_role(base):
     clone = base / "clone"
     clone.mkdir()
+    guide = REPO_ROOT / "docs" / "review-guide.md"
+    planted_guide = clone / guide.relative_to(REPO_ROOT)
+    planted_guide.parent.mkdir()
+    planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
     args = _write_roles(clone, ("code", "intent"))
     result = _bash(
         base,
@@ -634,7 +638,14 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
         c["stdin"].split()[0]: _config(c["argv"])["developer_instructions"].strip()
         for c in _calls(base)
     }
-    assert systems == {role: _body(f"review-agent-{role}").strip() for role in ("code", "intent")}
+    guide_sections = {
+        section.splitlines()[0]: f"## {section.strip()}"
+        for section in guide.read_text().split("\n## ")[1:]
+    }
+    assert systems == {
+        role: f"{_body(f'review-agent-{role}').strip()}\n\n{guide_sections[role.title()]}"
+        for role in ("code", "intent")
+    }
     # Every slot is back in the pool once the fan-out returns.
     assert not list((base / "state").glob("claude-slot-*.lock"))
 
