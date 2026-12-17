@@ -77,24 +77,22 @@ if [[ $DRY_RUN -eq 0 ]]; then
   log_step "rendering status index"
   index_threads_file="$SCRATCH/.pr-review-index-threads.json"
   index_block=""
-  # An advisory finding cannot block: without a thread, the author cannot resolve it.
-  open_findings=0
-  if fetch_open_review_threads "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" >"$index_threads_file"; then
+  if fetch_open_review_threads "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" >"$index_threads_file" &&
+    open_findings="$(count_open_findings "$index_threads_file" "$PRA_BOT_LOGIN_GQL")"; then
+    review_state="$(review_state_for_open_threads "$open_findings")"
     index_block="$(python3 "$SCRIPT_DIR/findings_index.py" \
       --threads "$index_threads_file" --operator "$PRA_BOT_LOGIN_GQL" \
       --advisory "$advisory_count" --review-url "$review_url" \
       --summary-file "$SUMMARY_FILE" \
       ${delta_args[@]+"${delta_args[@]}"} 2>/dev/null || true)"
-    open_findings="$(count_open_findings "$index_threads_file" "$PRA_BOT_LOGIN_GQL")"
   else
-    log_info "thread fetch for status index failed (non-fatal)"
-    open_findings=$threaded_count
+    log_info "could not verify open review threads (non-fatal)"
+    review_state=threads_unavailable
   fi
   status_trail_block="$(printf '%s' "$STATUS_TRAIL_PRIOR" |
     python3 "$SCRIPT_DIR/status_trail.py" \
       --add-sha "${HEAD_OID:0:7}" --add-time "$(date -u +'%Y-%m-%d %H:%M UTC')" \
       2>/dev/null || true)"
-  review_state="$(review_state_for_open_threads "${open_findings:-0}")"
   reviewed_body="$(render_status_comment \
     "$(render_status_headline "$PRA_BOT_LOGIN_GQL" "$review_state" \
       "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
