@@ -92,7 +92,6 @@ export function useSetup() {
   const save = async (probe: boolean) => {
     let args: string[];
     try {
-      if (configuration.error) throw new Error(configuration.error);
       args = saveArguments(
         {
           ...settings,
