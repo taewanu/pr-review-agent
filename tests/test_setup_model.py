@@ -1177,7 +1177,8 @@ def test_setup_restart_discards_ordered_council_draft_and_starts_from_first_prom
     assert dotenv.read_bytes() == ENV_BODY.encode()
 
 
-def test_setup_signal_during_final_write_does_not_leave_resume_draft(base):
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_setup_signal_around_final_replace_keeps_draft_only_if_unwritten(base, when):
     dotenv = _dotenv(base)
     env = _env(base)
     stopped = _run(base, [], dotenv, env, stdin="claude\nsaved-model\nmedium\n")
@@ -1186,8 +1187,9 @@ def test_setup_signal_during_final_write_does_not_leave_resume_draft(base):
 
     fake_mv = base / "fakebin" / "mv"
     fake_mv.write_text(
-        '#!/bin/bash\n/bin/mv "$@" || exit $?\n'
-        'if [[ "${@: -1}" == "$TEST_DOTENV" ]]; then kill -TERM "$WIZARD_PID"; fi\n'
+        '#!/bin/bash\n[[ "${@: -1}" == "$TEST_DOTENV" ]] || exec /bin/mv "$@"\n'
+        'if [[ "$TEST_SIGNAL_WHEN" == before ]]; then kill -TERM "$WIZARD_PID"; exit 143; fi\n'
+        '/bin/mv "$@" && kill -TERM "$WIZARD_PID"\n'
     )
     fake_mv.chmod(0o755)
     result = subprocess.run(
@@ -1202,13 +1204,24 @@ def test_setup_signal_during_final_write_does_not_leave_resume_draft(base):
         input="resume\nskip\ndone\n",
         capture_output=True,
         text=True,
-        env={**env, "TEST_DOTENV": str(dotenv)},
+        env={**env, "TEST_DOTENV": str(dotenv), "TEST_SIGNAL_WHEN": when},
         timeout=30,
     )
     assert result.returncode == 143, result.stderr
-    assert "REVIEW_MODEL=saved-model" in dotenv.read_text()
-    assert "Setup progress saved." not in result.stderr
-    assert not draft.exists()
+    if when == "after":
+        assert "REVIEW_MODEL=saved-model" in dotenv.read_text()
+        assert "Setup progress saved." not in result.stderr
+        assert not draft.exists()
+    else:
+        assert dotenv.read_bytes() == ENV_BODY.encode()
+        assert "Setup progress saved." in result.stderr
+        saved = json.loads(draft.read_text())
+        assert saved["test"] == "skip"
+        assert saved["stage"] == "confirmed"
+        resumed = _run(base, [], dotenv, env, stdin="resume\n")
+        assert resumed.returncode == 0, resumed.stderr
+        assert "REVIEW_MODEL=saved-model" in resumed.stdout
+        assert not draft.exists()
 
 
 @pytest.mark.parametrize("separator", [", ", ",\t"])

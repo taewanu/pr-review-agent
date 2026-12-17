@@ -147,6 +147,14 @@ save_progress() (
   return 1
 )
 
+settings_are_written() {
+  local setting line
+  for setting in "$@"; do
+    line="$(grep -m1 "^${setting%%=*}=" "$DOTENV" 2>/dev/null)" || return 1
+    [[ "${line%$'\r'}" == "$setting" ]] || return 1
+  done
+}
+
 cleanup() {
   local rc="$1"
   if [[ -n "$picker_tty" ]]; then
@@ -154,7 +162,7 @@ cleanup() {
     clear_picker
   fi
   if [[ -n "$resume_file" ]] && ((rc == 130 || rc == 143 || rc == TIMEOUT_EXIT)); then
-    if ((writing_settings)); then
+    if ((writing_settings)) && settings_are_written "${settings[@]}"; then
       remove_progress
     elif [[ -n "$saved_cli" ]] && ! save_progress; then
       log_err 'could not save setup progress'
