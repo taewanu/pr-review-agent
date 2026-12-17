@@ -91,3 +91,15 @@ def test_feed_cannot_be_a_symlink(tmp_path):
         check=True,
     )
     assert target.read_text() == "original"
+
+
+def test_run_identity_works_without_bash4_special_variables():
+    stage = (ROOT / "daemon/review-stage-init.sh").read_text()
+    assignment = next(line for line in stage.splitlines() if line.startswith("_LOG_UI_RUN="))
+    result = subprocess.run(
+        ["bash", "-uc", f'unset BASHPID; {assignment}; printf "%s" "$_LOG_UI_RUN"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.isdecimal()

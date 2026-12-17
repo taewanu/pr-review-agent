@@ -83,7 +83,7 @@ BASE_OWNER="${BASH_REMATCH[1]}"
 BASE_REPO="${BASH_REMATCH[2]}"
 PR_NUMBER="${BASH_REMATCH[3]}"
 _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
-_LOG_UI_RUN="$BASHPID"
+_LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"
 trap 'ui_event review-end --code "$?"' EXIT
 
