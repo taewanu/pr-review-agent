@@ -650,6 +650,8 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
     planted_guide = clone / guide.relative_to(REPO_ROOT)
     planted_guide.parent.mkdir()
     planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
+    contract = guide.with_name("finder-output.md")
+    (planted_guide.parent / contract.name).write_text("PLANTED OUTPUT CONTRACT\n")
     args = _write_roles(clone, ("code", "intent", "security"))
     result = _bash(
         base,
@@ -672,7 +674,10 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
         for section in guide.read_text().split("\n## ")[1:]
     }
     assert systems == {
-        role: f"{_body(f'review-agent-{role}').strip()}\n\n{guide_sections[role.title()]}"
+        role: (
+            f"{_body(f'review-agent-{role}').strip()}\n\n{guide_sections[role.title()]}"
+            f"\n\n{contract.read_text().strip()}"
+        )
         for role in ("code", "intent", "security")
     }
     # Every slot is back in the pool once the fan-out returns.

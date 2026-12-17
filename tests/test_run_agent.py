@@ -319,7 +319,7 @@ def test_read_only_system_prompt_is_the_daemon_definitions_body(tmp_path, script
 
 
 @pytest.mark.parametrize("role", ["code", "intent", "security"])
-def test_claude_finder_uses_only_its_daemon_definition_and_guide_section(tmp_path, role):
+def test_claude_finder_uses_only_its_daemon_definition_guide_and_output_contract(tmp_path, role):
     agent = f"review-agent-{role}"
     clone = clone_dir(tmp_path)
     planted = clone / ".claude" / "agents" / f"{agent}.md"
@@ -329,6 +329,8 @@ def test_claude_finder_uses_only_its_daemon_definition_and_guide_section(tmp_pat
     planted_guide = clone / guide.relative_to(REPO_ROOT)
     planted_guide.parent.mkdir()
     planted_guide.write_text("## Code\n\nPLANTED CODE GUIDE\n\n## Intent\n\nPLANTED INTENT GUIDE\n")
+    contract = guide.with_name("finder-output.md")
+    (planted_guide.parent / contract.name).write_text("PLANTED OUTPUT CONTRACT\n")
 
     run = run_agent(tmp_path, "read-only", agent=agent)
     assert run.rc == 0, run.stderr
@@ -338,7 +340,9 @@ def test_claude_finder_uses_only_its_daemon_definition_and_guide_section(tmp_pat
         for section in guide.read_text().split("\n## ")[1:]
     }
     _, body = _definition(AGENTS / f"{agent}.md")
-    assert system.strip() == f"{body.strip()}\n\n{guide_sections[role.title()]}"
+    assert system.strip() == (
+        f"{body.strip()}\n\n{guide_sections[role.title()]}\n\n{contract.read_text().strip()}"
+    )
 
 
 def test_definition_file_replaces_a_directory_left_at_its_path(tmp_path):

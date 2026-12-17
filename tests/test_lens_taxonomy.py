@@ -1,10 +1,8 @@
 """Every role prompt must spell out the taxonomy it is required to emit.
 
-An agent's body is its entire system prompt (ADR 0038's direct dispatch):
-review-pr.sh strips the yaml header and appends the rest, with no includes and
-no file resolution. So "identical to `review-agent-code`" and "per ADR 0002"
-both resolve to nothing at runtime, and a role carrying only those pointers has
-never been shown its legal values.
+The daemon appends the shared Finder output contract at launch. Pointers to
+another agent or an ADR still resolve to nothing at runtime, so the included
+contract must spell out the legal values.
 
 Four lenses carried exactly that. Dogfooding sounds-abroad#294 caught the
 correctness lens emitting `type: "correctness"`, its own label, on all four of
@@ -22,6 +20,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
 AGENTS = REPO_ROOT / ".claude" / "agents"
+CONTRACT = REPO_ROOT / "docs" / "finder-output.md"
 
 # ADR 0002. Kept as literals rather than imported from extract_json.py: the point
 # is that the prompt and the schema agree, so reading both from one source would
@@ -39,18 +38,16 @@ def _lens_labels() -> list[str]:
     return labels
 
 
-def test_every_lens_prompt_spells_out_every_severity():
-    for label in _lens_labels():
-        prompt = (AGENTS / f"review-agent-{label}.md").read_text()
-        missing = [v for v in SEVERITIES if f"`{v}`" not in prompt]
-        assert not missing, f"{label} lens never spells out severity {missing}"
+def test_shared_finder_contract_spells_out_every_severity():
+    prompt = CONTRACT.read_text()
+    missing = [v for v in SEVERITIES if f"`{v}`" not in prompt]
+    assert not missing, f"Finder contract never spells out severity {missing}"
 
 
-def test_every_lens_prompt_spells_out_every_type():
-    for label in _lens_labels():
-        prompt = (AGENTS / f"review-agent-{label}.md").read_text()
-        missing = [v for v in TYPES if f"`{v}`" not in prompt]
-        assert not missing, f"{label} lens never spells out type {missing}"
+def test_shared_finder_contract_spells_out_every_type():
+    prompt = CONTRACT.read_text()
+    missing = [v for v in TYPES if f"`{v}`" not in prompt]
+    assert not missing, f"Finder contract never spells out type {missing}"
 
 
 def test_no_lens_prompt_defers_its_contract_to_another_prompt():

@@ -301,12 +301,9 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
     assert "code_models=2" in risky[0] and "code_models=2" in ordinary[0]
 
 
-def test_intent_agent_forbids_the_other_types():
-    agent = (AGENTS / "review-agent-intent.md").read_text()
-    assert 'type="intent"' in agent, "the intent agent does not pin its type"
-    assert 'severity="pre_existing"' in agent, (
-        "the intent agent does not forbid pre_existing, which the pipeline drops"
-    )
+def test_shared_contract_restricts_intent_type_and_severity():
+    contract = (REPO_ROOT / "docs" / "finder-output.md").read_text()
+    assert "| Intent | `intent` | `important`, `nit` |" in contract
 
 
 def test_intent_file_carries_the_commit_messages_rung():

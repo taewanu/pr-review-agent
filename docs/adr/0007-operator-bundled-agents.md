@@ -5,7 +5,7 @@ Status: Accepted. Amended 2026-11-12: the daemon no longer copies its definition
 
 ## Context
 
-The [default review guide](../review-guide.md) follows the same trust boundary as the agent definitions. The daemon adds the matching section to the Code and Intent Finder prompts before passing them to Claude or Codex. Neither Finder loads the guide from the PR clone.
+The [default review guide](../review-guide.md) and [shared Finder output contract](../finder-output.md) follow the same trust boundary as the agent definitions. The daemon appends the matching guide section and the full contract to each Finder's system prompt before launching Claude or Codex. It does not read either file from the PR clone and does not launch a Finder if the bundled contract is missing, unreadable, or empty.
 
 The Finder isolation change (#349) supersedes the `--agents` dispatch described above. Both harnesses launch the Finders directly with their rendered system prompts.
 
