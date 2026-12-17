@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="352" height="108" viewBox="0 0 352 108" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="376" height="108" viewBox="0 0 376 108" role="img" aria-labelledby="title">
   <title id="title">Gandalf faces the fiery Balrog on the bridge</title>
-  <rect width="352" height="108" rx="6" fill="#161b22"/>
-  <g font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">
-    <text x="8" y="18">     /\         <tspan fill="#7ee787">*</tspan>            <tspan fill="#ffa657">/\     /\</tspan></text>
-    <text x="8" y="31">    /__\        <tspan fill="#7ee787">+</tspan>         <tspan fill="#ffa657">___/  \_M_/  \___</tspan></text>
-    <text x="8" y="44">   ( o&gt; )       <tspan fill="#7ee787">|</tspan>        <tspan fill="#ffa657">/ _/\/\ (v v) /\/\_\</tspan></text>
-    <text x="8" y="57">   /|~~|\_______<tspan fill="#7ee787">|</tspan>        <tspan fill="#ffa657">\/      \_V_/     \/</tspan></text>
-    <text x="8" y="70">  /_|__|_\      <tspan fill="#7ee787">|</tspan>             <tspan fill="#ffa657">: /###\ :</tspan></text>
-    <text x="8" y="83">    /  \        <tspan fill="#7ee787">|</tspan>          <tspan fill="#ffa657">. : /#/#\#\ : .</tspan></text>
+  <rect width="376" height="108" rx="6" fill="#161b22"/>
+  <g font-family="monospace" font-size="13" fill="#e6edf3">
+    <text x="8" y="18">&#160;&#160;&#160;&#160;&#160;/\&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#7ee787">*</tspan>&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#ffa657">/\&#160;&#160;&#160;&#160;&#160;/\</tspan></text>
+    <text x="8" y="31">&#160;&#160;&#160;&#160;/__\&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#7ee787">+</tspan>&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#ffa657">___/&#160;&#160;\_M_/&#160;&#160;\___</tspan></text>
+    <text x="8" y="44">&#160;&#160;&#160;( o&gt; )&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#7ee787">|</tspan>&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#ffa657">/ _/\/\ (v v) /\/\_\</tspan></text>
+    <text x="8" y="57">&#160;&#160;&#160;/|~~|\_______<tspan fill="#7ee787">|</tspan>&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#ffa657">\/&#160;&#160;&#160;&#160;&#160;&#160;\_V_/&#160;&#160;&#160;&#160;&#160;\/</tspan></text>
+    <text x="8" y="70">&#160;&#160;/_|__|_\&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#7ee787">|</tspan>&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#ffa657">: /###\ :</tspan></text>
+    <text x="8" y="83">&#160;&#160;&#160;&#160;/&#160;&#160;\&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#7ee787">|</tspan>&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#ffa657">. : /#/#\#\ : .</tspan></text>
     <text x="8" y="96" fill="#8b949e">==========\_____|___________/==============</text>
   </g>
 </svg>
