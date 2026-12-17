@@ -95,8 +95,16 @@ ask_to_setup_review_model() {
 }
 
 run_review_model_setup() {
+  local key overrides=()
+  for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
+    [[ -z "$(printenv "$key" || true)" ]] || overrides+=("$key")
+  done
   unset REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS
-  bash "$SCRIPT_DIR/../bin/setup-model.sh"
+  bash "$SCRIPT_DIR/../bin/setup-model.sh" || return $?
+  if [[ -n "${overrides[*]:-}" ]]; then
+    printf 'This review uses the saved settings. For future reviews, run unset %s in your shell; exported settings override .env.\n' \
+      "${overrides[*]}" >&2
+  fi
 }
 
 offer_initial_review_setup() {

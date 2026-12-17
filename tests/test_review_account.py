@@ -294,7 +294,7 @@ def test_unconfigured_review_offers_model_setup_before_starting(
     env = {
         **os.environ,
         "REVIEW_HARNESS": "agy" if configured == "env" else "",
-        "REVIEW_MODEL": "configured" if configured == "env" else "override",
+        "REVIEW_MODEL": "configured" if configured == "env" else "claude-override",
         "PR_REVIEW_FROM_POLL": "1" if poll else "0",
     }
     if configured == "dotenv":
@@ -306,3 +306,11 @@ def test_unconfigured_review_offers_model_setup_before_starting(
     assert f"harness: {harness}" in output
     if harness == "codex":
         assert "model: chosen" in output
+        repeated, repeat_output = _run_review(command, env, terminal=False, answer="")
+        assert repeated.returncode == 1, repeat_output
+        assert "REVIEW_HARNESS=codex needs REVIEW_MODEL" in repeat_output
+        assert "unset REVIEW_MODEL" in output
+        env.pop("REVIEW_MODEL")
+        repeated, repeat_output = _run_review(command, env, terminal=False, answer="")
+        assert repeated.returncode == 0, repeat_output
+        assert "model: chosen" in repeat_output
