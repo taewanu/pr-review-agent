@@ -226,6 +226,7 @@ on_exit() {
   cleanup
 }
 
+# Parse the `file_level_failed=<n>` count; a missing count means none failed.
 extract_file_level_failed() {
   local stderr_path="$1"
   local n
@@ -240,7 +241,7 @@ extract_truncated_count() {
   [[ -n "$n" ]] && printf '%s' "$n" || printf '0'
 }
 
-# Resolution is best-effort because the review has already landed.
+# resolution: best-effort because the review has already landed.
 resolution() {
   local threads_file candidates_file retry_file notes_file notes_jsonl finding_file judge_raw
   threads_file="$SCRATCH/.pr-review-threads.json"
@@ -554,6 +555,7 @@ if [[ -z "$AT_SHA" && $diff_scoped -eq 0 ]]; then
   fi
 fi
 
+# Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
 route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin <<<"$meta")"
@@ -608,7 +610,7 @@ elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
   GUIDANCE_BASENAME=""
 fi
 
-# Publish pickup before the multi-minute review so the author can see its scope.
+# Post (or reuse) status before the review so the author can see its scope.
 STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
 STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
 # Show the scope that was actually reviewed. Always name the base so stacked
@@ -655,6 +657,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   fi
 fi
 
+# Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
 # Export this setting so slot acquisition in background workers sees .env overrides.
@@ -698,7 +701,7 @@ while [[ "$role_i" -lt "$role_count" ]]; do
   role_i=$((role_i + 1))
 done
 
-# Export resolved .env dials for Python, leaving absent ones to its defaults.
+# Confidence gate threshold: export it so the Python merge sees the .env value.
 CONFIDENCE_THRESHOLD="$(resolve_tunable CONFIDENCE_THRESHOLD "$SCRIPT_DIR/../.env")"
 [[ -n "$CONFIDENCE_THRESHOLD" ]] && export CONFIDENCE_THRESHOLD
 
