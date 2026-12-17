@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
+FIND_STAGE = REPO_ROOT / "daemon" / "review-stage-find.sh"
 AGENTS = REPO_ROOT / ".claude" / "agents"
 CONTRACT = REPO_ROOT / "docs" / "finder-output.md"
 
@@ -30,9 +30,9 @@ TYPES = ("bug", "refactor", "polish", "intent")
 
 
 def _lens_labels() -> list[str]:
-    body = REVIEW_PR.read_text()
+    body = FIND_STAGE.read_text()
     m = re.search(r"(?ms)^LENS_LABELS=\((.*?)\)$", body)
-    assert m, "LENS_LABELS array not found in review-pr.sh"
+    assert m, f"LENS_LABELS array not found in {FIND_STAGE.name}"
     labels = m.group(1).split()
     assert labels, "LENS_LABELS is empty"
     return labels

@@ -1,9 +1,15 @@
 # shellcheck shell=bash
 
-# App endpoints reject the Authorization: token scheme gh uses. Use curl for
-# the JWT leg; only the installation-token leg can use gh.
+# App endpoints reject gh's Authorization: token scheme; send JWTs with curl.
 
 APP_KEY_PATH="${APP_KEY_PATH:-$HOME/.pr-review-agent/app.pem}"
+
+require_app_key() {
+  if [[ ! -r "$APP_KEY_PATH" ]]; then
+    log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
+    return 1
+  fi
+}
 
 _b64url() {
   openssl base64 -A | tr '+/' '-_' | tr -d '='
@@ -18,8 +24,6 @@ _app_jwt() {
   payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" "$app_id" | _b64url)"
   signing_input="${header}.${payload}"
 
-  # openssl's own message separates a missing key from an unreadable or malformed
-  # one, which "could not sign" alone cannot.
   stderr_capture="$(mktemp -t pr-review-app.XXXXXX)"
   if ! signature="$(printf '%s' "$signing_input" | openssl dgst -sha256 -sign "$APP_KEY_PATH" 2>"$stderr_capture" | _b64url)"; then
     log_err "could not sign the App JWT with ${APP_KEY_PATH}: $(<"$stderr_capture")"
@@ -31,11 +35,7 @@ _app_jwt() {
   printf '%s.%s' "$signing_input" "$signature"
 }
 
-# _mint_installation_token <app-id> <installation-id>
-# Exchanges a JWT for an installation token, printing "<token> <expires_at>".
-# curl rather than gh because of the Bearer requirement above. The response is
-# parsed rather than trusted: a 4xx returns an error body with no `token` key,
-# which would otherwise print as an empty credential and fail far from here.
+# Do not log the token response; extract only safe error fields on failure.
 _mint_installation_token() {
   local app_id="$1" installation_id="$2" jwt response token expires_at
   local api_message stderr_capture
@@ -54,21 +54,17 @@ _mint_installation_token() {
   fi
   rm -f "$stderr_capture"
 
-  # Validate the body parses before reading any field. Guarded because an
-  # unparseable body (proxy HTML, an empty 502) exits jq non-zero, and a bare
-  # assignment would take the daemon down with `set -e` instead of returning.
+  # Reject non-JSON responses before reading fields under errexit.
   if ! jq -e . >/dev/null 2>&1 <<<"$response"; then
     log_err "installation token response was not JSON for installation ${installation_id}"
     return 1
   fi
 
-  # Read fields separately: tab-delimited Bash read collapses empty columns,
-  # which can put an API error in the token slot.
+  # Bash's tab-delimited read collapses empty columns and could mistake an API error for a token.
   token="$(jq -r '.token // empty' <<<"$response")"
   expires_at="$(jq -r '.expires_at // empty' <<<"$response")"
 
   if [[ -z "$token" ]]; then
-    # The error message is safe to log; the token never is.
     api_message="$(jq -r '.message // empty' <<<"$response")"
     log_err "installation token rejected: ${api_message:-no message in response}"
     return 1
@@ -77,8 +73,6 @@ _mint_installation_token() {
   printf '%s %s' "$token" "$expires_at"
 }
 
-# Distinguish transport failures from HTTP status codes so callers can decide
-# whether a repository is uninstalled or the check was inconclusive.
 _app_get() {
   local jwt="$1" url="$2" response stderr_capture
   stderr_capture="$(mktemp -t pr-review-app.XXXXXX)"
@@ -107,9 +101,6 @@ app_installation_id() {
     200) ;;
     404) return 1 ;;
     *)
-      # Logged because rc=2 leaves the repo in the watch list: without a line
-      # here a 500 sweep is silent, and the operator sees only the per-PR
-      # failures that follow.
       log_err "installation probe for ${owner}/${repo} answered ${http_code}"
       return 2
       ;;
@@ -119,9 +110,6 @@ app_installation_id() {
     log_err "installation probe for ${owner}/${repo} returned unparseable JSON"
     return 2
   fi
-  # A 200 body that parses but carries no `id` skips the guard above, and rc=2
-  # keeps the repo in the watch list, so without a line here the operator has
-  # nothing to correlate the per-PR failures against.
   if [[ -z "$id" ]]; then
     log_err "installation probe for ${owner}/${repo} answered 200 with no installation id"
     return 2
@@ -129,9 +117,6 @@ app_installation_id() {
   printf '%s' "$id"
 }
 
-# Return the missing repos and log them together to avoid probing twice. Use
-# this at startup rather than probing every repo every cycle; a failed probe
-# is not evidence that the App is missing.
 discover_missing_installations() {
   local app_id="$1" repo owner name rc missing=()
   shift
@@ -152,8 +137,7 @@ discover_missing_installations() {
   fi
 }
 
-# Match artifacts by the App login: REST comments use `<slug>[bot]`, but GraphQL
-# author nodes use `<slug>`. Both come from the same installation response.
+# REST comment logins add [bot]; GraphQL author logins do not.
 app_auth_init() {
   local owner="$1" repo="$2" app_id="$3" jwt response http_code body id slug
 
@@ -189,8 +173,7 @@ app_auth_init() {
   PRA_BOT_LOGIN_GQL="$slug"
 }
 
-# Warm the cache in the main shell: a mint in command substitution would
-# disappear with the subshell and the next invocation would mint again.
+# Command substitutions lose newly minted cache entries with their subshell.
 app_auth_warm() {
   _gh_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" || return 1
 }
@@ -201,10 +184,7 @@ _rfc3339_to_epoch() {
     true
 }
 
-# Treat a token as expired this many seconds early, covering the gap the naive
-# check leaves: one that passes validation and then dies mid-request, failing a
-# write that may not be safe to retry. An internal safety margin rather than an
-# operator dial, so it carries no .env key; tests override it by assignment.
+# Expire cached tokens early so a new call doesn't start with a nearly expired token.
 GH_TOKEN_REFRESH_MARGIN=300
 
 # Assign the token without printing or exporting it: a command substitution
@@ -214,11 +194,9 @@ _gh_token() {
   local app_id="$1" installation_id="$2"
   local cache_key cached now token expires_at expiry minted
 
-  # Cleared first so a failed mint cannot leave the previous call's token behind
-  # for a caller that forgets to check the exit code.
+  # Clear the token first so a failed mint can't reuse the last token.
   _GH_TOKEN_VALUE=""
 
-  # Indirect expansion needs a name, so sanitize the id into one.
   cache_key="_GH_TOKEN_CACHE_${installation_id//[^0-9A-Za-z]/_}"
   now="$(date +%s)"
   cached="${!cache_key:-}"
@@ -236,9 +214,7 @@ _gh_token() {
   token="${minted%% *}"
   expires_at="${minted##* }"
 
-  # An unparseable expiry falls back to GitHub's documented hour rather than
-  # failing the call: the token itself is valid, and the margin above absorbs
-  # the imprecision.
+  # An invalid expiry doesn't invalidate the token; use GitHub's documented hour.
   expiry="$(_rfc3339_to_epoch "$expires_at")"
   [[ -n "$expiry" ]] || expiry=$((now + 3600))
 
@@ -246,14 +222,8 @@ _gh_token() {
   _GH_TOKEN_VALUE="$token"
 }
 
-# Check the mint before launching the allowed command. Prefixing gh with
-# GH_TOKEN from a failed substitution can fall back to the operator's login.
-#
-# Allowlist gh and trusted daemon Python helpers, not arbitrary interpreters or
-# wrappers. Allowed commands must not spawn agents that inherit the token.
-#
-# Apply the timeout to the command after minting. Wrapping this function itself
-# would mint in a subshell and discard the cache; curl already bounds the mint.
+# Mint first: Bash still runs a command if its inline assignment's substitution fails.
+# Scope the token to the allowed command so unrelated subprocesses never inherit it.
 run_with_app_token() {
   local app_id="$1" installation_id="$2" token command timeout_secs=""
   shift 2

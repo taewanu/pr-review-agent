@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from review_script_fixture import review_script_text
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "daemon" / "lib.sh"
 
@@ -180,7 +182,7 @@ def _terminate_once_claude_runs(proc: subprocess.Popen, log: Path) -> None:
 
 def run_agent_calls(script: Path) -> list[list[str]]:
     """Every run_agent call in the script, split into words, continuations joined."""
-    text = re.sub(r"\\\n\s*", " ", script.read_text())
+    text = re.sub(r"\\\n\s*", " ", review_script_text(script))
     calls = []
     for line in text.splitlines():
         if re.match(r"^\s*run_agent ", line):

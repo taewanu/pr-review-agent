@@ -169,10 +169,7 @@ def _gate(payload: dict, *, check_fidelity: bool) -> None:
     """
     summary = payload["summary"]
     bodies = [c["body"] for c in payload["comments"]]
-    # Only the summary is newly emitted by the Verifier; kept finding bodies
-    # pass through verbatim from the author payload by reference, so a body
-    # that legitimately quotes an HTML entity must not fail fidelity and trigger
-    # the post-author fallback (which would restore Verifier-dropped findings).
+    # Only the summary is new; rejecting verbatim finding bodies could restore dropped findings.
     if check_fidelity and (corruptions := voice.fidelity_violations(summary, [])):
         raise ApplyError("edit-fidelity", "; ".join(corruptions))
     style = voice.check_payload(summary, bodies)  # cosmetic only; fidelity handled above
@@ -217,7 +214,6 @@ def append_truncation_note(payload: dict, truncated_count: int) -> dict:
     if truncated_count <= 0:
         return payload
     plural = "" if truncated_count == 1 else "s"
-    # The note knows only how many findings were cut, not their severity.
     return _append_note(
         payload,
         f"{truncated_count} additional finding{plural} omitted by the review cap.",
@@ -284,12 +280,7 @@ def main() -> int:
     try:
         return emit(finalize(author, edits_raw))
     except ApplyError as exc:
-        # A failure applying the editor's decisions is recoverable: the author
-        # draft is independently valid and posting it beats discarding a review
-        # that already passed generation. finalize(author, None) gates fidelity
-        # off, so a cosmetic voice miss warns rather than fails, the same fail-open
-        # the zero-finding skip gets; a structurally broken author would still
-        # raise, but merge_findings.py schema-validated it upstream.
+        # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:
             print(f"warning=editor-bypassed category={exc.category}", file=sys.stderr)
             print(f"apply_edits: {exc}", file=sys.stderr)

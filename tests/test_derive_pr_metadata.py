@@ -161,7 +161,7 @@ def test_callers_reach_pr_metadata_through_the_seam():
     # apart, so a caller re-adding its own is the regression worth catching.
     # Comments are stripped first: an earlier version of this test matched the
     # raw source and forced a comment reword that changed no behaviour.
-    for script in ("review-pr.sh", "reply-pr.sh"):
+    for script in ("review-stage-checkout.sh", "reply-pr.sh"):
         text = (REPO_ROOT / "daemon" / script).read_text()
         assert "derive_pr_metadata" in text, script
         assert "gh pr view" not in _without_comments(text), script

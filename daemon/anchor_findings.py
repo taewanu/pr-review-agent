@@ -31,8 +31,6 @@ from diff_paths import parse_diff_path  # noqa: E402
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
-# An Intent finding compares this PR's description and diff, so neither side
-# can predate the PR.
 FORBIDDEN_COMBOS: frozenset[tuple[str, str]] = frozenset(
     {("important", "polish"), ("pre_existing", "intent")}
 )
@@ -91,7 +89,6 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
 @dataclass
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
-    # Index added and context lines for quote matching; deletions have no HEAD line.
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
 
     @classmethod
@@ -218,7 +215,6 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
         if len(matches) > 1 and line in matches:
             return _anchor_at(finding, diff, path, line, line, end_line)
         return _demote(finding, diff, path)
-    # A region-level finding may have no line to quote; fall back to the range check.
     if diff.is_anchored(path, line, end_line):
         return INLINE, finding
     return _demote(finding, diff, path)

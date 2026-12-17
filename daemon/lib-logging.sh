@@ -1,10 +1,8 @@
 # shellcheck shell=bash
 
-# Identify interleaved parallel log lines by PR.
 _LOG_PR_REPO=""
 _LOG_PR_NUM=""
 
-# Idle cycles suppress routine preamble, not per-PR lines or errors.
 _LOG_QUIET=0
 
 log_set_pr_context() {
@@ -28,7 +26,6 @@ log_err() {
   fi
 }
 
-# Each PR runs in its own process, so its $SECONDS clock is independent of the cycle.
 log_step() {
   if [[ -n "$_LOG_PR_REPO" ]]; then
     log_pr "$_LOG_PR_REPO" "$_LOG_PR_NUM" "$LOG_GLYPH_STEP" "$*" "$SECONDS"
@@ -81,14 +78,12 @@ readonly FAIL_UNKNOWN="unknown"
 # Positional fields are consumed by log scrapers.
 log_failure() {
   local category="$1" url="$2" sha="$3" reason="$4"
-  # The caller's EXIT trap can surface this category on the status comment.
   # shellcheck disable=SC2034  # consumed by review-pr.sh's failure trap (#180)
   LAST_FAILURE_CATEGORY="$category"
   printf '[pr-review-agent] failure: %s pr=%s sha=%s reason=%s\n' \
     "$category" "$url" "$sha" "$reason" >&2
 }
 
-# Keep PR identity in the text so a colour-stripped reader loses nothing.
 _log_color_enabled() {
   case "${PR_LOG_COLOR:-auto}" in
     always) return 0 ;;
@@ -103,15 +98,12 @@ _sgr() {
   printf '\033[%sm' "$*"
 }
 
-# Reserve red and green for failure and success so PR colours don't imply status.
 _LOG_PR_PALETTE=(36 35 33 34 96 95 94 93)
 
-# Use glyphs as well as colour so piped logs retain status.
 LOG_GLYPH_STEP='•'
 LOG_GLYPH_OK='✓'
 LOG_GLYPH_FAIL='✗'
 
-# Hash the PR key for a stable colour; the text disambiguates collisions.
 pr_color_index() {
   local n=${#_LOG_PR_PALETTE[@]}
   local sum
@@ -141,7 +133,6 @@ _log_columns() {
   _LOG_COLUMNS="$size"
 }
 
-# Don't truncate messages: the log line may be their only record.
 log_pr() {
   local repo="$1" pr="$2" glyph="$3" msg="$4" elapsed="${5:-}" pad edge
   {

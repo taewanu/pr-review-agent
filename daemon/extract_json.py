@@ -16,7 +16,6 @@ import voice  # noqa: E402
 
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 DEFAULT_MAX_FINDINGS = 10
-# Match the boundary in the roles' scoring rubric rather than tuning it here.
 DEFAULT_CONFIDENCE_THRESHOLD = 60
 
 
@@ -36,13 +35,9 @@ class Finding(BaseModel):
     severity: Literal["important", "nit", "pre_existing"]
     type: Literal["bug", "refactor", "polish", "intent"]
     body: str
-    # A missing quote is valid for a region with no single line to cite.
     quote: str | None = None
-    # This is verification depth, not a probability. Keep unscored findings.
     confidence: int | None = Field(default=None, ge=0, le=100)
-    # Note the verification limit so scores can be compared across runs.
     verification_gap: str | None = None
-    # The Verifier judges different Finder types separately.
     finder: str | None = None
 
     @model_validator(mode="after")
@@ -54,7 +49,6 @@ class Finding(BaseModel):
 
 class ReviewPayload(BaseModel):
     summary: str
-    # Accept an omitted comments field on a zero-finding review.
     comments: list[Finding] = []
 
 
@@ -79,8 +73,6 @@ def parse_payload(raw: str, *, validate_style: bool = True) -> ReviewPayload:
     matches = FENCE_RE.findall(raw)
     if not matches:
         raise ExtractError("no-fence", "no ```json fence found in input")
-    # Separate JSON parse from schema validation so the failure category
-    # distinguishes a malformed payload from a well-formed-but-invalid one.
     try:
         data = json.loads(matches[-1])
     except json.JSONDecodeError as exc:

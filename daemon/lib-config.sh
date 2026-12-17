@@ -1,5 +1,15 @@
 # shellcheck shell=bash
 
+require_commands() {
+  local cmd
+  for cmd in "$@"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      log_err "missing '$cmd' on PATH"
+      return 1
+    fi
+  done
+}
+
 # Parse .env as data rather than sourcing it, so a setting cannot run code.
 # Subprocesses see only settings the shell resolves and exports.
 resolve_tunable() {
@@ -100,7 +110,6 @@ resolve_review_effort() {
 
 REVIEW_EFFORT_LEVELS="low medium high xhigh max"
 
-# Reject an unknown harness rather than review with a CLI the operator didn't choose.
 resolve_review_harness() {
   local harness
   harness="$(resolve_tunable REVIEW_HARNESS "$1")"
@@ -113,7 +122,6 @@ resolve_review_harness() {
   esac
 }
 
-# Restrict values to names safe to write unquoted into a grep-parsed .env.
 DOTENV_VALUE_RE='^[]A-Za-z0-9._:/@[-]*$'
 
 # Rename beside the resolved .env so readers never see a partial file and a
@@ -195,14 +203,10 @@ offer_model_setup() {
   esac
 }
 
-# Warn about missing template keys: they silently use code defaults. A commented
-# key is absent too.
 warn_env_drift() {
   local env_file="$1" template_file="$2" key missing=()
   [[ -r "$env_file" && -r "$template_file" ]] || return 0
   while IFS= read -r key; do
-    # A key exported in the environment is live (resolve_tunable resolves env
-    # before .env), not a code default — don't flag it as drift.
     [[ -n "${!key:-}" ]] && continue
     grep -qE "^${key}=" "$env_file" || missing+=("$key")
   done < <(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$template_file")

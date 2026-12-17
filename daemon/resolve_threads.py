@@ -178,8 +178,6 @@ def select_candidates(
         path = t.get("path") or ""
         line = t.get("original_line")
         if not isinstance(line, int):
-            # A file-level thread has no hunk coordinates; verify it in the untouched
-            # bucket rather than dropping it.
             line = None
         start_line = t.get("original_start_line")
         if not isinstance(start_line, int):
@@ -269,7 +267,6 @@ def parse_verdict(raw: str) -> dict:
     return {"fixed": fixed, "rationale": rationale.strip()}
 
 
-# Use a voice-clean fallback so a cosmetic failure doesn't prevent resolution.
 FALLBACK_RATIONALE = "fix verified against the updated code"
 
 
@@ -392,7 +389,6 @@ def post_and_resolve(
             continue
         new_body = append_stamp(note["body"], note["stamp"])
         if new_body is None:
-            # Already stamped (re-run): skip the edit, still resolve.
             stamped_threads.append(tid)
             continue
         urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)

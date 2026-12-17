@@ -15,7 +15,6 @@ extract_category() {
   [[ -n "$cat" ]] && printf '%s' "$cat" || printf '%s' "$FAIL_UNKNOWN"
 }
 
-# An unreadable quota reset time uses the fixed fallback pause.
 extract_session_limit_deadline() {
   local stderr_path="$1"
   grep -m1 '^session_limit_deadline=' "$stderr_path" 2>/dev/null | cut -d= -f2- || true
@@ -37,8 +36,6 @@ merge_role_payloads() {
     log_info "ignoring a session-limit classification under ${harness}; failing the review without pausing polling"
     MERGE_CATEGORY=all-lenses-failed
   elif [[ "$MERGE_CATEGORY" == session-limit ]]; then
-    # Every lens hit the subscription quota, so every PR this cycle and the next
-    # would hit the same wall; pause polling until the reset instead.
     STATUS_PAUSE_UNTIL="$(session_pause_write "$(extract_session_limit_deadline "$err")")"
     log_info "session limit hit, pausing polling until $(format_clock_time "$STATUS_PAUSE_UNTIL")"
   fi

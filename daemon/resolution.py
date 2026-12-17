@@ -77,9 +77,7 @@ def _graphql(query: str, **variables: str) -> subprocess.CompletedProcess:
 
 
 def resolve_thread(thread_id: str) -> tuple[int, str]:
-    """Resolve a GitHub review thread via the GraphQL resolveReviewThread mutation
-    (#75). Idempotent on GitHub's side — safe on an already-resolved thread.
-    Best-effort: callers log a failure and move on, never retrying."""
+    """GitHub accepts retries on resolved threads; callers here log failures and move on."""
     proc = _graphql(RESOLVE_MUTATION, threadId=thread_id)
     return proc.returncode, proc.stderr
 

@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_json  # noqa: E402
 from extract_json import ExtractError, ReviewPayload  # noqa: E402
 
-# A subscription quota needs a pause, not the ordinary pipeline retry.
 SESSION_LIMIT_CATEGORY = "session-limit"
 
 # Matched from `hit your` onward: the sentinel opens with a contraction
@@ -27,7 +26,6 @@ SESSION_LIMIT_CATEGORY = "session-limit"
 # `usage` is accepted alongside `session` because the two are used
 # interchangeably for the same quota in Claude's own wording.
 _SESSION_LIMIT_RE = re.compile(r"\bhit your (?:session|usage) limit\b", re.IGNORECASE)
-# Everything after `resets`, punctuation and spacing between them ignored.
 _SESSION_LIMIT_RESET_RE = re.compile(r"\bresets?\b[\s·:,-]*(?P<when>\S.*)\Z", re.IGNORECASE | re.S)
 # A limited lens does no work and prints one line. Anything longer is a real
 # payload, so this bound is what keeps the phrase quoted inside reviewed code
@@ -144,12 +142,7 @@ def truncate_to_cap(payload: ReviewPayload) -> int:
         f"merge-cap: truncated {dropped} finding(s) beyond {cap} post-merge",
         file=sys.stderr,
     )
-    # Machine-parseable line (mirrors ExtractError's `category=` convention):
-    # review-pr.sh greps this out of merge_findings.py's captured stderr and
-    # passes it to apply_edits.py, which appends a count to the posted summary
-    # (Anthropic's own code-review plugin does the same for its nit cap: report
-    # at most N, mention the rest as a count in the summary) rather than the
-    # drop happening silently past the operator's own view of the review.
+    # The caller reads this stderr count to report truncation even on success.
     print(f"truncated_count={dropped}", file=sys.stderr)
     return dropped
 
@@ -259,8 +252,6 @@ def main() -> int:
         try:
             probe_text = Path(argv[i + 1]).read_text()
         except OSError:
-            # A missing transcript degrades to no probe: classification falls
-            # back to all-lenses-failed, never aborts the merge itself.
             probe_text = None
         argv = argv[:i] + argv[i + 2 :]
     validate_style, paths = extract_json.parse_no_style_flag(argv)
@@ -278,8 +269,6 @@ def main() -> int:
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)
         if exc.category == SESSION_LIMIT_CATEGORY:
-            # An empty reset time tells the caller to use a fixed interval. The time can
-            # come from a role payload or the orchestrator transcript.
             reset = session_limit_reset(raws[0]) if raws else None
             if reset is None and probe_text is not None:
                 reset = session_limit_reset(probe_text)

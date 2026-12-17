@@ -94,7 +94,6 @@ def write_batch_prompts(
     prefix: str = ".pr-review-verifier-prompt",
     intent_text: str | None = None,
 ) -> list[tuple[str, Path]]:
-    """Write one Verifier prompt file per Finder batch under `out_dir`."""
     written: list[tuple[str, Path]] = []
     for i, (finder, batch_payload) in enumerate(partition_batches(author)):
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", finder).strip("-") or "batch"

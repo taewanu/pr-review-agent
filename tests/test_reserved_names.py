@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from agent_fixture import RESULT, clone_dir, run_agent
+from review_script_fixture import review_script_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "daemon" / "lib.sh"
@@ -27,7 +28,7 @@ PREFIX = ".pr-review-"
 
 def _lift(pattern: str) -> str:
     """A fragment of review-pr.sh, so the test runs the code the daemon runs."""
-    matches = re.findall(pattern, REVIEW_PR.read_text(), flags=re.M | re.S)
+    matches = re.findall(pattern, review_script_text(REVIEW_PR), flags=re.M | re.S)
     assert len(matches) == 1, f"expected one match for {pattern!r} in review-pr.sh"
     return matches[0]
 
@@ -131,13 +132,13 @@ def test_each_script_clears_the_prefix_before_its_first_write(script):
     # point where every reserved name is still the PR's.
     assert re.search(
         r'git checkout --quiet --detach "\$HEAD_OID"\n\)\nclear_reserved_names "\$SCRATCH"\n',
-        script.read_text(),
+        review_script_text(script),
     ), f"{script.name}: clear_reserved_names must directly follow the checkout"
 
 
 @pytest.mark.parametrize("script", [REVIEW_PR, REPLY_PR])
 def test_every_clone_path_is_under_the_reserved_prefix(script):
-    text = script.read_text()
+    text = review_script_text(script)
     names = re.findall(r'\$SCRATCH/([^"\s)]+)', text)
     names += re.findall(r'^\s*\w+_BASENAME="([^"]+)"', text, flags=re.M)
     stray = [n for n in names if not (n.startswith(PREFIX) or re.fullmatch(r"\$\w+_BASENAME", n))]

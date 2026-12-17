@@ -19,8 +19,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# git C-style escapes inside a quoted path. Octal `\ooo` bytes are handled
-# separately; these are the named single-character escapes.
 _C_ESCAPES = {
     "a": 0x07,
     "b": 0x08,
@@ -183,8 +181,6 @@ def changed_files(text: str) -> list[str]:
                 post = parse_diff_path(line, "b/")
             if pre is None:
                 pre = parse_diff_path(line, "a/")
-        # Post-image name first, since that is what the file is called now.
-        # A deletion has no post-image, so its pre-image name is the only one.
         chosen = rename_to or post or pre
         if chosen is not None:
             files.setdefault(chosen, None)

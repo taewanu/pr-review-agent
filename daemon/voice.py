@@ -208,15 +208,11 @@ def check_text(
     return violations
 
 
-# Choose rules by artifact so callers don't assemble their own flags.
 SUMMARY = "summary"
 INLINE_COMMENT = "inline-comment"
 REPLY_BODY = "reply-body"
 RESOLUTION_STAMP = "resolution-stamp"
 
-# Em dash and task-ref rules apply to every artifact. Fidelity is separate
-# because corruption fails the review while a cosmetic miss only warns.
-# Reply and inline comments are distinct surfaces even when their rules match.
 _ARTIFACT_RULES: dict[str, dict[str, object]] = {
     SUMMARY: {"prefixes": FORBIDDEN_SUMMARY_PREFIXES, "strip_bold": False, "check_bullets": False},
     INLINE_COMMENT: {"prefixes": FORBIDDEN_PREFIXES, "strip_bold": True, "check_bullets": True},
