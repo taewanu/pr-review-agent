@@ -214,7 +214,7 @@ cleanup() {
   if [[ -n "${CODE_DIR:-}" ]]; then
     if [[ $KEEP_SCRATCH -eq 1 && -d "$SCRATCH" ]]; then
       local artifact
-      for artifact in "$CODE_DIR"/.pr-review-*.cost "$CODE_DIR"/.pr-review-*.tokens; do
+      for artifact in "$CODE_DIR"/.pr-review-*; do
         [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
       done
     fi

@@ -130,10 +130,14 @@ run_agent() {
     code:council)
       [[ "$REVIEW_MODEL" == model-one ]] || return 1
       cp code "$4"
+      printf 'first finder diagnostic\n' >"$4.stderr"
+      printf '0.01\n' >"$4.cost"
       ;;
     code-2:council)
       [[ "$REVIEW_HARNESS:$REVIEW_MODEL" == codex:model-two ]] || return 1
       cp code-2 "$4"
+      printf 'second finder diagnostic\n' >"$4.stderr"
+      printf '100\n' >"$4.tokens"
       ;;
     code:code-exits) return 1 ;;
     code:code-output-then-exit) cp code "$4"; return 1 ;;
@@ -149,6 +153,7 @@ run_agent() {
     code-2:council-failed) return 1 ;;
     editor:council)
       [[ "$REVIEW_MODEL" == test ]] || return 1
+      [[ ! -e .pr-review-raw.txt && ! -e .pr-review-raw-code-2.txt ]] || return 1
       cp "$3" "$SCRATCH/verifier-input"
       cp editor "$4"
       ;;
@@ -231,6 +236,14 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     payload = json.loads((tmp_path / "payload").read_text())
     assert [c["line"] for c in payload["comments"]] == [42]
     assert "1 additional finding omitted" in payload["summary"]
+    assert (tmp_path / ".pr-review-raw.txt").read_text() == (tmp_path / "code").read_text()
+    assert (tmp_path / ".pr-review-raw-code-2.txt").read_text() == (tmp_path / "code-2").read_text()
+    assert (tmp_path / ".pr-review-raw.txt.stderr").read_text() == "first finder diagnostic\n"
+    assert (
+        tmp_path / ".pr-review-raw-code-2.txt.stderr"
+    ).read_text() == "second finder diagnostic\n"
+    assert (tmp_path / ".pr-review-raw.txt.cost").read_text() == "0.01\n"
+    assert (tmp_path / ".pr-review-raw-code-2.txt.tokens").read_text() == "100\n"
 
 
 @pytest.mark.parametrize("scenario", ["council-empty", "council-failed"])
