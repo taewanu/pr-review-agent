@@ -170,11 +170,17 @@ def _env(base: Path, fakes: tuple[str, ...] = ("claude", "codex"), **extra: str)
 
 
 def _wizard(
-    base: Path, answers: list[str], dotenv: Path, env: dict | None = None
+    base: Path,
+    answers: list[str],
+    dotenv: Path,
+    env: dict | None = None,
+    *,
+    council_answers: tuple[str, ...] = ("done",),
+    test_answers: tuple[str, ...] = ("send",),
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(SETUP), str(dotenv)],
-        input="".join(f"{a}\n" for a in [*answers, "done"]),
+        input="".join(f"{a}\n" for a in [*answers, *council_answers, *test_answers]),
         capture_output=True,
         text=True,
         env=env or _env(base),
@@ -362,7 +368,7 @@ def test_writer_writes_through_a_symlinked_dotenv(tmp_path):
 
 def test_claude_run_writes_the_three_keys_and_prints_nothing_else_from_dotenv(base):
     dotenv = _dotenv(base)
-    result = _wizard(base, ["claude", "claude-example-model", "medium", "send"], dotenv)
+    result = _wizard(base, ["claude", "claude-example-model", "medium"], dotenv)
     assert result.returncode == 0, result.stderr
     assert (
         dotenv.read_bytes()
@@ -382,7 +388,7 @@ def test_claude_run_writes_the_three_keys_and_prints_nothing_else_from_dotenv(ba
 
 def test_claude_short_name_is_accepted_with_a_note_that_it_may_be_an_alias(base):
     dotenv = _dotenv(base)
-    result = _wizard(base, ["claude", "example-alias", "high", "send"], dotenv)
+    result = _wizard(base, ["claude", "example-alias", "high"], dotenv)
     assert result.returncode == 0, result.stderr
     assert "example-alias is not a full model name; if it is an alias" in result.stderr
     assert _resolve("REVIEW_MODEL", dotenv) == "example-alias"
@@ -394,7 +400,7 @@ def test_accepting_the_defaults_writes_empty_values_that_follow_the_daemon_defau
     env = _env(base, FAKE_CALLS=str(calls))
     default_model = _lib("resolve_review_model /dev/null", env).stdout
     default_effort = _lib("resolve_review_effort /dev/null", env).stdout
-    result = _wizard(base, ["claude", "", "", "send"], dotenv, env)
+    result = _wizard(base, ["claude", "", ""], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert (
         dotenv.read_bytes()
@@ -413,7 +419,7 @@ def test_a_bad_model_name_is_asked_again_before_any_call(base, bad):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
     env = _env(base, FAKE_CALLS=str(calls))
-    result = _wizard(base, ["claude", bad, "claude-example-model", "high", "send"], dotenv, env)
+    result = _wizard(base, ["claude", bad, "claude-example-model", "high"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert "A model name holds only" in result.stderr
     test_calls = [c for c in calls.read_text().splitlines() if c.startswith("claude -p")]
@@ -426,7 +432,7 @@ def test_a_bad_model_name_with_no_second_answer_never_reaches_the_cli(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
     env = _env(base, FAKE_CALLS=str(calls))
-    result = _wizard(base, ["claude", "has space"], dotenv, env)
+    result = _run(base, [], dotenv, env, stdin="claude\nhas space\n")
     assert result.returncode != 0
     assert "claude -p" not in calls.read_text()
     assert dotenv.read_bytes() == ENV_BODY.encode()
@@ -435,7 +441,7 @@ def test_a_bad_model_name_with_no_second_answer_never_reaches_the_cli(base):
 def test_wizard_refuses_a_read_only_dotenv_before_any_question(base):
     dotenv = _dotenv(base)
     dotenv.chmod(0o400)
-    result = _wizard(base, ["claude", "claude-example-model", "high", "send"], dotenv)
+    result = _wizard(base, ["claude", "claude-example-model", "high"], dotenv)
     assert result.returncode == 1
     assert "not writable" in result.stderr
     assert "Agent CLI" not in result.stderr
@@ -445,7 +451,7 @@ def test_wizard_refuses_a_read_only_dotenv_before_any_question(base):
 def test_shell_environment_override_is_named_after_writing(base):
     dotenv = _dotenv(base)
     env = _env(base, REVIEW_EFFORT="low")
-    result = _wizard(base, ["claude", "claude-example-model", "medium", "send"], dotenv, env)
+    result = _wizard(base, ["claude", "claude-example-model", "medium"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert "REVIEW_EFFORT is also set in your shell environment, which overrides .env." in (
         result.stderr
@@ -468,7 +474,7 @@ def test_wizard_on_a_silent_terminal_stops_at_the_timeout_and_writes_nothing(bas
 def test_failed_test_call_with_no_stderr_prints_no_stderr_heading(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_AGENT_FAIL="silent")
-    result = _wizard(base, ["claude", "claude-example-model", "high", "send"], dotenv, env)
+    result = _wizard(base, ["claude", "claude-example-model", "high"], dotenv, env)
     assert result.returncode == 1
     assert "did not answer on claude" in result.stderr
     assert "stderr lines" not in result.stderr
@@ -478,7 +484,7 @@ def test_failed_test_call_with_no_stderr_prints_no_stderr_heading(base):
 def test_failed_test_call_shows_the_agent_stderr_and_writes_nothing(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_AGENT_FAIL="1")
-    result = _wizard(base, ["claude", "claude-example-model", "high", "send"], dotenv, env)
+    result = _wizard(base, ["claude", "claude-example-model", "high"], dotenv, env)
     assert result.returncode == 1
     assert "claude-example-model did not answer on claude" in result.stderr
     assert "agent error line 7" in result.stderr
@@ -489,17 +495,19 @@ def test_failed_test_call_shows_the_agent_stderr_and_writes_nothing(base):
 def test_declined_test_call_writes_and_says_not_verified(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_AGENT_FAIL="1")
-    result = _wizard(base, ["claude", "claude-example-model", "high", "skip"], dotenv, env)
+    result = _wizard(
+        base, ["claude", "claude-example-model", "high"], dotenv, env, test_answers=("skip",)
+    )
     assert result.returncode == 0, result.stderr
     assert "not verified" in result.stderr
     assert _resolve("REVIEW_MODEL", dotenv) == "claude-example-model"
 
 
-@pytest.mark.parametrize("answered", range(4))
+@pytest.mark.parametrize("answered", range(5))
 def test_end_of_input_at_any_prompt_writes_nothing(base, answered):
     dotenv = _dotenv(base)
-    answers = ["claude", "claude-example-model", "high", "send"][:answered]
-    result = _wizard(base, answers, dotenv)
+    answers = ["claude", "claude-example-model", "high", "done", "send"][:answered]
+    result = _run(base, [], dotenv, stdin="".join(f"{answer}\n" for answer in answers))
     assert result.returncode != 0
     assert dotenv.read_bytes() == ENV_BODY.encode()
 
@@ -515,7 +523,7 @@ CLI_PICKS = {
     "another number": ("2", "codex"),
     "another name": ("codex", "codex"),
 }
-REST = {"claude": ["claude-example-model", "high", "send"], "codex": ["1", "high", "send"]}
+REST = {"claude": ["claude-example-model", "high"], "codex": ["1", "high"]}
 
 
 @pytest.mark.parametrize("case", CLI_PICKS)
@@ -550,7 +558,7 @@ EFFORT_PICKS = {
 def test_effort_menu_takes_a_number_or_a_name(base, case):
     typed, written = EFFORT_PICKS[case]
     dotenv = _dotenv(base)
-    result = _wizard(base, ["claude", "claude-example-model", typed, "send"], dotenv)
+    result = _wizard(base, ["claude", "claude-example-model", typed], dotenv)
     assert result.returncode == 0, result.stderr
     assert "Effort, a number or a name [high]: " in result.stderr
     assert f"REVIEW_EFFORT={written}\n" in result.stdout
@@ -558,7 +566,7 @@ def test_effort_menu_takes_a_number_or_a_name(base, case):
 
 def test_effort_menu_asks_again_after_an_out_of_range_number_or_an_unknown_name(base):
     dotenv = _dotenv(base)
-    answers = ["claude", "claude-example-model", "6", "example-level", "low", "send"]
+    answers = ["claude", "claude-example-model", "6", "example-level", "low"]
     result = _wizard(base, answers, dotenv)
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("Choose a number or a name from the list.") == 2
@@ -568,7 +576,7 @@ def test_effort_menu_asks_again_after_an_out_of_range_number_or_an_unknown_name(
 def test_claude_effort_menu_lists_the_daemon_levels_without_descriptions(base):
     dotenv = _dotenv(base)
     levels = _lib('printf %s "$REVIEW_EFFORT_LEVELS"', _env(base)).stdout.split()
-    result = _wizard(base, ["claude", "claude-example-model", "", "send"], dotenv)
+    result = _wizard(base, ["claude", "claude-example-model", ""], dotenv)
     assert result.returncode == 0, result.stderr
     menu = "".join(f"  {i}) {level}\n" for i, level in enumerate(levels, 1))
     assert f"Effort levels claude-example-model takes:\n{menu}" in result.stderr
@@ -589,11 +597,13 @@ def test_test_call_menu_sends_or_skips_and_writes_either_way(base, case):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
     env = _env(base, FAKE_CALLS=str(calls))
-    result = _wizard(base, ["claude", "claude-example-model", "high", typed], dotenv, env)
+    result = _wizard(
+        base, ["claude", "claude-example-model", "high"], dotenv, env, test_answers=(typed,)
+    )
     assert result.returncode == 0, result.stderr
     assert (
         'Test call (the prompt "Reply with OK"):\n'
-        "  1) send  Check that claude-example-model answers on claude\n"
+        "  1) send  Check the models listed above\n"
         "  2) skip  Write the settings without checking\n"
         "Test call, a number or a name [send]: "
     ) in result.stderr
@@ -606,8 +616,13 @@ def test_test_call_menu_asks_again_after_an_unknown_answer(base):
     dotenv = _dotenv(base)
     calls = base / "calls.log"
     env = _env(base, FAKE_CALLS=str(calls))
-    answers = ["claude", "claude-example-model", "high", "y", "3", "skip"]
-    result = _wizard(base, answers, dotenv, env)
+    result = _wizard(
+        base,
+        ["claude", "claude-example-model", "high"],
+        dotenv,
+        env,
+        test_answers=("y", "3", "skip"),
+    )
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("Choose a number or a name from the list.") == 2
     assert _model_calls(calls) == []
@@ -620,7 +635,7 @@ def test_test_call_menu_asks_again_after_an_unknown_answer(base):
 def test_codex_menu_lists_visible_models_by_priority_and_limits_effort(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_CATALOG=_catalog(base))
-    result = _wizard(base, ["codex", "1", "low", "high", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "1", "low", "high"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert "example-hidden" not in result.stderr
     assert result.stderr.index("1) example-first") < result.stderr.index("2) example-second")
@@ -637,14 +652,14 @@ def test_codex_menu_lists_visible_models_by_priority_and_limits_effort(base):
 def test_codex_model_menu_asks_again_after_an_out_of_range_number(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_CATALOG=_catalog(base))
-    result = _wizard(base, ["codex", "4", "2", "high", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "4", "2", "high"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert _resolve("REVIEW_MODEL", dotenv) == "example-second"
 
 
 def test_codex_without_a_catalog_takes_a_typed_model(base):
     dotenv = _dotenv(base)
-    result = _wizard(base, ["codex", "example-typed", "max", "send"], dotenv)
+    result = _wizard(base, ["codex", "example-typed", "max"], dotenv)
     assert result.returncode == 0, result.stderr
     assert "type a model name" in result.stderr
     assert _resolve("REVIEW_MODEL", dotenv) == "example-typed"
@@ -654,7 +669,7 @@ def test_codex_without_a_catalog_takes_a_typed_model(base):
 def test_codex_refuses_a_claude_model(base):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_CATALOG=_catalog(base))
-    result = _wizard(base, ["codex", "claude-example", "high", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "claude-example", "high"], dotenv, env)
     assert result.returncode != 0
     assert "is a Claude model" in result.stderr
     assert dotenv.read_bytes() == ENV_BODY.encode()
@@ -662,7 +677,7 @@ def test_codex_refuses_a_claude_model(base):
 
 def test_codex_empty_model_is_asked_again_because_codex_has_no_default(base):
     dotenv = _dotenv(base)
-    result = _wizard(base, ["codex", "", "example-typed", "high", "send"], dotenv)
+    result = _wizard(base, ["codex", "", "example-typed", "high"], dotenv)
     assert result.returncode == 0, result.stderr
     assert "A model name is required." in result.stderr
     assert "Claude model" not in result.stderr
@@ -674,7 +689,7 @@ def test_codex_with_the_temp_root_under_tmp_stops_before_the_model_question(base
     calls = base / "calls.log"
     env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls))
     _temp_root_at(base)
-    result = _wizard(base, ["codex", "1", "high", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "1", "high"], dotenv, env)
     assert result.returncode == 1
     assert "Codex CLI refuses to run in" in result.stderr
     assert 'export TMPDIR="$HOME/.pr-review-agent/tmp"' in result.stderr
@@ -712,7 +727,7 @@ def test_codex_catalog_drops_unsafe_slugs_strips_control_characters_and_reads_pl
         )
     )
     env = _env(base, FAKE_CATALOG=str(catalog))
-    result = _wizard(base, ["codex", "1", "high", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "1", "high"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert "\x1b" not in result.stderr and "\x07" not in result.stderr
     assert "example ok" not in result.stderr
@@ -723,7 +738,7 @@ def test_codex_catalog_drops_unsafe_slugs_strips_control_characters_and_reads_pl
     assert "Effort levels example-plain takes:\n  1) low\n  2) high\n" in result.stderr
     assert _resolve("REVIEW_MODEL", dotenv) == "example-plain"
 
-    result = _wizard(base, ["codex", "2", "max", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "2", "max"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert "  1) low\n  2) medium\n  3) high\n  4) xhigh\n  5) max\n" in result.stderr
 
@@ -739,7 +754,7 @@ def test_codex_effort_menu_shows_each_catalog_description_stripped_of_control_ch
     entry = {"visibility": "list", "priority": 1, "supported_reasoning_levels": levels}
     catalog = {"models": [{**entry, "slug": "example-model", "description": "example"}]}
     env = _env(base, FAKE_CATALOG=_catalog(base, catalog))
-    result = _wizard(base, ["codex", "1", "", "send"], dotenv, env)
+    result = _wizard(base, ["codex", "1", ""], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert (
         "Effort levels example-model takes:\n"
@@ -763,7 +778,7 @@ def test_codex_model_and_effort_menus_start_every_description_in_one_column(base
         ]
     }
     env = _env(base, FAKE_CATALOG=_catalog(base, catalog))
-    result = _wizard(base, ["codex", "1", "", "skip"], dotenv, env)
+    result = _wizard(base, ["codex", "1", ""], dotenv, env, test_answers=("skip",))
     assert result.returncode == 0, result.stderr
     lines = _menu_lines(result.stderr)
     assert all(not line.endswith(" ") for line in lines)
@@ -816,7 +831,7 @@ CHECKS = {
 def test_each_failed_check_says_what_to_do_and_leaves_dotenv(base, case):
     cli, make_env, message = CHECKS[case]
     dotenv = _dotenv(base)
-    result = _wizard(base, [cli, "example-model", "high", "send"], dotenv, make_env(base))
+    result = _wizard(base, [cli, "example-model", "high"], dotenv, make_env(base))
     assert result.returncode == 1
     assert message in result.stderr
     assert dotenv.read_bytes() == ENV_BODY.encode()
@@ -877,7 +892,7 @@ def test_offer_outside_a_fresh_setup_prints_and_reads_nothing(base, case, termin
 
 def test_offer_yes_runs_the_wizard_on_the_terminal(base):
     dotenv = _fresh(base)
-    result = _offer(dotenv, _env(base), "y\nclaude\n\n\nskip\ndone\n")
+    result = _offer(dotenv, _env(base), "y\nclaude\n\n\ndone\nskip\n")
     assert result.returncode == 0, result.stderr
     assert "Agent CLI, a number or a name" in result.stderr
     assert dotenv.read_text() == FRESH_BODY.replace(
@@ -992,12 +1007,29 @@ def test_wizard_selects_council_models_from_the_installed_catalog(base):
     env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_CALLS=str(calls))
     result = _wizard(
         base,
-        ["claude", "default-model", "high", "send", "codex:example-first", "custom", "alternate"],
+        ["claude", "default-model", "high"],
         dotenv,
         env,
+        council_answers=(
+            "codex:example-first",
+            "custom",
+            "alternate",
+            "claude:default-model",
+            "done",
+        ),
     )
     assert result.returncode == 0, result.stderr
-    assert "CODE_FINDER_COUNCIL_MODELS=codex:example-first,claude:alternate" in result.stdout
+    assert (
+        "CODE_FINDER_COUNCIL_MODELS=codex:example-first,claude:alternate,claude:default-model"
+        in result.stdout
+    )
+    notice = result.stderr.split('Test call (the prompt "Reply with OK"):')[0]
+    assert notice.count("  Claude Code: default-model\n") == 1
+    assert "  Codex CLI: example-first\n" in notice
+    assert "  Claude Code: alternate\n" in notice
+    assert notice.count("Claude Code: On consumer plans") == 1
+    assert notice.count("Codex CLI: On personal plans") == 1
+    assert "without repository code" in notice
     assert len(_model_calls(calls)) == 3
     for model in ("default-model", "example-first", "alternate"):
         assert any(
@@ -1018,7 +1050,14 @@ def test_wizard_selects_council_models_from_the_installed_catalog(base):
 def test_numbered_council_keeps_stable_numbers_and_accepts_ordered_lists(base, answers, expected):
     dotenv = _dotenv(base)
     env = _env(base, FAKE_CATALOG=_catalog(base))
-    result = _wizard(base, ["claude", "default-model", "high", "skip", *answers], dotenv, env)
+    result = _wizard(
+        base,
+        ["claude", "default-model", "high"],
+        dotenv,
+        env,
+        council_answers=tuple(answers),
+        test_answers=("skip",),
+    )
     assert result.returncode == 0, result.stderr
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == expected
     assert result.stderr.count("Code Finder council models (in selection order):") == 1
@@ -1032,7 +1071,13 @@ def test_numbered_council_keeps_stable_numbers_and_accepts_ordered_lists(base, a
 def test_numbered_council_can_keep_or_clear_the_existing_choices(base, answer, expected):
     dotenv = _dotenv(base)
     dotenv.write_text(ENV_BODY + "CODE_FINDER_COUNCIL_MODELS=codex:example-first\n")
-    result = _wizard(base, ["claude", "default-model", "high", "skip", answer], dotenv)
+    result = _wizard(
+        base,
+        ["claude", "default-model", "high"],
+        dotenv,
+        council_answers=(answer,),
+        test_answers=("skip",),
+    )
     assert result.returncode == 0, result.stderr
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == expected
 
@@ -1067,8 +1112,6 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
                 respond(b"> claude (default)", b"\n")
                 respond(b"Model [", b"default-model\n")
                 respond(b"Up/Down or j/k: move   Enter: select", b"\n")
-                respond(b"> send (default)", b"\x1b[B")
-                respond(b"> skip", b"\n")
                 respond(b"> Keep the existing council (default)", b"jj")
                 respond(b"> Choose council models", b"\n")
                 respond(b"Rows 1-5 of 6", b"\x1b[B ", idle=1.1)
@@ -1077,6 +1120,8 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
                 respond(b"> [x] 2. example-first", b"c", idle=1.1)
                 respond(b"Add council model (name or harness:model)", b"agy:custom-model\n")
                 respond(b"> [x] 3. agy:custom-model", b"\n")
+                respond(b"> send (default)", b"\x1b[B")
+                respond(b"> skip", b"\n")
                 respond(b"Wrote these lines to")
                 assert process.wait(timeout=10) == 0, output
             finally:
@@ -1090,6 +1135,8 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
     assert b"\r\n  Codex CLI\r\n" in output
     assert b"\x1b[9A\r\x1b[J" in output
     assert b"Council models [" not in output
+    assert b"  Antigravity CLI: custom-model" in output
+    assert b"Antigravity CLI: Google records and stores service interactions" in output
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == (
         "claude:default-model,codex:example-first,agy:custom-model"
     )
@@ -1137,20 +1184,20 @@ def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(
                     respond(b"> codex (default)", b"\n")
                     respond(b"> example-second (default)", b"\n")
                     respond(b"> low (default)", b"\n")
-                    respond(b"> send (default)", b"\x1b[B")
-                    respond(b"> skip", b"\n")
                     if council:
                         respond(b"> Keep the existing council (default)", b"j" if clear else b"\n")
                         if clear:
                             respond(b"> Use only the review model", b"\n")
                     else:
                         respond(b"> Use only the review model (default)", b"\n")
+                    respond(b"> send (default)", b"\x1b[B")
+                    respond(b"> skip", b"\n")
                 else:
                     respond(b"Agent CLI [codex]:", b"\n")
                     respond(b"Model [example-second]:", b"\n")
                     respond(b"Effort [low]:", b"\n")
-                    respond(b"Test call [send]:", b"skip\n")
                     respond(b"Council models [done]:", b"\n")
+                    respond(b"Test call [send]:", b"skip\n")
                 assert process.wait(timeout=8) == 0
                 assert termios.tcgetattr(slave) == original
             finally:
@@ -1197,8 +1244,6 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
                 wait_for(b"> claude (default)", b"\n")
                 wait_for(b"Model [", b"default-model\n")
                 wait_for(b"Up/Down or j/k: move   Enter: select", b"\n")
-                wait_for(b"> send (default)", b"\x1b[B")
-                wait_for(b"> skip", b"\n")
                 wait_for(b"> Use only the review model (default)", b"j")
                 wait_for(b"> Choose council models", b"\n")
                 wait_for(b"Rows 1-6 of 6", b"jj ")
@@ -1217,6 +1262,8 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
                 summary = wait_for(b"> resume (default)", b"\n")
                 assert b"Council picks: codex:example-first,claude:default-model" in summary
                 wait_for(b"[x] 1. example-first", b"\n")
+                wait_for(b"> send (default)", b"\x1b[B")
+                wait_for(b"> skip", b"\n")
                 wait_for(b"Wrote these lines to")
                 assert process.wait(timeout=8) == 0
             finally:
@@ -1246,7 +1293,7 @@ def test_piped_setup_timeout_saves_partial_answers_and_only_wizard_consumes_them
     assert _run(base, ["--model", "other-model", "--no-test-call"], dotenv, env).returncode == 0
     assert draft.exists()
 
-    resumed = _run(base, [], dotenv, env, stdin="resume\nmedium\nskip\n\n")
+    resumed = _run(base, [], dotenv, env, stdin="resume\nmedium\n\nskip\n")
     assert resumed.returncode == 0, resumed.stderr
     assert "Model: saved-model" in resumed.stderr
     assert "Agent CLI, a number or a name" not in resumed.stderr
@@ -1257,7 +1304,7 @@ def test_piped_setup_timeout_saves_partial_answers_and_only_wizard_consumes_them
 def test_setup_restart_discards_ordered_council_draft_and_starts_from_first_prompt(base):
     dotenv = _dotenv(base)
     env = _env(base)
-    stopped = _run(base, [], dotenv, env, stdin="claude\nfirst-model\nmedium\nskip\nmember\n")
+    stopped = _run(base, [], dotenv, env, stdin="claude\nfirst-model\nmedium\nmember\n")
     assert stopped.returncode == 142, stopped.stderr
     (draft,) = (base / "state").glob("setup-model-*.json")
     assert json.loads(draft.read_text())["council"] == "claude:member"
@@ -1294,7 +1341,7 @@ def test_setup_signal_around_final_replace_keeps_draft_only_if_unwritten(base, w
             str(SETUP),
             str(dotenv),
         ],
-        input="resume\nskip\ndone\n",
+        input="resume\ndone\nskip\n",
         capture_output=True,
         text=True,
         env={**env, "TEST_DOTENV": str(dotenv), "TEST_SIGNAL_WHEN": when},
@@ -1321,14 +1368,14 @@ def test_setup_signal_around_final_replace_keeps_draft_only_if_unwritten(base, w
 def test_setup_resumes_council_draft_with_separator_whitespace(base, separator):
     dotenv = _dotenv(base)
     env = _env(base)
-    stopped = _run(base, [], dotenv, env, stdin="claude\nsaved-model\nmedium\nskip\nmember\n")
+    stopped = _run(base, [], dotenv, env, stdin="claude\nsaved-model\nmedium\nmember\n")
     assert stopped.returncode == 142, stopped.stderr
     (draft,) = (base / "state").glob("setup-model-*.json")
     data = json.loads(draft.read_text())
     data.update(council=f"claude:first{separator}codex:second", stage="confirmed")
     draft.write_text(json.dumps(data))
 
-    result = _run(base, [], dotenv, env, stdin="resume\n")
+    result = _run(base, [], dotenv, env, stdin="resume\nskip\n")
     assert result.returncode == 0, result.stderr
     assert "REVIEW_MODEL=saved-model" in result.stdout
     assert "CODE_FINDER_COUNCIL_MODELS=claude:first,codex:second" in result.stdout

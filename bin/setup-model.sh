@@ -550,12 +550,43 @@ test_council_member() {
   run_test_call
 }
 
-test_council() {
+extra_probe_targets() {
   local member tested="$cli:$model"
   while IFS= read -r member; do
     [[ -n "$member" && "$member" != "$tested" ]] || continue
-    test_council_member "$member" || return 1
+    printf '%s\n' "$member"
   done <<<"$1"
+}
+
+test_council() {
+  local member
+  while IFS= read -r member; do
+    test_council_member "$member" || return 1
+  done < <(extra_probe_targets "$1")
+}
+
+print_probe_notice() {
+  local member harness providers=" "
+  printf '\nThe probe sends only "Reply with OK", without repository code, to:\n' >&2
+  while IFS= read -r member; do
+    harness="${member%%:*}"
+    printf '  %s: %s\n' "$(cli_label "$harness")" "${member#*:}" >&2
+    [[ "$providers" == *" $harness "* ]] || providers+="$harness "
+  done < <(
+    printf '%s:%s\n' "$cli" "$model"
+    extra_probe_targets "$1"
+  )
+  printf '\nBefore using these providers to review private repositories:\n' >&2
+  if [[ "$providers" == *" agy "* ]]; then
+    printf '%s\n' 'Antigravity CLI: Google records and stores service interactions, which can include code from PR reviews. Check the Antigravity terms and your data settings.' >&2
+  fi
+  if [[ "$providers" == *" codex "* ]]; then
+    printf '%s\n' 'Codex CLI: On personal plans, submitted content can be used for training by default. Check "Improve the model for everyone" in ChatGPT Data controls and "Include environments" in Codex.' >&2
+  fi
+  if [[ "$providers" == *" claude "* ]]; then
+    printf '%s\n' 'Claude Code: On consumer plans, training depends on your settings at claude.ai/settings/data-privacy-controls.' >&2
+  fi
+  printf '\n' >&2
 }
 
 choose_council() {
@@ -1059,26 +1090,10 @@ if [[ "$cli" == claude && "$effort" == "$daemon_effort" ]]; then
   printf 'REVIEW_EFFORT stays empty, so reviews follow the daemon default, now %s.\n' "$daemon_effort" >&2
 fi
 
-printf '\n' >&2
-if [[ "$cli" == agy ]]; then
-  printf '%s\n' 'Under the Antigravity terms, Google records and stores your interactions with the service, including code from each per-PR clone; check the terms and your account'"'"'s data settings before reviewing private repositories.' >&2
-elif [[ "$cli" == codex ]]; then
-  printf '%s\n' 'On a personal ChatGPT plan, content sent through Codex, including code from each per-PR clone, can be used for training by default. Check ChatGPT Settings, Data controls, "Improve the model for everyone" and Codex'"'"'s "Include environments" before reviewing private repositories.' >&2
-else
-  printf '%s\n' 'On a Claude consumer plan, whether your sessions can be used for training is set at claude.ai/settings/data-privacy-controls; check it before reviewing private repositories.' >&2
-fi
-printf '\n' >&2
-
 if [[ "$mode" == wizard ]]; then
-  test_call=0
-  if [[ -z "$saved_test" ]]; then
-    menu 'Test call (the prompt "Reply with OK"):' 'Test call' send \
-      send "Check that ${model} answers on ${cli}" skip "Write the settings without checking"
-    saved_test="$prompt_reply"
-  fi
-  [[ "$saved_test" != send ]] || test_call=1
   current_council="$(CODE_FINDER_COUNCIL_MODELS='' resolve_tunable CODE_FINDER_COUNCIL_MODELS "$DOTENV")"
   if [[ "$council_stage" != confirmed ]]; then
+    saved_test=""
     choose_council "$current_council"
     council_stage=confirmed
   fi
@@ -1093,7 +1108,17 @@ council=""
 if [[ -n "$council_arg" ]]; then
   council="$(parse_code_finder_models "$council_arg" "$cli")" || exit 1
 fi
+if [[ "$mode" == wizard ]] || ((test_call)); then
+  print_probe_notice "$council"
+fi
 if [[ "$mode" == wizard ]]; then
+  test_call=0
+  if [[ -z "$saved_test" ]]; then
+    menu 'Test call (the prompt "Reply with OK"):' 'Test call' send \
+      send "Check the models listed above" skip "Write the settings without checking"
+    saved_test="$prompt_reply"
+  fi
+  [[ "$saved_test" != send ]] || test_call=1
   council_display="${council//$'\n'/, }"
   printf '\nReview setup\n  CLI: %s\n  Model: %s\n  Effort: %s\n  Code Finder council: %s\n' \
     "$(cli_label "$cli")" "$model" "$effort" "${council_display:-default review model}" >&2
