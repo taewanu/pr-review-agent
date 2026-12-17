@@ -585,7 +585,7 @@ DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
 # pipeline's input (anchor_findings split, commit-driven resolution).
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
-# Keep Code Finder output outside the clone so peers and the Verifier can't
+# Keep Code and Security Finder output outside the clone so peers and the Verifier can't
 # read transcripts, model metadata, or each other's findings from their tools.
 CODE_DIR="$(mktemp -d /tmp/pr-review-code.XXXXXX)"
 RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
@@ -740,12 +740,8 @@ else
   log_info "intent role skipped: no description and no linked issue"
 fi
 if [[ "$RUN_SECURITY_FINDER" == true ]]; then
-  if [[ -f "$SCRIPT_DIR/../.claude/agents/review-agent-security.md" ]]; then
-    LENS_LABELS+=(security)
-    LENS_RAW_FILES+=("$SCRATCH/.pr-review-raw-security.txt")
-  else
-    log_info "Security finder selected by router but skipped: review-agent-security.md is not installed"
-  fi
+  LENS_LABELS+=(security)
+  LENS_RAW_FILES+=("$CODE_DIR/.pr-review-raw-security.txt")
 fi
 
 AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"

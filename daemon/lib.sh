@@ -790,9 +790,9 @@ review_guide_section() {
 }
 
 # agent_definition <agent-file>
-# Renders the agent definition with the Finder's section from the operator's guide.
+# Renders the agent definition with the Finder's guide section and output contract.
 agent_definition() {
-  local fields name description tools prompt heading section
+  local fields name description tools prompt heading section contract_file contract
   if ! fields="$(agent_fields "$1")"; then
     log_err "agent definition ${fields}"
     return 1
@@ -806,11 +806,18 @@ agent_definition() {
   case "$name" in
     review-agent-code) heading=Code ;;
     review-agent-intent) heading=Intent ;;
+    review-agent-security) heading=Security ;;
     *) heading="" ;;
   esac
   if [[ -n "$heading" ]]; then
     section="$(review_guide_section "$heading")" || return 1
-    prompt+=$'\n\n'"$section"
+    contract_file="$(dirname "${BASH_SOURCE[0]}")/../docs/finder-output.md"
+    if [[ ! -f "$contract_file" ]] ||
+      ! contract="$(cat "$contract_file")" || [[ "$contract" != *[![:space:]]* ]]; then
+      log_err "Finder output contract ${contract_file}: expected a readable, nonempty file"
+      return 1
+    fi
+    prompt+=$'\n\n'"$section"$'\n\n'"$contract"
   fi
   jq -n --arg name "$name" --arg description "$description" --arg tools "$tools" \
     --arg prompt "$prompt" \
@@ -954,8 +961,9 @@ agent_system_prompt() {
 #
 # <mode> says what the agent may do:
 #   read-only    inspect the clone and answer in its final message, with the body
-#                of this checkout's .claude/agents/<agent-name>.md and any
-#                matching guide section as its system prompt (<raw-out>.system.md).
+#                of this checkout's .claude/agents/<agent-name>.md as its system
+#                prompt (<raw-out>.system.md). Finders also get their guide
+#                section and the shared output contract from this checkout.
 #
 # Every definition comes from this checkout, never the clone, because the clone
 # holds the PR head and its author controls it.
@@ -971,7 +979,7 @@ run_agent() (
   esac
   unset -v CODE_FINDER_COUNCIL_MODELS
   local gh_denies='[]'
-  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-editor ]]; then
+  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-security || "${6:-}" == review-agent-editor ]]; then
     unset -v GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
       GITHUB_APP_TOKEN GH_APP_TOKEN GITHUB_APP_INSTALLATION_TOKEN GH_APP_INSTALLATION_TOKEN \
       _GH_TOKEN_VALUE "${!_GH_TOKEN_CACHE_@}" || return 1
@@ -1165,7 +1173,7 @@ run_agent_agy() {
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
   fi
-  if [[ "$agent" == review-agent-code || "$agent" == review-agent-editor ]]; then
+  if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1

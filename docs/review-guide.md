@@ -1,6 +1,6 @@
 # Default review guide
 
-The daemon adds the matching section to each Finder's prompt. The Security section is a checklist for the planned Security Finder.
+The daemon adds the matching section to each Finder's prompt. The Security Finder runs only when the diff touches Risky paths.
 
 ## Code
 
