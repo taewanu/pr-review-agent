@@ -14,6 +14,7 @@ other's raw file.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -22,6 +23,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
+LIB = REPO_ROOT / "daemon" / "lib.sh"
 AGENTS = REPO_ROOT / ".claude" / "agents"
 
 
@@ -49,13 +51,151 @@ def test_every_role_label_has_an_agent():
         )
 
 
-def test_intent_is_the_only_role_given_the_intent_file():
-    body = REVIEW_PR.read_text()
-    for match in re.finditer(r'INTENT_BASENAME"?\s*$', body, re.M):
-        window = body[: match.start()].rsplit("\n", 6)[-6:]
-        assert any("intent" in line for line in window), (
-            "the intent file is passed outside an intent-only branch"
+def _routing_source() -> str:
+    routing = REVIEW_PR.read_text().split("# Line-numbered diff for the agents", 1)[1]
+    return routing.split("\n", 1)[1].split("GUIDANCE_BASENAME=", 1)[0]
+
+
+def _intent_setup_source(source: str) -> str:
+    return source[source.index("build_intent_file()") : source.index("EDIT_RAW_FILE=")] + (
+        _routing_source()
+    )
+
+
+def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
+    source = REVIEW_PR.read_text()
+    intent = _intent_setup_source(source)
+    dispatch = source[
+        source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
+            "# Confidence gate threshold"
         )
+    ]
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRIPT_DIR="{LIB.parent}"
+    SCRATCH="$(make_clone_dir pr-review-test)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    NUMBERED_BASENAME=diff.txt
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    DIFF_FILE="$SCRATCH/diff"
+    touch "$DIFF_FILE"
+    INTENT_DIR=""
+    INTENT_FILE=""
+    GUIDANCE_BASENAME=""
+    REVIEW_AGENT_TIMEOUT=10
+    PRA_APP_ID=1
+    PRA_INSTALLATION_ID=2
+    meta='{{"body":"private-pr-description","closingIssuesReferences":[
+      {{"number":123,"repository":{{"name":"repo","owner":{{"login":"owner"}}}}}}
+    ]}}'
+    run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
+    run_agent() {{
+      case "$6" in
+        review-agent-code)
+          if grep -rqE 'private-pr-description|private-linked-issue' .; then
+            return 1
+          fi
+          printf '%s' code >"$4"
+          ;;
+        review-agent-intent)
+          if [[ "$3" == "$PWD/"* ]]; then
+            return 1
+          fi
+          grep -q private-pr-description "$3" && grep -q private-linked-issue "$3" || return 1
+          printf '%s' intent >"$4"
+          ;;
+      esac
+    }}
+    {intent}
+    {dispatch}
+    [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
+    source = REVIEW_PR.read_text()
+    intent = _intent_setup_source(source)
+    dispatch = source[
+        source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
+            "# Confidence gate threshold"
+        )
+    ]
+    editor = source[source.index("EDIT_ARGS=(") : source.index('log_step "applying edits"')]
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRIPT_DIR="{LIB.parent}"
+    SCRATCH="$(make_clone_dir pr-review-test)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
+    NUMBERED_BASENAME=diff.txt
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    DIFF_FILE="$SCRATCH/diff"
+    touch "$DIFF_FILE"
+    GUIDANCE_BASENAME=""
+    REVIEW_AGENT_TIMEOUT=10
+    TRUNCATED_COUNT=0
+    meta='{{"body":"private-pr-description"}}'
+    INTENT_DIR=""
+    INTENT_FILE=""
+    run_agent() {{
+      case "$6" in
+        review-agent-code) printf '%s' code >"$4" ;;
+        review-agent-intent)
+          printf '%s' private-pr-description >"$4"
+          printf '%s' private-pr-description >"$4.events"
+          printf '%s' 0.25 >"$4.cost"
+          ;;
+        review-agent-editor)
+          [[ "$3" != "$PWD/"* && "$3" == /tmp/* ]] || return 1
+          if grep -rF private-pr-description .; then
+            return 1
+          elif [[ "$?" -ne 1 ]]; then
+            return 1
+          fi
+          case "$finding_type" in
+            intent)
+              grep -qF 'WHAT THE CHANGE SAYS IT DOES' "$3" || return 1
+              grep -qF private-pr-description "$3" || return 1
+              ;;
+            *)
+              if grep -qF private-pr-description "$3"; then return 1; fi
+              ;;
+          esac
+          printf '%s' decisions >"$4"
+          ;;
+      esac
+    }}
+    {intent}
+    {dispatch}
+    [[ -f "$SCRATCH/.pr-review-raw-intent.txt.cost" ]]
+    for finding_type in bug intent; do
+      jq -n --arg type "$finding_type" \
+        '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
+      rm -f "$EDIT_RAW_FILE"
+      {editor}
+      [[ "$(<"$EDIT_RAW_FILE")" == decisions ]]
+    done
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _run_routing(
@@ -74,8 +214,6 @@ def _run_routing(
     diff_file.write_text(
         f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
     )
-    routing = REVIEW_PR.read_text().split("# Line-numbered diff for the agents", 1)[1]
-    routing = routing.split("\n", 1)[1].split("GUIDANCE_BASENAME=", 1)[0]
     script = (
         r"""
     set -euo pipefail
@@ -84,11 +222,14 @@ def _run_routing(
     DIFF_FILE="$3"
     NUMBERED_FILE="$SCRATCH/numbered"
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    INTENT_DIR=""
+    INTENT_FILE=""
+    trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
     meta="$4"
     build_intent_file() { echo run; }
     log_info() { printf '%s\n' "$*"; }
     """
-        + routing
+        + _routing_source()
         + r"""
     printf 'roles=%s\n' "${LENS_LABELS[*]}"
     printf 'payloads=%s\n' "${LENS_RAW_FILES[*]##*/}"
@@ -182,6 +323,6 @@ def test_intent_file_carries_the_commit_messages_rung():
 
 def test_editor_verifies_intent_findings_against_the_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
-    assert "intent" in editor and ".pr-review-intent.md" in editor, (
+    assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
         "the editor's drop rule would delete every intent finding (ADR 0035)"
     )

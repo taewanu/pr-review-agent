@@ -5,7 +5,7 @@ This page covers what the daemon needs, choosing the agent CLI and model, how a 
 ## Requirements
 
 - **A machine that stays on.** macOS is the tested platform. CI runs the test suite on Linux. The foreground loop runs without `launchd`. Only background mode needs it.
-- **Claude Code v2.1.281 or later**, as `claude` on your `PATH`, signed in. The daemon passes role definitions to `--agents` as a file, which v2.1.281 added. The daemon checks the version before each review. To review with the Codex CLI instead, see [Codex](#codex).
+- **Claude Code v2.1.281 or later**, as `claude` on your `PATH`, signed in. The daemon checks the version before each review. To review with the Codex CLI instead, see [Codex](#codex).
 - **On Linux, `bubblewrap` and `socat`.** Claude Code's sandbox needs both there. On Ubuntu 26.04, Ubuntu's default AppArmor profile for `bwrap` stops agent shell commands from running in the sandbox, and the AppArmor fixes in Claude Code's sandboxing docs did not lift it in testing.
 - **`gh`** ([GitHub CLI](https://cli.github.com/)), **`git`**, **`jq`**, **`openssl`**, and **`curl`** on your `PATH`. You do not need `gh auth login`. The daemon signs in as the App.
 - **Python 3.13 or later**, with the dependencies in `pyproject.toml` installed in a virtual environment.
@@ -67,6 +67,8 @@ For each remaining PR, the daemon:
 On later commits, the daemon reviews only the new changes. It resolves threads whose findings the new code fixed ([ADR 0017](adr/0017-commit-driven-thread-resolution.md)).
 
 Role definitions come from `.claude/agents/` in the daemon's checkout, not from the per-PR clone ([ADR 0007](adr/0007-operator-bundled-agents.md)). To change how reviews behave, edit those files.
+
+On both harnesses, the Code finder and the Verifier (editor) run without GitHub tokens, `gh`, or web tools. The daemon keeps PR claims outside the clone and supplies them to the Verifier only in its prompt, when there are intent findings to verify.
 
 ## Codex
 

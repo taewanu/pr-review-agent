@@ -63,8 +63,7 @@ def parse_dryrun_contract(stdout: str) -> dict[str, str]:
 
 def sum_cost(scratch_dir: Path) -> float | None:
     """Sum the `.cost` sidecars review-pr.sh leaves in the scratch, one per
-    claude -p session (the generation orchestrator, the editor, each judge-fix
-    call; per-role costs are not separable under the orchestrator dispatch).
+    claude -p session (each finder, the editor, each judge-fix call).
     None when there is no sidecar at all: the harness reported no cost (codex
     never does), and a $0 would read as a free review."""
     cost_files = list(Path(scratch_dir).glob("*.cost"))
