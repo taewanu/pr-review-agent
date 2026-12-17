@@ -1064,7 +1064,11 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
             ["bash", str(SETUP), str(dotenv)], stdin=slave, stdout=slave, stderr=slave, env=env
         ) as process:
             try:
-                respond(b"Agent CLI [claude]:", b"claude\ndefault-model\nhigh\nskip\n")
+                respond(b"> claude (default)", b"\n")
+                respond(b"Model [", b"default-model\n")
+                respond(b"Up/Down or j/k: move   Enter: select", b"\n")
+                respond(b"> send (default)", b"\x1b[B")
+                respond(b"> skip", b"\n")
                 respond(b"Rows 1-5 of 6", b"\x1b[B ", idle=1.1)
                 respond(b"> [x] 2. default-model", b"jj ", idle=1.1)
                 respond(b"> [ ] example-second", b"\x1b[A ", idle=1.1)
@@ -1087,6 +1091,57 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == (
         "claude:default-model,codex:example-first,agy:custom-model"
     )
+
+
+@pytest.mark.parametrize("width", [35, 70])
+def test_terminal_setup_highlights_current_settings_or_uses_numbered_fallback(base, width):
+    dotenv = _dotenv(base)
+    dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-second\nREVIEW_EFFORT=low\n")
+    env = _env(base, FAKE_CATALOG=_catalog(base), TERM="xterm")
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (12, width))
+    original = termios.tcgetattr(slave)
+    pending = b""
+
+    def respond(prompt, keys):
+        nonlocal pending
+        deadline = time.monotonic() + 8
+        while prompt not in pending:
+            assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], pending
+            pending += os.read(master, 4096)
+        pending = pending.split(prompt, 1)[1]
+        os.write(master, keys)
+
+    try:
+        with subprocess.Popen(
+            ["bash", str(SETUP), str(dotenv)], stdin=slave, stdout=slave, stderr=slave, env=env
+        ) as process:
+            try:
+                if width == 70:
+                    respond(b"> codex (default)", b"\n")
+                    respond(b"> example-second (default)", b"\n")
+                    respond(b"> low (default)", b"\n")
+                    respond(b"> send (default)", b"\x1b[B")
+                    respond(b"> skip", b"\n")
+                    respond(b"Code Finder council (0 selected)", b"\n")
+                else:
+                    respond(b"Agent CLI [codex]:", b"\n")
+                    respond(b"Model [example-second]:", b"\n")
+                    respond(b"Effort [low]:", b"\n")
+                    respond(b"Test call [send]:", b"skip\n")
+                    respond(b"Council models [done]:", b"\n")
+                assert process.wait(timeout=8) == 0
+                assert termios.tcgetattr(slave) == original
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+    assert _resolve("REVIEW_HARNESS", dotenv) == "codex"
+    assert _resolve("REVIEW_MODEL", dotenv) == "example-second"
+    assert _resolve("REVIEW_EFFORT", dotenv) == "low"
 
 
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
@@ -1115,7 +1170,11 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
     try:
         with run() as process:
             try:
-                wait_for(b"Agent CLI [claude]:", b"claude\ndefault-model\nhigh\nskip\n")
+                wait_for(b"> claude (default)", b"\n")
+                wait_for(b"Model [", b"default-model\n")
+                wait_for(b"Up/Down or j/k: move   Enter: select", b"\n")
+                wait_for(b"> send (default)", b"\x1b[B")
+                wait_for(b"> skip", b"\n")
                 wait_for(b"Rows 1-6 of 6", b"jj ")
                 wait_for(b"> [x] 1. example-first", b"k ")
                 wait_for(b"> [x] 2. default-model")
@@ -1129,7 +1188,7 @@ def test_terminal_council_saves_order_and_restores_terminal_on_signal(base, stop
                     process.kill()
         with run() as process:
             try:
-                summary = wait_for(b"Setup progress [resume]:", b"\n")
+                summary = wait_for(b"> resume (default)", b"\n")
                 assert b"Council picks: codex:example-first,claude:default-model" in summary
                 wait_for(b"[x] 1. example-first", b"\n")
                 wait_for(b"Wrote these lines to")
