@@ -159,7 +159,11 @@ test('diagram connects each Verifier to its own branch at wide and narrow sizes'
     route: { code_finder_models: 1, run_intent_finder: true, run_security_finder: false },
   });
   for (const columns of [80, 140]) {
-    const app = await mount(<>{diagramRows(workflow, columns, 10)}</>);
+    const app = await mount(<Text />);
+    await act(async () => {
+      Object.defineProperty(app.stdout, 'columns', { value: columns, configurable: true });
+      app.rerender(<>{diagramRows(workflow, columns, 10)}</>);
+    });
     const frame = app.lastFrame() ?? '';
     assert.match(frame, /Risk Check/);
     assert.match(frame, /Router/);

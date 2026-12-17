@@ -22,6 +22,8 @@ function label(step: WorkflowStep, now: number) {
 }
 
 export function diagramRows(steps: WorkflowStep[], columns: number, now: number): ReactNode[] {
+  const width = Math.max(1, Math.floor((columns - 8) / 3));
+  const rootIndent = columns >= 100 ? ' '.repeat(width + 2) : '';
   const byId = (id: string) => steps.find((step) => step.id === id);
   const rows: ReactNode[] = [];
   const preparation = steps.filter((step) => step.id.startsWith('phase-'));
@@ -43,14 +45,14 @@ export function diagramRows(steps: WorkflowStep[], columns: number, now: number)
         color={step.status === 'running' ? 'cyan' : undefined}
         wrap="truncate-end"
       >
+        {rootIndent}
         {label(step, now)} · {step.model}
       </Text>,
     );
     if (id === 'risk-check')
       rows.push(
         <Text key="risk-arrow" dimColor>
-          {' '}
-          ↓
+          {rootIndent}↓
         </Text>,
       );
   }
@@ -82,18 +84,17 @@ export function diagramRows(steps: WorkflowStep[], columns: number, now: number)
             color={step.status === 'running' ? 'cyan' : undefined}
             wrap="truncate-end"
           >
-            {' '}
+            {'    '}
             {step.id.startsWith('verifier-') ? '↓ ' : ''}
             {label(step, now)}
           </Text>,
         );
     }
   } else {
-    const width = Math.max(1, Math.floor((columns - 8) / 3));
     rows.push(
       <Text key="branches" dimColor>
         {'  ┌'.padEnd(width, '─')}
-        {'┼'.padEnd(width, '─')}
+        {'┴'.padEnd(width, '─')}
         {'┐'}
       </Text>,
     );
