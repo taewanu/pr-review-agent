@@ -106,7 +106,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
 
 def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
     source = REVIEW_PR.read_text()
-    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("EDIT_RAW_FILE=")]
+    intent = source[source.index("LENS_LABELS=(code intent)") : source.index("PAYLOAD_FILE=")]
     dispatch = source[
         source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
             "# Confidence gate threshold"
@@ -120,7 +120,6 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     SCRATCH="$(make_clone_dir pr-review-test)"
     trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
-    EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
     NUMBERED_BASENAME=diff.txt
     GUIDANCE_BASENAME=""
     touch "$SCRATCH/$NUMBERED_BASENAME"
@@ -139,6 +138,7 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
           ;;
         review-agent-editor)
           [[ "$3" != "$PWD/"* && "$3" == /tmp/* ]] || return 1
+          [[ "$4" != "$PWD/"* && "$4" == /tmp/* ]] || return 1
           if grep -rF private-pr-description .; then
             return 1
           elif [[ "$?" -ne 1 ]]; then
@@ -163,9 +163,8 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     for finding_type in bug intent; do
       jq -n --arg type "$finding_type" \
         '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
-      rm -f "$EDIT_RAW_FILE"
       {editor}
-      [[ "$(<"$EDIT_RAW_FILE")" == decisions ]]
+      [[ "$(<"$INTENT_DIR/.pr-review-edit-raw-0.txt")" == decisions ]]
     done
     """
     result = subprocess.run(
@@ -263,5 +262,5 @@ def test_intent_file_carries_the_commit_messages_rung():
 def test_editor_verifies_intent_findings_against_the_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
     assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
-        "the editor's drop rule would delete every intent finding (ADR 0035)"
+        "the Verifier's drop rule would delete every intent finding (ADR 0035)"
     )
