@@ -66,12 +66,12 @@ test('editing preserves Unicode and Ctrl+U clears without submitting', async () 
 
 test('home shows the banner above the menu and hides it when it cannot fit', async () => {
   const app = await mount(<Home onRun={() => {}} onSetup={() => {}} onQuit={() => {}} />);
-  assert.match(app.lastFrame() ?? '', /_M_\/[\s\S]+Try the demo/);
+  assert.match(app.lastFrame() ?? '', /[▀▄█][\s\S]+Try the demo/);
   await act(async () => {
     Object.defineProperty(app.stdout, 'columns', { value: 40 });
     app.stdout.emit('resize');
   });
-  assert.doesNotMatch(app.lastFrame() ?? '', /_M_\//);
+  assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
   assert.match(app.lastFrame() ?? '', /Try the demo/);
 });
 
