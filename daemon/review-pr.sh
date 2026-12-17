@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=daemon/lib.sh disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# Resolved before anything else, so a bad harness or a codex run without a codex
+# Resolved before anything else, so a bad harness or a codex or agy run without a
 # model fails here rather than after the status comment announces a review.
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
@@ -18,11 +18,11 @@ for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
     exit 1
   fi
 done
-if [[ "$REVIEW_HARNESS" == claude ]]; then
-  require_claude_version || exit 1
-else
-  require_real_codex || exit 1
-fi
+case "$REVIEW_HARNESS" in
+  claude) require_claude_version || exit 1 ;;
+  codex) require_real_codex || exit 1 ;;
+esac
+# The App key substitutes for gh auth login; the App ID is resolved for the base repo.
 if [[ ! -r "$APP_KEY_PATH" ]]; then
   log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
   exit 1
@@ -145,6 +145,7 @@ CHECK_RUN_ID=""
 CHECK_RUN_CONCLUDED=0
 
 LOCK_FILE=""
+CODE_DIR=""
 INTENT_DIR=""
 INTENT_FILE=""
 
@@ -153,11 +154,11 @@ INTENT_FILE=""
 log_total_review_cost() {
   [[ -n "${SCRATCH:-}" ]] || return 0
   # Empty until a sidecar is found: no sidecar means no agent reported a cost
-  # (codex never does), which the ledger records as unknown rather than $0.
+  # (codex and agy never do), which the ledger records as unknown rather than $0.
   local total_cost="" cost_file
   while IFS= read -r cost_file; do
     total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
-  done < <(find "$SCRATCH" -maxdepth 1 -name ".pr-review-*.cost" -type f)
+  done < <(find "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} -maxdepth 1 -name ".pr-review-*.cost" -type f)
   if [[ -n "$total_cost" ]]; then
     log_info "total review cost: \$${total_cost}"
   fi
@@ -170,6 +171,15 @@ log_total_review_cost() {
 
 cleanup() {
   release_pr_lock "${LOCK_FILE:-}"
+  if [[ -n "${CODE_DIR:-}" ]]; then
+    if [[ $KEEP_SCRATCH -eq 1 && -d "$SCRATCH" ]]; then
+      local artifact
+      for artifact in "$CODE_DIR"/.pr-review-*; do
+        [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
+      done
+    fi
+    rm -rf "$CODE_DIR"
+  fi
   if [[ -n "$INTENT_DIR" ]]; then
     rm -rf "$INTENT_DIR"
   fi
@@ -452,7 +462,10 @@ DIFF_FILE="$SCRATCH/$DIFF_BASENAME"
 # Agents read line numbers from a copy; anchor and validate against the raw diff.
 NUMBERED_BASENAME=".pr-review-diff-numbered.txt"
 NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
-RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+# Keep Code Finder output outside the clone so peers and the Verifier can't
+# read transcripts, model metadata, or each other's findings from their tools.
+CODE_DIR="$(mktemp -d /tmp/pr-review-code.XXXXXX)"
+RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 
 # A refactor commit can claim behavior preservation. Mark unavailable evidence
 # explicitly so the intent role sees a gap rather than a reason to guess.
@@ -664,7 +677,7 @@ REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
 [[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
 
-# Log the pinned model so a wrong model is detectable from the outside.
+# Log the pinned default so model drift outside the Code Finder council is visible.
 log_info "model: ${REVIEW_MODEL}"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 log_info "effort: ${REVIEW_EFFORT}"
@@ -672,6 +685,9 @@ log_info "effort: ${REVIEW_EFFORT}"
 role_count="${#LENS_LABELS[@]}"
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
+code_council="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" "$CODE_FINDER_MODELS" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+code_member_count=0
+merge_harness="$REVIEW_HARNESS"
 role_args=()
 for role_i in "${!LENS_LABELS[@]}"; do
   role_label="${LENS_LABELS[$role_i]}"
@@ -680,8 +696,38 @@ for role_i in "${!LENS_LABELS[@]}"; do
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
   print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" >"$role_prompt"
-  role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label")
+  if [[ "$role_label" != code ]]; then
+    role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
+    continue
+  fi
+  member=0
+  while IFS=: read -r member_harness member_model; do
+    member=$((member + 1))
+    code_member_count="$member"
+    phase=code
+    member_raw="$role_raw"
+    if ((member > 1)); then
+      phase="code-$member"
+      member_raw="${role_raw%/*}/.pr-review-raw-$phase.txt"
+      LENS_RAW_FILES+=("$member_raw")
+    fi
+    if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
+      case "$member_harness" in
+        claude) require_claude_version ;;
+        codex) require_real_codex ;;
+        agy)
+          command -v agy >/dev/null 2>&1 || {
+            log_err "Code Finder council requires 'agy' on PATH"; exit 1
+          }
+          ;;
+      esac
+    fi
+    [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
+    log_info "Code Finder ($phase): $member_harness:$member_model"
+    role_args+=("$phase" "$role_prompt" "$member_raw" review-agent-code "$member_harness" "$member_model")
+  done <<<"$code_council"
 done
+role_count="${#LENS_RAW_FILES[@]}"
 review_rc=0
 (
   cd "$SCRATCH" || exit 1
@@ -709,10 +755,15 @@ MAX_FINDINGS="$(resolve_tunable MAX_FINDINGS "$SCRIPT_DIR/../.env")"
 [[ -n "$MAX_FINDINGS" ]] && export MAX_FINDINGS
 
 log_step "merging role findings"
-# Apply the voice gate to the final payload rather than to each finder draft.
+# Keep duplicate candidates together so the Verifier can judge them before styling.
+# Carry quota pauses into the status comment so authors see the actual resume time.
 merge_rc=0
-merge_role_payloads "$REVIEW_HARNESS" "$AUTHOR_FILE" "$EXTRACT_ERR" \
-  "${LENS_RAW_FILES[@]}" || merge_rc=$?
+merge_args=("${LENS_RAW_FILES[@]}")
+if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+  merge_args+=(--defer-cap)
+fi
+merge_role_payloads "$merge_harness" "$AUTHOR_FILE" "$EXTRACT_ERR" \
+  "${merge_args[@]}" || merge_rc=$?
 if [[ "$review_rc" -eq "$TIMEOUT_EXIT" && "$MERGE_CATEGORY" != session-limit ]]; then
   log_failure review-timeout "$PR_URL" "$HEAD_OID" "review roles exceeded ${REVIEW_AGENT_TIMEOUT}s"
   exit 1
@@ -732,6 +783,9 @@ TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 # Keep the PR description isolated to Intent verification. Still apply the
 # voice gate when verification is bypassed.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT")
+if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+  EDIT_ARGS+=(--cap-findings)
+fi
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   if [[ -z "$INTENT_DIR" ]]; then
     INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"

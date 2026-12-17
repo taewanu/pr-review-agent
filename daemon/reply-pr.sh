@@ -17,11 +17,11 @@ for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
     exit 1
   fi
 done
-if [[ "$REVIEW_HARNESS" == claude ]]; then
-  require_claude_version || exit 1
-else
-  require_real_codex || exit 1
-fi
+case "$REVIEW_HARNESS" in
+  claude) require_claude_version || exit 1 ;;
+  codex) require_real_codex || exit 1 ;;
+esac
+# The App key substitutes for gh auth login. No footer means no App-owner probe.
 if [[ ! -r "$APP_KEY_PATH" ]]; then
   log_err "App private key not readable at $APP_KEY_PATH — place it there or set APP_KEY_PATH (ADR 0036)"
   exit 1
