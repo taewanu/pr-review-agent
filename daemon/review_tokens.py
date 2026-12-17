@@ -17,7 +17,7 @@ def render_token_usage(*directories: Path) -> str:
             if match := REVIEW_SIDECAR.fullmatch(sidecar.name):
                 role = match[1] or "code"
             elif EDITOR_SIDECAR.fullmatch(sidecar.name):
-                role = "editor"
+                role = "verifier"
             else:
                 continue
             if sidecar.is_symlink() or not sidecar.is_file():

@@ -424,7 +424,7 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     assert (tmp_path / ".pr-review-raw.txt.cost").read_text() == "0.01\n"
     assert (tmp_path / ".pr-review-raw-code-2.txt.tokens").read_text() == "100\n"
     assert (tmp_path / "token-usage").read_text() == (
-        "Token usage: 1,400 tokens (code: 1,000 · code-2: 100 · editor: 300)\n"
+        "Token usage: 1,400 tokens (code: 1,000 · code-2: 100 · verifier: 300)\n"
     )
 
 

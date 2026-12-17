@@ -299,7 +299,7 @@ def test_token_usage_posts_only_in_the_review_footer():
     assert body.endswith(f"\n\n_{usage}_\n<!-- pr-review-agent:sha:{FIXTURE_HEAD_SHA} -->")
 
 
-def test_token_usage_sums_editor_batches_and_ignores_unusable_sidecars(tmp_path):
+def test_token_usage_sums_verifier_batches_and_ignores_unusable_sidecars(tmp_path):
     for filename, value in {
         ".pr-review-raw-intent.txt.tokens": "125\n",
         ".pr-review-raw-risk-check.txt.tokens": "50",
@@ -322,7 +322,7 @@ def test_token_usage_sums_editor_batches_and_ignores_unusable_sidecars(tmp_path)
         check=True,
     )
     assert result.stdout.strip() == (
-        "Token usage: 425 tokens (editor: 250 · intent: 125 · risk-check: 50)"
+        "Token usage: 425 tokens (intent: 125 · risk-check: 50 · verifier: 250)"
     )
 
 
