@@ -411,7 +411,7 @@ choose_council() {
       options+=("$p:$model_slug" "$(cli_label "$p")")
     done < <(bash "$SCRIPT_DIR/setup-model.sh" --list-models --harness "$p" "$DOTENV" 2>/dev/null)
   done
-  if [[ " ${options[*]} " != *" $cli:$model "* ]]; then
+  if [[ " ${options[*]-} " != *" $cli:$model "* ]]; then
     options+=("$cli:$model" "Default review model")
   fi
   while true; do
@@ -422,7 +422,7 @@ choose_council() {
       options_now+=(keep "Keep the existing council")
     fi
     for ((entry = 0; entry < ${#options[@]}; entry += 2)); do
-      [[ " ${selected[*]} " != *" ${options[$entry]} "* ]] || continue
+      [[ " ${selected[*]-} " != *" ${options[$entry]} "* ]] || continue
       options_now+=("${options[$entry]}" "${options[$((entry + 1))]}")
     done
     options_now+=(custom "Enter a model name or harness:model")
@@ -438,7 +438,7 @@ choose_council() {
         picked="$(parse_code_finder_models "$picked" "$cli")" || continue
         ;;
     esac
-    if [[ " ${selected[*]} " == *" $picked "* ]]; then
+    if [[ " ${selected[*]-} " == *" $picked "* ]]; then
       log_err "Council models must be distinct"
       continue
     fi
@@ -446,7 +446,7 @@ choose_council() {
   done
   (
     IFS=,
-    printf '%s' "${selected[*]}"
+    printf '%s' "${selected[*]-}"
   )
 }
 
