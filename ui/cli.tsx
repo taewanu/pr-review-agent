@@ -23,10 +23,9 @@ function App({ initial }: { initial: 'home' | 'setup' | ReviewMode }) {
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box marginY={1}>
-        <Text bold color="cyan">
-          pr-review-agent
+        <Text bold color="cyan" wrap="truncate-end">
+          pr-review-agent<Text dimColor> / local review console</Text>
         </Text>
-        <Text dimColor> / local review console</Text>
       </Box>
       {screen === 'home' ? (
         <Home

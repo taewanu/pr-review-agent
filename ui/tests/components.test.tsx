@@ -2,7 +2,8 @@ import React, { act } from 'react';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { cleanup, render } from 'ink-testing-library';
-import { Menu, Field } from '../components/primitives.js';
+import { Menu, Field, useTerminalSize } from '../components/primitives.js';
+import { Text } from 'ink';
 import { Home } from '../screens/home.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -81,4 +82,24 @@ test('live polling cannot start from the home screen without confirmation', asyn
   await press(app, '\x1b[B');
   await press(app, '\r');
   assert.equal(started, true);
+});
+
+test('terminal dimensions react to resize without keyboard input and release listeners', async () => {
+  function Size() {
+    const { columns, rows } = useTerminalSize();
+    return (
+      <Text>
+        {columns}x{rows}
+      </Text>
+    );
+  }
+  const app = await mount(<Size />);
+  assert.match(app.lastFrame() ?? '', /100x24/);
+  await act(async () => {
+    Object.defineProperties(app.stdout, { columns: { value: 40 }, rows: { value: 24 } });
+    app.stdout.emit('resize');
+  });
+  assert.match(app.lastFrame() ?? '', /40x24/);
+  await act(async () => app.unmount());
+  assert.equal(app.stdout.listenerCount('resize'), 0);
 });

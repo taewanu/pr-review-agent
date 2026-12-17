@@ -1,10 +1,26 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState, useSyncExternalStore } from 'react';
 import { Box, Text, useInput, useStdout } from 'ink';
+
+export function useTerminalSize() {
+  const { stdout } = useStdout();
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      stdout.on('resize', notify);
+      return () => {
+        stdout.off('resize', notify);
+      };
+    },
+    [stdout],
+  );
+  const columns = useSyncExternalStore(subscribe, () => stdout.columns || 80);
+  const rows = useSyncExternalStore(subscribe, () => stdout.rows || 24);
+  return { columns, rows };
+}
 
 export function Panel({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
-      <Text bold color="cyan">
+      <Text bold color="cyan" wrap="truncate-end">
         {title}
       </Text>
       {children}
@@ -22,8 +38,8 @@ export function Menu({
   initial?: number;
 }) {
   const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
-  const { stdout } = useStdout();
-  const visibleCount = Math.max(3, (stdout.rows || 24) - 14);
+  const { rows } = useTerminalSize();
+  const visibleCount = Math.max(3, rows - 14);
   const start = Math.max(
     0,
     Math.min(selected - Math.floor(visibleCount / 2), items.length - visibleCount),
