@@ -32,11 +32,10 @@ for cmd in gh "$REVIEW_HARNESS" jq git python3 openssl curl; do
     exit 1
   fi
 done
-if [[ "$REVIEW_HARNESS" == claude ]]; then
-  require_claude_version || exit 1
-else
-  require_real_codex || exit 1
-fi
+case "$REVIEW_HARNESS" in
+  claude) require_claude_version || exit 1 ;;
+  codex) require_real_codex || exit 1 ;;
+esac
 # App identity (ADR 0036): the App key must be readable; no `gh auth login` is
 # required. The reply path renders no footer, so it needs no App-owner probe.
 if [[ ! -r "$APP_KEY_PATH" ]]; then

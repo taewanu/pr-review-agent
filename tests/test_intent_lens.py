@@ -75,8 +75,9 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     source "{LIB}"
     SCRIPT_DIR="{LIB.parent}"
     SCRATCH="$(make_clone_dir pr-review-test)"
-    trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
-    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "$CODE_DIR" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
     NUMBERED_BASENAME=diff.txt
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
@@ -85,6 +86,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     INTENT_FILE=""
     GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
+    REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
     PRA_APP_ID=1
     PRA_INSTALLATION_ID=2
     meta='{{"body":"private-pr-description","closingIssuesReferences":[
@@ -93,7 +95,16 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
       case "$6" in
-        review-agent-code|review-agent-security)
+        review-agent-code)
+          [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
+          [[ "$5:$REVIEW_MODEL" == code:first || "$5:$REVIEW_MODEL" == code-2:second ]] || return 1
+          if grep -rqE 'private-pr-description|private-linked-issue' .; then
+            return 1
+          fi
+          printf '%s' "$5" >"$4"
+          ;;
+        review-agent-security)
+          [[ "$5:$REVIEW_MODEL" == security:test && "$4" == "$CODE_DIR/"* ]] || return 1
           if grep -rqE 'private-pr-description|private-linked-issue' .; then
             return 1
           fi
@@ -111,7 +122,8 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     {intent}
     {dispatch}
     [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
-    [[ "$(<"$SCRATCH/.pr-review-raw-security.txt")" == security ]]
+    [[ "$(<"$CODE_DIR/.pr-review-raw-security.txt")" == security ]]
+    [[ "$(<"$CODE_DIR/.pr-review-raw-code-2.txt")" == code-2 ]]
     """
     result = subprocess.run(
         ["bash", "-c", script],
@@ -145,6 +157,7 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     touch "$DIFF_FILE"
     GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
+    REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
     TRUNCATED_COUNT=0
     meta='{{"body":"private-pr-description"}}'
     INTENT_DIR=""
@@ -199,7 +212,12 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
 
 
 def _run_routing(
-    tmp_path: Path, body: str, issue_count: int, *, path: str = "main.py"
+    tmp_path: Path,
+    body: str,
+    issue_count: int,
+    *,
+    path: str = "main.py",
+    extra_path: str | None = None,
 ) -> list[str]:
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
@@ -208,7 +226,11 @@ def _run_routing(
         (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(
-        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        "".join(
+            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+new\n"
+            for p in (path, extra_path)
+            if p
+        )
     )
     script = (
         r"""
@@ -217,7 +239,8 @@ def _run_routing(
     SCRATCH="$2"
     DIFF_FILE="$3"
     NUMBERED_FILE="$SCRATCH/numbered"
-    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    CODE_DIR="$SCRATCH/code-output"
+    RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
     INTENT_DIR=""
     INTENT_FILE=""
     trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
@@ -282,6 +305,22 @@ def test_the_skip_leaves_the_code_role(tmp_path):
     output = _run_routing(tmp_path, "", 0, path="README.md")
     assert "intent role skipped: no description and no linked issue" in output
     assert output[-3:] == ["roles=code", "payloads=.pr-review-raw.txt", "verdict=prose-only"]
+
+
+@pytest.mark.parametrize(
+    ("path", "extra_path", "kind", "risky", "count"),
+    [
+        ("README.md", None, "tidying", False, 1),
+        ("main.py", None, "behavior_change", False, 2),
+        ("src/auth.py", None, "behavior_change", True, 2),
+        ("main.py", "README.md", "mixed", False, 2),
+    ],
+)
+def test_routing_selects_council_size_by_pr_kind(tmp_path, path, extra_path, kind, risky, count):
+    output = _run_routing(tmp_path, "", 0, path=path, extra_path=extra_path)
+    assert any(
+        f"kind={kind} risky={str(risky).lower()} code_models={count} " in line for line in output
+    )
 
 
 @pytest.mark.parametrize("body", ["", "Test the login change."])

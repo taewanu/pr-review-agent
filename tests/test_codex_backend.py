@@ -633,6 +633,8 @@ def _write_roles(clone: Path, roles: tuple[str, ...]) -> list[str]:
             f"{role}-prompt.txt",
             str(clone / f".pr-review-raw-{role}.txt"),
             f"review-agent-{role}",
+            "codex",
+            MODEL,
         ]
     return args
 
