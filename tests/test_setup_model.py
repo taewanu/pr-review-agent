@@ -2238,7 +2238,9 @@ def test_risk_step_probe_uses_the_runtime_effort_policy(base, target):
     env = _env(base, FAKE_CALLS=str(calls))
     result = _run(base, ["--step-model", "risk-check", target], dotenv, env)
     assert result.returncode == 0, result.stderr
-    selected = [line for line in _model_calls(calls) if "--model chosen" in line]
+    selected = [
+        line for line in _model_calls(calls) if "--model chosen" in line or "-m chosen" in line
+    ]
     assert len(selected) == 1, _model_calls(calls)
     if target.startswith("claude:"):
         assert "--effort low" in selected[0]
