@@ -119,9 +119,9 @@ def build_argv(
         # Never --sandbox: passing it makes codex ignore default_permissions.
         "-c",
         f'default_permissions="{PROFILE}"',
-        "-c",
-        f"model_reasoning_effort={_toml_string(effort)}",
     ]
+    if effort:
+        argv += ["-c", f"model_reasoning_effort={_toml_string(effort)}"]
     if system:
         argv += ["-c", f"developer_instructions={_toml_string(Path(system).read_text())}"]
     argv += [

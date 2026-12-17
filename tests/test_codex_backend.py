@@ -334,6 +334,14 @@ def test_system_prompt_reaches_developer_instructions_byte_for_byte(base):
     assert _config(argv)["developer_instructions"] == SYSTEM
 
 
+def test_empty_effort_uses_the_codex_model_default(base):
+    bindir = _install_fake(base)
+    argv = codex_exec.build_argv(
+        str(bindir / "codex"), str(base), str(base / "raw"), MODEL, "", None
+    )
+    assert "model_reasoning_effort" not in _config(argv)
+
+
 def test_unknown_agent_refuses_without_running_codex(base):
     result, _ = _run_agent(base, agent="review-agent-missing")
     assert result.returncode == 1

@@ -435,10 +435,14 @@ run_agent_agy() {
   fi
   here="$(dirname "${BASH_SOURCE[0]}")"
   # A descendant can hold a pipe open after timeout; follow a file instead.
+  local argv=(agy --print= --model "$REVIEW_MODEL")
+  if [[ -n "$REVIEW_EFFORT" ]]; then
+    argv+=(--effort "$REVIEW_EFFORT")
+  fi
   (
     cd "$run/workspace" || exit 1
     TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
-      TMPDIR="$run/tmp/" agy --print= --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+      TMPDIR="$run/tmp/" "${argv[@]}" \
       --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json
   ) <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
@@ -495,6 +499,8 @@ run_risk_check() (
   cd "$workdir" || return 1
   if [[ "$REVIEW_HARNESS" == claude ]]; then
     effort=low
+  elif [[ "$model" != "$REVIEW_MODEL" ]]; then
+    effort=""
   fi
   slot="$(acquire_claude_slot "risk check")" || return 1
   REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
