@@ -21,6 +21,9 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
     ]
     helpers = review[review.index("extract_file_level_failed()") : review.index("# resolution:")]
+    routing = review[
+        review.index("# Line-numbered diff for the agents") : review.index("GUIDANCE_BASENAME=")
+    ]
     stages = review[review.index("# Wall-clock backstop (#76)") :].replace(
         'bash "$SCRIPT_DIR/create-review.sh"', "submit_review"
     )
@@ -43,6 +46,29 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
     (tmp_path / "editor").write_text(
         _fenced({"summary": "No findings.", "decisions": [{"index": 0, "action": "drop"}]})
     )
+    diff = ""
+    if scenario == "security-healthy":
+        path = "src/auth.py"
+        diff = (
+            f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+        security_finding = good["comments"][0] | {
+            "path": path,
+            "body": "**Missing permission check.**",
+        }
+        (tmp_path / "security").write_text(_fenced({"summary": "", "comments": [security_finding]}))
+        (tmp_path / "security-editor").write_text(
+            _fenced({"summary": "No findings.", "decisions": [{"index": 1, "action": "drop"}]})
+        )
+        (tmp_path / "code-2").write_text(_fenced(good))
+        (tmp_path / "editor").write_text(
+            _fenced(
+                {
+                    "summary": "No findings.",
+                    "decisions": [{"index": i, "action": "drop"} for i in (0, 2)],
+                }
+            )
+        )
     if scenario == "council":
         original = good["comments"][0]
         (tmp_path / "code-2").write_text(
@@ -68,10 +94,11 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
                 }
             )
         )
-    (tmp_path / "diff").write_text("")
+    (tmp_path / "diff").write_text(diff)
     setup = r"""
 set -euo pipefail
 SCRIPT_DIR="$1" SCRATCH="$2" REVIEW_HARNESS="$3" scenario="$4"
+default_harness="$REVIEW_HARNESS"
 source "$SCRIPT_DIR/lib.sh"
 BASE_OWNER=owner BASE_REPO=repo PR_NUMBER=1
 APP_ID=1 PRA_APP_ID=1 PRA_INSTALLATION_ID=2 PRA_BOT_LOGIN_GQL=app
@@ -97,6 +124,14 @@ elif [[ "$scenario" == council* ]]; then
   fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
+elif [[ "$scenario" == security-healthy ]]; then
+  CODE_FINDER_COUNCIL_MODELS=model-one,model-two,model-three
+  CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
+  meta='{"body":"PR claims"}'
+  build_intent_file() { printf 'PR claims\n' >"$INTENT_FILE"; }
+  NUMBERED_BASENAME=numbered DIFF_FILE="$SCRATCH/diff"
+  NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+  RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 elif [[ "$scenario" != code-only ]]; then
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
@@ -104,7 +139,7 @@ elif [[ "$scenario" != code-only ]]; then
   LENS_LABELS+=(intent)
   LENS_RAW_FILES+=("$INTENT_DIR/intent.raw")
 fi
-NUMBERED_BASENAME=diff DIFF_FILE="$SCRATCH/diff"
+NUMBERED_BASENAME="${NUMBERED_BASENAME:-diff}" DIFF_FILE="$SCRATCH/diff"
 AUTHOR_FILE="$SCRATCH/author" EXTRACT_ERR="$SCRATCH/merge.err"
 EDIT_RAW_FILE="$SCRATCH/edit.raw" EDIT_ERR="$SCRATCH/edit.err"
 PAYLOAD_FILE="$SCRATCH/payload" ANCHOR_OUT="$SCRATCH/anchor.out"
@@ -157,6 +192,26 @@ run_agent() {
     intent:finder-invalid|editor:editor-invalid) printf 'no JSON here\n' >"$4" ;;
     editor:editor-timeout) return "$TIMEOUT_EXIT" ;;
     editor:editor-partial-output) cp editor "$4"; return 1 ;;
+    security:security-healthy)
+      [[ "$REVIEW_HARNESS:$REVIEW_MODEL" == "$default_harness:test" ]] || return 1
+      [[ "$4" == "$CODE_DIR/"* ]] || return 1
+      cp security "$4"
+      ;;
+    editor:security-healthy)
+      case "$3" in
+        *-security.txt)
+          grep -qF '"finder": "security"' "$3" || return 1
+          if grep -qE 'PR claims|Diverging state' "$3"; then return 1; fi
+          cp security-editor "$4"
+          ;;
+        *-code.txt)
+          grep -qF '"finder": "code"' "$3" || return 1
+          if grep -qF 'Missing permission check' "$3"; then return 1; fi
+          cp editor "$4"
+          ;;
+        *) return 1 ;;
+      esac
+      ;;
     code:code-only|code:unset-council) cp intent "$4" ;;
     code:council-empty|code-2:council-empty) cp intent "$4" ;;
     code-2:council-failed) return 1 ;;
@@ -174,7 +229,16 @@ run_agent() {
         [
             "bash",
             "-c",
-            "\n".join((setup, handlers, helpers, trap, stages)),
+            "\n".join(
+                (
+                    setup,
+                    handlers,
+                    helpers,
+                    trap,
+                    routing if scenario == "security-healthy" else "",
+                    stages,
+                )
+            ),
             "_",
             DAEMON,
             tmp_path,
@@ -187,7 +251,7 @@ run_agent() {
     )
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
 @pytest.mark.parametrize(
     ("scenario", "category", "calls"),
     [
@@ -202,6 +266,7 @@ run_agent() {
         ("editor-timeout", "edit-timeout", {"code", "intent", "editor"}),
         ("editor-partial-output", "edit-agent-failed", {"code", "intent", "editor"}),
         ("healthy", None, {"code", "intent", "editor"}),
+        ("security-healthy", None, {"code", "code-2", "intent", "security", "editor"}),
         ("code-only", None, {"code"}),
     ],
 )
@@ -220,6 +285,8 @@ def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, 
         assert result.returncode == 0, result.stderr
         assert check["conclusion"] == "success"
         assert check["output"]["title"] == "No findings open on this commit"
+        if scenario == "security-healthy":
+            assert (tmp_path / "calls").read_text().splitlines().count("editor") == 2
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
