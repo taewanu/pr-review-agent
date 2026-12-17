@@ -40,6 +40,7 @@ with open(os.path.join(here, "calls.jsonl"), "a") as f:
     link = os.path.join(os.environ.get("HOME", ""), "Library", "Keychains")
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "env": dict(os.environ),
                         "tree": sorted(os.listdir(".")),
+                        "input": json.load(sys.stdin) if "--input-format" in argv else None,
                         "keychains": os.readlink(link) if os.path.islink(link) else None}) + "\\n")
 if argv[:1] in (["models"], ["usage"]):
     sys.stdout.write(control.get(argv[0], ""))
@@ -87,11 +88,13 @@ def _calls(base: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
-def _run_agent(base: Path, mode="read-only", *, agent=AGENT, control=None, clone=None):
+def _run_agent(
+    base: Path, mode="read-only", *, agent=AGENT, control=None, clone=None, prompt=PROMPT
+):
     bindir = _install_fake(base, {"response": RESULT, **(control or {})})
     clone = clone or base / "clone"
     clone.mkdir(exist_ok=True)
-    (clone / "prompt.txt").write_text(PROMPT)
+    (clone / "prompt.txt").write_text(prompt)
     raw = clone / ".pr-review-raw.txt"
     script = (
         f"REVIEW_HARNESS=agy; REVIEW_MODEL={MODEL}; REVIEW_EFFORT={EFFORT}; "
@@ -126,8 +129,11 @@ def test_read_only_runs_sandboxed_in_a_private_home_with_an_emptied_environment(
     assert _flag(argv, "--model") == MODEL and _flag(argv, "--effort") == EFFORT
     assert "--sandbox" in argv and "--disable-slash-commands" in argv
     assert _flag(argv, "--output-format") == "stream-json"
-    prompt = next(a for a in argv if a.startswith("--print="))[len("--print=") :]
-    assert prompt == body.rstrip("\n") + "\n\n" + PROMPT.rstrip("\n")
+    assert "--print=" in argv and _flag(argv, "--input-format") == "stream-json"
+    assert call["input"] == {
+        "event": "user",
+        "message": {"role": "user", "content": body.rstrip("\n") + "\n\n" + PROMPT},
+    }
     settings = json.loads(_flag(argv, "--settings"))
     assert settings["enableTerminalSandbox"] and settings["toolPermission"] == "proceed-in-sandbox"
     for rule in ("write_file(*)", "read_url(*)", "mcp(*)", "read_file(/tmp)", "run_command(*)"):
@@ -143,6 +149,17 @@ def test_read_only_runs_sandboxed_in_a_private_home_with_an_emptied_environment(
     assert raw.with_name(raw.name + ".tokens").read_text() == "107"
     assert not raw.with_name(raw.name + ".cost").exists()
     assert "→ Shell cat in.txt" in result.stderr
+
+
+@darwin_only
+def test_large_prompt_is_sent_in_one_stdin_event_not_in_argv(base):
+    prompt = 'A quote " and a newline\n' * 20_000
+    result, raw = _run_agent(base, agent="", prompt=prompt)
+    assert result.returncode == 0, result.stderr
+    (call,) = _calls(base)
+    assert all(len(arg) < 1024 for arg in call["argv"])
+    assert call["input"]["message"]["content"] == prompt
+    assert raw.read_text() == RESULT
 
 
 @darwin_only

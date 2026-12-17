@@ -1138,14 +1138,14 @@ strip_agy_customizations() {
   fi
 }
 
-# Same contract as run_agent_codex. agy takes its prompt only as an argument and
-# writes the final response only to its event stream, which agy_exec.py follows.
+# Same contract as run_agent_codex. agy reads the prompt from stdin and writes
+# the final response to its event stream, which agy_exec.py follows.
 # Each call gets a private HOME holding only a link to the login keychain, so
 # none of the operator's agy settings, permission rules, or customizations load,
 # and a private TMPDIR, which is the one temp directory the sandbox grants.
 run_agent_agy() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
-  local here workdir text run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
+  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
   rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost"
   if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
     log_err "run_agent: cannot write ${raw}"
@@ -1163,17 +1163,19 @@ run_agent_agy() {
       ;;
   esac
   strip_agy_customizations "$workdir" || return 1
-  text="$(cat "$prompt")"
   if [[ -n "$agent" ]]; then
-    agent_system_prompt "$agent" "$raw.system.md" || return 1
-    text="$(cat "$raw.system.md")"$'\n\n'"$text"
+    system="$raw.system.md"
+    agent_system_prompt "$agent" "$system" || return 1
   fi
   if [[ "$agent" == review-agent-code || "$agent" == review-agent-editor ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
   if ! { mkdir -p "$run/home/Library" "$run/tmp" &&
-    ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains"; }; then
+    ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains" &&
+    jq -cn --rawfile system "$system" --rawfile prompt "$prompt" '
+      {event: "user", message: {role: "user", content:
+        (if $system == "" then $prompt else $system + "\n\n" + $prompt end)}}' >"$run/prompt.jsonl"; }; then
     rm -rf "$run"
     return 1
   fi
@@ -1184,9 +1186,9 @@ run_agent_agy() {
   # Events go to a file the formatter follows, not a pipe, for the reason
   # run_agent_codex gives; the group kill reaches commands in their own groups.
   TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
-    TMPDIR="$run/tmp/" agy --print="$text" --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
-    --sandbox --settings "$settings" --disable-slash-commands --output-format stream-json \
-    </dev/null >"$raw.events" 2>"$raw.stderr" &
+    TMPDIR="$run/tmp/" agy --print= --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+    --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json \
+    <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
   python3 "$here/agy_exec.py" format --events "$raw.events" --while-pid "$pid" \
     --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" || format_rc=$?
