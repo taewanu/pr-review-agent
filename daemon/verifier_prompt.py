@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Build per-Finder-type Verifier prompts from the merged candidate payload (#353).
+
+Each Finder type (`code`, `intent`, `security`, ...) is verified in its own
+fresh Verifier batch so that:
+- The PR description (`=== WHAT THE CHANGE SAYS IT DOES ===`) reaches the
+  Verifier ONLY when checking `intent` findings, never for `code` or other
+  Finders.
+- Duplicates within one Finder type arrive together so the Verifier keeps one
+  and drops the rest, while findings from different Finder types are judged
+  separately.
+
+Each finding retains its original 0-based `index` from the merged author file
+so `apply_edits.py` can reassemble decisions from all batches in one pass.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+# daemon/ is not a package and this script is run by path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import index_findings  # noqa: E402
+
+INTENT_FINDER = "intent"
+
+
+def finder_of(comment: dict) -> str:
+    """Return the Finder type for a candidate finding.
+
+    Merged payloads carry an explicit `finder` label stamped by
+    `merge_findings.py`. Fall back to `type == "intent"` only for legacy
+    payloads that predate the field.
+    """
+    finder = comment.get("finder")
+    if isinstance(finder, str) and finder.strip():
+        return finder.strip()
+    return INTENT_FINDER if comment.get("type") == INTENT_FINDER else "default"
+
+
+def partition_batches(author: dict) -> list[tuple[str, dict]]:
+    """Stamp 0-based indices onto `author` and partition comments by Finder type.
+
+    Preserves first-seen Finder order and each finding's original 0-based index
+    from `author["comments"]` without mutating `author`.
+    """
+    indexed = index_findings.index_findings(author)
+    groups: dict[str, list[dict]] = {}
+    for comment in indexed.get("comments", []):
+        groups.setdefault(finder_of(comment), []).append(comment)
+    summary = indexed.get("summary", "")
+    return [(finder, {"summary": summary, "comments": group}) for finder, group in groups.items()]
+
+
+def build_prompt(
+    finder: str,
+    batch_payload: dict,
+    numbered_diff: str,
+    *,
+    intent_text: str | None = None,
+) -> str:
+    """Render one Verifier batch prompt.
+
+    `intent_text` (PR title, description, commit messages, linked issues) is
+    included ONLY when `finder == "intent"` and the text is non-empty. Every
+    other Finder type verifies strictly against the diff and the code at HEAD.
+    """
+    parts = [
+        (
+            "Verify these candidate findings and emit your keep/drop decisions "
+            "JSON per your instructions."
+        ),
+        f"=== CANDIDATE FINDINGS (keep or drop only) ===\n{json.dumps(batch_payload, indent=2)}",
+        f"=== DIFF (line-numbered) ===\n{numbered_diff}",
+    ]
+    if finder == INTENT_FINDER and intent_text and intent_text.strip():
+        parts.append(f"=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n{intent_text}")
+    return "\n\n".join(parts) + "\n"
+
+
+def write_batch_prompts(
+    author: dict,
+    numbered_diff: str,
+    out_dir: Path,
+    *,
+    prefix: str = ".pr-review-verifier-prompt",
+    intent_text: str | None = None,
+) -> list[tuple[str, Path]]:
+    """Write one Verifier prompt file per Finder batch under `out_dir`."""
+    written: list[tuple[str, Path]] = []
+    for i, (finder, batch_payload) in enumerate(partition_batches(author)):
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", finder).strip("-") or "batch"
+        path = out_dir / f"{prefix}-{i}-{safe}.txt"
+        path.write_text(build_prompt(finder, batch_payload, numbered_diff, intent_text=intent_text))
+        written.append((finder, path))
+    return written
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--author", required=True, type=Path, help="merged author payload JSON")
+    parser.add_argument("--diff", required=True, type=Path, help="line-numbered diff file")
+    parser.add_argument(
+        "--intent",
+        type=Path,
+        default=None,
+        help="optional intent file (PR description / linked issues); used only for intent findings",
+    )
+    parser.add_argument("--out-dir", required=True, type=Path, help="directory for prompt files")
+    parser.add_argument(
+        "--prefix",
+        default=".pr-review-verifier-prompt",
+        help="filename prefix for generated prompt files",
+    )
+    args = parser.parse_args()
+
+    author = json.loads(args.author.read_text())
+    numbered_diff = args.diff.read_text()
+    intent_text: str | None = None
+    if args.intent is not None and args.intent.is_file():
+        raw_intent = args.intent.read_text()
+        if raw_intent.strip():
+            intent_text = raw_intent
+
+    for finder, path in write_batch_prompts(
+        author, numbered_diff, args.out_dir, prefix=args.prefix, intent_text=intent_text
+    ):
+        print(f"{finder}\t{path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

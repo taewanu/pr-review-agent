@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""Union parallel lens review payloads, dedup same-defect findings, gate, cap
-(ADR 0023).
+"""Union parallel Finder review payloads, stamp Finder type, gate, cap
+(ADR 0023, #353).
 
-Each independent review lens emits its own payload. This merges them into one
-*before* the ADR 0022 confidence gate, which is what lets redundancy lift recall:
-the union carries a candidate one lens missed but another caught. Findings at
-the same (path, line) are clustered by body-text similarity, not collapsed
-outright: same-defect duplicates merge and keep the strongest score, so overlap
-raises effective confidence instead of averaging it away, while two genuinely
-different defects sharing a line both survive. The gate and cap then run once,
-on the merged set, reusing extract_json so the filter semantics stay
-single-sourced."""
+Each independent Finder emits its own payload. This unions them, stamps each
+finding with its Finder label so the Verifier can tell Finder types apart, and
+runs the ADR 0022 confidence gate and cap once on the union. Deduplication moved
+to the Verifier (#353): duplicates within one Finder type collapse there, while
+findings from different Finder types are judged separately."""
 
-import difflib
 import re
 import sys
 from datetime import datetime, timedelta
@@ -22,7 +17,7 @@ from pathlib import Path
 # importing the sibling parse/gate module (same idiom extract_json uses).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_json  # noqa: E402
-from extract_json import ExtractError, Finding, ReviewPayload  # noqa: E402
+from extract_json import ExtractError, ReviewPayload  # noqa: E402
 
 # Its own failure category, separate from all-lenses-failed (#231). The two look
 # identical from the outside (no lens produced a parseable payload) but mean
@@ -116,66 +111,19 @@ def session_limit_deadline(reset_text: str, now: datetime) -> int | None:
 
 
 def _merge_summaries(summaries: list[str]) -> str:
-    """Provisional merged summary: the first lens's, since the editor reconciles
-    the summary to the surviving findings downstream (ADR 0016). It only reaches
-    the operator verbatim on a zero-finding review, where every lens's summary is
-    an equivalent "nothing to flag" and the choice does not matter."""
+    """Provisional merged summary: the first Finder's, since the Verifier
+    reconciles the summary to the surviving findings downstream (ADR 0016). It
+    only reaches the operator verbatim on a zero-finding review, where every
+    Finder's summary is an equivalent "nothing to flag" and the choice does not
+    matter."""
     return next((s for s in summaries if s.strip()), summaries[0] if summaries else "")
-
-
-# Two findings at the same (path, line) with body-text similarity at or above
-# this ratio (difflib.SequenceMatcher) are treated as independent reports of
-# the SAME defect and merged; below it, they're treated as distinct defects
-# that happen to share a line and both survive. Chosen to cluster paraphrases
-# of one defect (different lenses describe the same mechanism in their own
-# words) while not merging two genuinely different bugs at one line.
-_SAME_DEFECT_SIMILARITY_THRESHOLD = 0.5
-
-
-def _merge_cluster(cluster: list[Finding]) -> Finding:
-    """Collapse findings judged to be the same defect into one.
-
-    The merged `confidence` is the max of the cluster's scored values, not min
-    or mean, so overlap *raises* effective confidence: a location two lenses
-    flag is not dropped for one lens's lukewarm score. `confidence is None`
-    means unscored (never gated), not zero, so an unscored finding never
-    stands in for a scored one, and a lone unscored finding is kept as-is."""
-    scored = [f for f in cluster if f.confidence is not None]
-    if not scored:
-        return cluster[0]
-    # The most confident finding stands for the cluster: its score is the max,
-    # and its body is presumed the best-verified take on the shared defect.
-    return max(scored, key=lambda f: f.confidence)
-
-
-def _combine(group: list[Finding]) -> list[Finding]:
-    """Cluster same-location findings by body-text similarity, merge each
-    cluster, and return one Finding per cluster (not one Finding per location).
-
-    Every finding in `group` shares a (path, line), but two lenses can flag two
-    genuinely different defects on the same line (one lens's null-deref, a
-    different lens's off-by-one). Collapsing the whole group to a single
-    Finding would silently drop the distinct one; clustering by similarity
-    keeps them apart unless their bodies actually describe the same defect."""
-    clusters: list[list[Finding]] = []
-    for finding in group:
-        for cluster in clusters:
-            if (
-                difflib.SequenceMatcher(None, finding.body, cluster[0].body).ratio()
-                >= _SAME_DEFECT_SIMILARITY_THRESHOLD
-            ):
-                cluster.append(finding)
-                break
-        else:
-            clusters.append([finding])
-    return [_merge_cluster(cluster) for cluster in clusters]
 
 
 _SEVERITY_RANK = {"important": 0, "nit": 1, "pre_existing": 2}
 
 
 def _truncate_to_cap(payload: ReviewPayload) -> None:
-    """Keep the top max_findings() findings when the merged, deduped set exceeds
+    """Keep the top max_findings() findings when the merged set exceeds
     the cap, instead of hard-failing the way extract_json.enforce_cap does for
     a single payload. The cap was sized for one generator; a union of up
     to 5 independently-capped lenses can legitimately exceed it even when every
@@ -212,22 +160,6 @@ def _truncate_to_cap(payload: ReviewPayload) -> None:
     print(f"truncated_count={dropped}", file=sys.stderr)
 
 
-def _dedup(findings: list[Finding]) -> list[Finding]:
-    """Group unioned findings by (path, line), then dedup each group by
-    same-defect similarity. A group can yield more than one surviving Finding
-    if it contains genuinely distinct defects sharing a line.
-
-    Insertion order is preserved (dict keeps first-seen key order), so the
-    merged output is deterministic across runs given a fixed lens order."""
-    groups: dict[tuple[str, int], list[Finding]] = {}
-    for f in findings:
-        groups.setdefault((f.path, f.line), []).append(f)
-    result: list[Finding] = []
-    for group in groups.values():
-        result.extend(_combine(group))
-    return result
-
-
 def merge(
     raws: list[str],
     *,
@@ -235,29 +167,33 @@ def merge(
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
 ) -> ReviewPayload:
-    """Parse each lens payload, union and dedup findings, then gate and truncate.
+    """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
 
-    One lens's malformed payload (a schema-invalid severity value, a missing
-    fence, etc.) does not sink the others: dogfooding hit exactly this case,
-    where one lens's bad output crashed the merge and discarded four other
-    already-completed lenses' valid findings. Each payload is parsed
-    independently; a lens that fails to parse is skipped (logged to stderr with
-    its label and category) rather than aborting the whole merge, the same
-    "one bad component doesn't sink everyone" principle _truncate_to_cap
-    already applies to the cap. Only failing every lens is fatal.
+    Deduplication is handled downstream by the Verifier (#353), which keeps one
+    per duplicate within a Finder type and judges different Finder types
+    separately. Each finding carries its Finder label so that boundary is
+    explicit.
 
-    Style is off by default: the daemon runs lenses with --no-style (the voice
-    gate lives behind the editor, ADR 0016), and the merged draft is handed to
-    the editor, not posted directly."""
+    One Finder's malformed payload (a schema-invalid severity value, a missing
+    fence, etc.) does not sink the others: each payload is parsed independently
+    and a failed one is skipped (logged to stderr with its label and category).
+    Only failing every Finder is fatal.
+
+    Style is off by default: the daemon runs Finders with --no-style (the voice
+    gate lives behind the Verifier, ADR 0016), and the merged draft is handed to
+    the Verifier, not posted directly."""
     if not raws:
         raise ExtractError("empty-stdout", "no lens payloads to merge")
     labels = labels if labels is not None else [f"lens {i}" for i in range(len(raws))]
     payloads = []
     for label, raw in zip(labels, raws, strict=True):
         try:
-            payloads.append(extract_json.parse_payload(raw, validate_style=validate_style))
+            payload = extract_json.parse_payload(raw, validate_style=validate_style)
         except ExtractError as exc:
             print(f"merge-skip: {label} payload failed ({exc.category}): {exc}", file=sys.stderr)
+            continue
+        payload.comments = [c.model_copy(update={"finder": label}) for c in payload.comments]
+        payloads.append(payload)
     if not payloads:
         # Every lens limited is a quota pause, not a pipeline defect (#231). The
         # test is the sentinel on every raw, never the count of failed lenses: a
@@ -287,7 +223,7 @@ def merge(
         )
     merged = ReviewPayload(
         summary=_merge_summaries([p.summary for p in payloads]),
-        comments=_dedup([c for p in payloads for c in p.comments]),
+        comments=[c for p in payloads for c in p.comments],
     )
     extract_json._drop_low_confidence(merged)
     _truncate_to_cap(merged)

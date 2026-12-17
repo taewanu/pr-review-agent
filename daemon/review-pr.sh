@@ -658,11 +658,9 @@ else
   log_info "intent role skipped: no description and no linked issue"
 fi
 
-# The editor agent reads the draft from cwd by basename (like the diff), so the
-# author payload lives in the scratch under a bare name (#133).
+# The merged candidate payload lives in the scratch under a bare name (#133).
 AUTHOR_BASENAME=".pr-review-author.json"
 AUTHOR_FILE="$SCRATCH/$AUTHOR_BASENAME"
-EDIT_RAW_FILE="$SCRATCH/.pr-review-edit-raw.txt"
 PAYLOAD_FILE="$SCRATCH/.pr-review-payload.json"
 ANCHORED_FILE="$SCRATCH/.pr-review-anchored.json"
 FILE_LEVEL_FILE="$SCRATCH/.pr-review-file-level.json"
@@ -1003,74 +1001,56 @@ log_degradation_warnings "$EXTRACT_ERR"
 # still needs a visible trace an operator can actually see.
 TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 
-# Editorial pass (#133, ADR 0016): a fresh editor agent re-reads the PR at HEAD
-# and refines the draft (drop weak findings, sharpen survivors, reconcile the
-# summary) before posting. Skipped on a zero-finding draft, where there is
-# nothing to refine; apply_edits.py still runs the moved voice gate either way.
-# SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then posts
-# the merged, gated draft directly, testing whether the editor's precision cleanup
-# earns its separate claude -p or the gated lens output already suffices.
-# --on-editor-error post-author: an unusable editor result (a miscount, corrupted
-# body, or unparseable output) posts the merged author draft with a bypass note
-# instead of discarding a review that already passed generation (#258). The
-# author draft is independently valid and gets its own gate; apply_edits keeps
-# --author on the clean file, so the fallback never applies a partial edit.
+# Verifier pass (#133, ADR 0016, #353): a fresh Verifier agent re-reads the PR
+# at HEAD per Finder type and returns keep or drop only (never rewrites finding
+# text). The PR description (INTENT_FILE) is added only to the `intent` batch.
+# Skipped on a zero-finding draft; apply_edits.py still runs the voice gate.
+# SKIP_EDITOR=1 also bypasses it (#209 token measurement): apply_edits then
+# posts the merged, gated draft directly.
+# --on-editor-error post-author: an unusable Verifier result posts the merged
+# author draft with a bypass note instead of discarding a review that already
+# passed generation (#258).
 EDIT_ARGS=(--author "$AUTHOR_FILE" --truncated-count "$TRUNCATED_COUNT" --on-editor-error post-author)
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
-  # Stamp an explicit index onto each finding so the editor reads it rather than
-  # counting array positions, a fragile cue it miscounted (#258). apply_edits
-  # still reads the clean $AUTHOR_FILE, so the extra key never reaches a post.
-  AUTHOR_INDEXED_BASENAME=".pr-review-author-indexed.json"
-  AUTHOR_INDEXED_FILE="$SCRATCH/$AUTHOR_INDEXED_BASENAME"
-  python3 "$SCRIPT_DIR/index_findings.py" <"$AUTHOR_FILE" >"$AUTHOR_INDEXED_FILE"
-  log_step "editor: running"
-  # Same unbounded `claude -p` shape and backstop as the review agent, raised
-  # to 600s for the same dogfood-observed reason. Not backgrounded (nothing to
-  # fan out to; it's the one call after the lenses), but still draws from the
-  # shared claude_slot pool (ADR 0023 revision), since other PRs' lenses/
-  # editors may be running concurrently.
+  VERIFIER_BATCHES_FILE="$SCRATCH/.pr-review-verifier-batches.tsv"
+  verifier_prompt_args=(
+    --author "$AUTHOR_FILE"
+    --diff "$NUMBERED_FILE"
+    --out-dir "$SCRATCH"
+    --prefix ".pr-review-verifier-prompt"
+  )
+  if [[ -s "$INTENT_FILE" ]]; then
+    verifier_prompt_args+=(--intent "$INTENT_FILE")
+  fi
+  python3 "$SCRIPT_DIR/verifier_prompt.py" "${verifier_prompt_args[@]}" >"$VERIFIER_BATCHES_FILE"
   EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"
-  edit_rc=0
-  (
-    slot="$(acquire_claude_slot editor)"
-    cd "$SCRATCH"
-    rc=0
-    # The editor runs in the same directly-prompted shape as the roles, for the
-    # same reason (ADR 0034's measurement: its slash command only dispatched the
-    # editor subagent). It keeps its tools because ADR 0016's verify-at-HEAD
-    # step needs them, and because a tools-free editor could not reliably emit
-    # its decisions JSON on a complex draft.
-    editor_prompt="$SCRATCH/.pr-review-single-editor-prompt.txt"
-    {
-      printf 'Edit this draft review and emit your decisions JSON per your instructions.\n\n'
-      printf '=== DRAFT PAYLOAD (findings to keep/drop/rewrite) ===\n'
-      cat "$AUTHOR_INDEXED_BASENAME"
-      printf '\n\n=== DIFF (line-numbered) ===\n'
-      cat "$NUMBERED_BASENAME"
-      # ADR 0035: an intent finding is verified against the change's stated
-      # intent, not against the code, so the editor needs that side too. The
-      # file exists only when the role ran, and only that role emits a finding
-      # needing it, so an empty test covers both.
-      if [[ -s "$INTENT_FILE" ]]; then
-        printf '\n\n=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n'
-        cat "$INTENT_BASENAME"
-      fi
-    } >"$editor_prompt"
-    run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$editor_prompt" "$EDIT_RAW_FILE" \
-      editor review-agent-editor ||
-      rc=$?
-    release_claude_slot "$slot"
-    exit "$rc"
-  ) || edit_rc=$?
-  if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
-    log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "editor agent exceeded ${EDITOR_AGENT_TIMEOUT}s"
-    exit 1
-  fi
-  if [[ ! -s "$EDIT_RAW_FILE" ]]; then
-    log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "editor produced no output"
-    exit 1
-  fi
-  EDIT_ARGS+=(--edits "$EDIT_RAW_FILE")
+  batch_idx=0
+  while IFS=$'\t' read -r batch_finder batch_prompt; do
+    [[ -n "$batch_prompt" ]] || continue
+    batch_raw="$SCRATCH/.pr-review-edit-raw-${batch_idx}.txt"
+    log_step "verifier (${batch_finder}): running"
+    edit_rc=0
+    (
+      slot="$(acquire_claude_slot editor)"
+      cd "$SCRATCH"
+      rc=0
+      run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
+        editor review-agent-editor ||
+        rc=$?
+      release_claude_slot "$slot"
+      exit "$rc"
+    ) || edit_rc=$?
+    if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
+      log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) exceeded ${EDITOR_AGENT_TIMEOUT}s"
+      exit 1
+    fi
+    if [[ ! -s "$batch_raw" ]]; then
+      log_failure "$FAIL_EDIT_EMPTY" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) produced no output"
+      exit 1
+    fi
+    EDIT_ARGS+=(--edits "$batch_raw")
+    batch_idx=$((batch_idx + 1))
+  done <"$VERIFIER_BATCHES_FILE"
 fi
 
 log_step "applying edits"

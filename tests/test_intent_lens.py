@@ -141,6 +141,6 @@ def test_intent_file_carries_the_commit_messages_rung():
 
 def test_editor_verifies_intent_findings_against_the_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
-    assert "intent" in editor and ".pr-review-intent.md" in editor, (
-        "the editor's drop rule would delete every intent finding (ADR 0035)"
+    assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
+        "the Verifier's drop rule would delete every intent finding (ADR 0035)"
     )

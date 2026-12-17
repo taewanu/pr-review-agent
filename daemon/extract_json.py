@@ -56,6 +56,10 @@ class Finding(BaseModel):
     # score comparable across runs (#302). Optional on the same terms, and read
     # by no gate.
     verification_gap: str | None = None
+    # Which Finder produced this candidate (e.g. "code", "intent", "security").
+    # Stamped by merge_findings from the Finder label so the Verifier can dedup
+    # within one Finder type while judging different Finder types separately (#353).
+    finder: str | None = None
 
     @model_validator(mode="after")
     def _check_end_line(self) -> Self:
