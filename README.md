@@ -4,7 +4,7 @@ Reviews pull requests from your machine. Posts findings as inline comments under
 
 ## What it does
 
-- Runs on your Claude Code or Codex sign-in. No hosted service.
+- Runs on your Claude Code, Codex, or Antigravity CLI sign-in. No hosted service.
 - Reviews each PR with two roles: `code` reads the code but not the PR description or commits, and `intent` checks those against the diff.
 - Drops findings below a confidence threshold (default 60 of 100). An editor pass removes weak or inaccurate ones.
 - Checks a reply's claimed fix against the file at the current commit, then confirms it or names the mismatch.
@@ -29,7 +29,7 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
 - **It polls.** A review starts on the next polling cycle (default 5 minutes) and takes several minutes.
 - **It runs an agent over files any PR author wrote.** See [Security](#security).
 - **It is a `0.x` preview.** Review wording, line anchoring, and re-review skipping still change.
-- **It needs Claude Code or the Codex CLI, `gh`, `jq`, and Python 3.13.** See [Requirements](docs/running.md#requirements).
+- **It needs Claude Code, the Codex CLI, or the Antigravity CLI, `gh`, `jq`, and Python 3.13.** See [Requirements](docs/running.md#requirements).
 - **The first polling cycle reviews every open non-draft PR**, `MAX_PARALLEL` at a time. Each review spends agent CLI usage.
 
 ## Quick start
@@ -70,7 +70,7 @@ Press Ctrl-C to stop. If nothing appears, see [Troubleshooting](docs/troubleshoo
 
 ## Security
 
-The PR's author writes everything in the per-PR clone; everything else on the machine is yours. Below are Claude Code's limits; [Codex's](docs/running.md#codex) differ.
+The PR's author writes everything in the per-PR clone; everything else on the machine is yours. Below are Claude Code's limits; [Codex's](docs/running.md#codex) and [the Antigravity CLI's](docs/running.md#antigravity-cli) differ.
 
 **What a pull request cannot do**
 

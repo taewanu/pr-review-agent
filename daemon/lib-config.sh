@@ -13,7 +13,7 @@ resolve_tunable() {
 }
 
 # Resolve the model centrally so callers don't drift. An empty --model is invalid,
-# and Codex must not receive a Claude model ID.
+# and Codex and agy cannot use the default Claude model.
 resolve_review_model() {
   local model
   model="$(resolve_tunable REVIEW_MODEL "$1")"
@@ -21,7 +21,57 @@ resolve_review_model() {
     log_err "REVIEW_HARNESS=codex needs REVIEW_MODEL (env or .env) set to a model the codex CLI accepts; '${model:-the default}' is a Claude model"
     return 1
   fi
+  if [[ "${2:-}" == agy && -z "$model" ]]; then
+    log_err "REVIEW_HARNESS=agy needs REVIEW_MODEL (env or .env) set to a model agy models lists, without its effort suffix"
+    return 1
+  fi
   printf '%s' "${model:-claude-opus-5-5}"
+}
+
+resolve_code_finder_council() {
+  local count="$2" harness="$3" model="$4" configured parsed
+  configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"
+  if [[ -z "$configured" ]]; then
+    if ((count > 1)); then
+      log_info "CODE_FINDER_COUNCIL_MODELS is unset; running one Code Finder ($harness:$model). Run bash bin/setup-model.sh to configure the council."
+    fi
+    printf '%s:%s\n' "$harness" "$model"
+    return
+  fi
+  parsed="$(parse_code_finder_models "$configured" "$harness")" || return 1
+  head -n "$count" <<<"$parsed"
+}
+
+parse_code_finder_models() {
+  local spec selected_harness selected_model i entries=() selected=()
+  if [[ "$1" == *$'\n'* || "$1" == *, ]]; then
+    log_err "CODE_FINDER_COUNCIL_MODELS must be a comma-separated list of models"
+    return 1
+  fi
+  IFS=, read -r -a entries <<<"$1"
+  for ((i = 0; i < ${#entries[@]}; i++)); do
+    spec="${entries[$i]}"
+    spec="${spec#"${spec%%[![:space:]]*}"}"
+    spec="${spec%"${spec##*[![:space:]]}"}"
+    selected_harness="$2"
+    selected_model="$spec"
+    if [[ "$spec" == *:* ]]; then
+      selected_harness="${spec%%:*}"
+      selected_model="${spec#*:}"
+    fi
+    if [[ "$selected_harness" != claude && "$selected_harness" != codex && "$selected_harness" != agy ]] ||
+      [[ -z "$selected_model" || "$selected_model" == -* || "$selected_model" == *:* || ! "$selected_model" =~ $DOTENV_VALUE_RE ]] ||
+      [[ "$selected_harness" == codex && "$selected_model" == claude-* ]]; then
+      log_err "CODE_FINDER_COUNCIL_MODELS entry $((i + 1)) must be a model or harness:model"
+      return 1
+    fi
+    if ((i > 0)) && [[ " ${selected[*]} " == *" $selected_harness:$selected_model "* ]]; then
+      log_err "CODE_FINDER_COUNCIL_MODELS must list distinct models"
+      return 1
+    fi
+    selected+=("$selected_harness:$selected_model")
+  done
+  printf '%s\n' "${selected[@]}"
 }
 
 # Pin effort so a model change doesn't silently change review depth. Claude
@@ -45,9 +95,9 @@ resolve_review_harness() {
   local harness
   harness="$(resolve_tunable REVIEW_HARNESS "$1")"
   case "${harness:-claude}" in
-    claude | codex) printf '%s' "${harness:-claude}" ;;
+    claude | codex | agy) printf '%s' "${harness:-claude}" ;;
     *)
-      log_err "REVIEW_HARNESS='${harness}' is not claude or codex"
+      log_err "REVIEW_HARNESS='${harness}' is not claude, codex, or agy"
       return 1
       ;;
   esac
@@ -62,7 +112,9 @@ set_dotenv_keys() (
   dotenv="$1"
   shift
   for pair in "$@"; do
-    if [[ "$pair" != *=* || ! "${pair%%=*}" =~ ^[A-Z_][A-Z0-9_]*$ || ! "${pair#*=}" =~ $DOTENV_VALUE_RE ]]; then
+    value="${pair#*=}"
+    [[ "${pair%%=*}" != CODE_FINDER_COUNCIL_MODELS ]] || value="${value//,/}"
+    if [[ "$pair" != *=* || ! "${pair%%=*}" =~ ^[A-Z_][A-Z0-9_]*$ || ! "$value" =~ $DOTENV_VALUE_RE ]]; then
       log_err "not writing ${pair%%=*}: the value has a character other than letters, digits, and . _ : / @ [ ] -"
       exit 1
     fi

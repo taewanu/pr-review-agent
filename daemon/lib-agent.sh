@@ -220,6 +220,7 @@ run_agent() (
       return 1
       ;;
   esac
+  unset -v CODE_FINDER_COUNCIL_MODELS
   local gh_denies='[]'
   if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-editor ]]; then
     unset -v GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
@@ -232,6 +233,7 @@ run_agent() (
   case "${REVIEW_HARNESS:-claude}" in
     claude) run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
     codex) run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
+    agy) run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" ;;
     *)
       log_err "run_agent: unknown harness '${REVIEW_HARNESS}'"
       return 1
@@ -354,22 +356,112 @@ run_agent_codex() {
   return "$rc"
 }
 
+# The --settings every agy call runs under. The terminal sandbox holds shell
+# commands to reading the clone and writing agy's private TMPDIR, with no
+# network; denying every write makes the clone read-only, and the system temp
+# roots it would otherwise grant are denied. A tool that would ask is denied in
+# headless mode, so nothing runs outside the sandbox; the URL and MCP tools are
+# denied outright.
+AGY_SETTINGS='{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","agentMode":"","permissions":{"allow":[],"ask":[],"deny":["write_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)","read_file(/tmp)","read_file(/private/tmp)","read_file(/var/tmp)","read_file(/private/var/tmp)"]}}'
+
+# agy loads rules, skills, agents, plugins, hooks, and MCP servers from these
+# names at the workspace root, with no switch to stop it, and runs the hooks
+# outside its sandbox, so remove them from agy's private copy. It reads no
+# subfolder and no parent past the repository root, which the clone root is.
+strip_agy_customizations() {
+  local names=(\( -iname .agents -o -iname .agent -o -iname _agents -o -iname _agent
+    -o -iname AGENTS.md -o -iname GEMINI.md \))
+  find "$1" -mindepth 1 -maxdepth 1 "${names[@]}" -exec rm -rf {} + 2>/dev/null || true
+  if [[ -n "$(find "$1" -mindepth 1 -maxdepth 1 "${names[@]}" -print -quit)" ]]; then
+    log_err "run_agent: could not remove the clone's agy customizations; refusing to run agy"
+    return 1
+  fi
+}
+
+# Each call gets a private HOME holding only a link to the login keychain, so
+# none of the operator's agy settings, permission rules, or customizations load,
+# and a private TMPDIR, which is the one temp directory the sandbox grants.
+run_agent_agy() {
+  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
+  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
+  rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost"
+  if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
+    log_err "run_agent: cannot write ${raw}"
+    return 1
+  fi
+  if [[ "$(uname -s)" != Darwin ]]; then
+    log_err "run_agent: the agy harness is tested on macOS only, where its login lives in the keychain"
+    return 1
+  fi
+  workdir="$(pwd -P)"
+  case "$workdir/" in
+    /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
+      log_err "run_agent: refusing to run agy in ${workdir}: its sandbox is set to deny the system temp directories, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
+      return 1
+      ;;
+  esac
+  if [[ -n "$agent" ]]; then
+    system="$raw.system.md"
+    agent_system_prompt "$agent" "$system" || return 1
+  fi
+  if [[ "$agent" == review-agent-code || "$agent" == review-agent-editor ]]; then
+    settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
+  fi
+  run="$(make_temp_dir pr-review-agy)" || return 1
+  if ! { mkdir -p "$run/home/Library" "$run/tmp" &&
+    ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains" &&
+    jq -cn --rawfile system "$system" --rawfile prompt "$prompt" '
+      {event: "user", message: {role: "user", content:
+        (if $system == "" then $prompt else ($system | sub("\n+$"; "")) + "\n\n" + $prompt end)}}' >"$run/prompt.jsonl"; }; then
+    rm -rf "$run"
+    return 1
+  fi
+  traps="$(trap -p INT TERM)"
+  trap 'rm -rf "$run"; exit 130' INT
+  trap 'rm -rf "$run"; exit 143' TERM
+  if ! { cp -RP "$workdir" "$run/workspace" && strip_agy_customizations "$run/workspace"; }; then
+    log_err "run_agent: could not prepare the private agy workspace"
+    rm -rf "$run"
+    trap - INT TERM
+    eval "$traps"
+    return 1
+  fi
+  here="$(dirname "${BASH_SOURCE[0]}")"
+  # Events go to a file the formatter follows, not a pipe, for the reason
+  # run_agent_codex gives; the group kill reaches commands in their own groups.
+  (
+    cd "$run/workspace" || exit 1
+    TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
+      TMPDIR="$run/tmp/" agy --print= --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" \
+      --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json
+  ) <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
+  pid=$!
+  python3 "$here/agy_exec.py" format --events "$raw.events" --while-pid "$pid" \
+    --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" || format_rc=$?
+  wait "$pid" || rc=$?
+  rm -rf "$run"
+  trap - INT TERM
+  eval "$traps"
+  ((format_rc == 0)) || return "$format_rc"
+  return "$rc"
+}
+
 # Wait even after one role fails: returning early races scratch cleanup against
 # roles that are still running. A timeout takes precedence over other failures.
 run_role_agents() {
   local secs="$1" i rc status=0 pids=() roles=()
   shift
-  while (($# >= 4)); do
+  while (($# >= 6)); do
     (
       slot="$(acquire_claude_slot "$1 role")"
       rc=0
-      run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
+      REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
       release_claude_slot "$slot"
       exit "$rc"
     ) &
     pids+=("$!")
     roles+=("$1")
-    shift 4
+    shift 6
   done
   for ((i = 0; i < ${#pids[@]}; i++)); do
     rc=0
