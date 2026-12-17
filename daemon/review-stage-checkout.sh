@@ -64,18 +64,7 @@ else
   log_info "per-PR clone: $SCRATCH"
 fi
 
-arm_git_stall_timeout
-run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
-  gh repo clone "$HEAD_REPO" "$SCRATCH" -- --quiet --depth=1 --no-tags
-(
-  # shellcheck disable=SC2164  # The entry point sets errexit before sourcing this stage.
-  cd "$SCRATCH"
-  # The PR ref survives a deleted or renamed head branch.
-  git fetch --quiet --depth=1 origin "refs/pull/${PR_NUMBER}/head"
-  # Fetch a pinned SHA separately: the depth-one PR head fetch doesn't include it.
-  [[ -n "$AT_SHA" ]] && git fetch --quiet --depth=1 origin "$AT_SHA"
-  git checkout --quiet --detach "$HEAD_OID"
-)
+checkout_pr_head "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$PR_NUMBER" "$HEAD_OID" "$AT_SHA"
 clear_reserved_names "$SCRATCH"
 
 # Use reserved basenames so prompts work even with spaces in TMPDIR.
@@ -153,7 +142,7 @@ if [[ -n "$AT_SHA" ]]; then
   fi
 elif [[ -n "$LAST_SHA" ]]; then
   if is_fast_forward "$HEAD_REPO" "$LAST_SHA" "$HEAD_OID"; then
-    if (cd "$SCRATCH" && git fetch --quiet origin "$LAST_SHA" 2>/dev/null); then
+    if fetch_pr_ref "$SCRATCH" "$LAST_SHA" 2>/dev/null; then
       (cd "$SCRATCH" && git diff "$LAST_SHA..HEAD") >"$DIFF_FILE"
       diff_scoped=1
       log_info "diff scoped to ${LAST_SHA:0:12}..HEAD"
