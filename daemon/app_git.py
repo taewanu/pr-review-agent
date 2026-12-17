@@ -1,4 +1,4 @@
-"""Fetch one ref from the PR base with the installation's credentials."""
+"""Run Git with the installation's credentials, scoped to GitHub."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sys
 
 
 def main() -> int:
-    checkout, ref = sys.argv[1:]
+    checkout, *args = sys.argv[1:]
     return subprocess.run(
         [
             "git",
@@ -18,13 +18,7 @@ def main() -> int:
             "credential.helper=",
             "-c",
             "credential.https://github.com.helper=!gh auth git-credential",
-            "fetch",
-            "--quiet",
-            "--depth=1",
-            "--no-tags",
-            "--",
-            "origin",
-            ref,
+            *args,
         ],
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     ).returncode

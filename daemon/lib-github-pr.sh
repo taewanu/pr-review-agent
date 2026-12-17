@@ -1,8 +1,12 @@
 # shellcheck shell=bash
 
-fetch_pr_ref() {
+git_with_app_token() {
   run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
-    python3 "$SCRIPT_DIR/fetch_git_ref.py" "$1" "$2"
+    python3 "$SCRIPT_DIR/app_git.py" "$@"
+}
+
+fetch_pr_ref() {
+  git_with_app_token "$1" fetch --quiet --depth=1 --no-tags -- origin "$2"
 }
 
 checkout_pr_head() {
@@ -15,7 +19,8 @@ checkout_pr_head() {
   if [[ -n "$pinned_sha" ]]; then
     fetch_pr_ref "$scratch" "$pinned_sha" || return 1
   fi
-  git -C "$scratch" checkout --quiet --detach "$head_oid"
+  # Checkout filters such as Git LFS can also need the installation credentials.
+  git_with_app_token "$scratch" checkout --quiet --detach "$head_oid"
 }
 
 _status_is_fast_forward() {

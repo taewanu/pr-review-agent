@@ -32,7 +32,8 @@ def remotes(tmp_path):
     commits = {}
     for label in ("base", "previous", "live"):
         (work / "code.txt").write_text(f"{label}\n")
-        _git(work, "add", "code.txt")
+        (work / ".gitattributes").write_text("code.txt filter=private-content\n")
+        _git(work, "add", "code.txt", ".gitattributes")
         _git(work, "commit", "-m", label)
         commits[label] = _git(work, "rev-parse", "HEAD")
 
@@ -59,7 +60,7 @@ def checkout_env(tmp_path):
         "review-stage-init.sh",
         "review-stage-checkout.sh",
         "reply-pr.sh",
-        "fetch_git_ref.py",
+        "app_git.py",
         "detect-replies.jq",
     ):
         (daemon / name).symlink_to(DAEMON / name)
@@ -118,6 +119,7 @@ refresh_review_verdict() { :; }
         scratch,
         {
             **os.environ,
+            "GH_TOKEN": "",
             "GIT_CONFIG_GLOBAL": str(git_config),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "file",
@@ -133,6 +135,8 @@ refresh_review_verdict() { :; }
     [
         ("review", "fork", "live"),
         ("reply", "fork", "live"),
+        ("review", "fork", "smudge"),
+        ("reply", "fork", "smudge"),
         ("review", "base", "live"),
         ("reply", "base", "live"),
         ("review", "base", "pinned"),
@@ -143,6 +147,18 @@ refresh_review_verdict() { :; }
 )
 def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
     daemon, scratch, env = checkout_env
+    if mode == "smudge":
+        git_config = env["GIT_CONFIG_GLOBAL"]
+        _git(scratch, "config", "--file", git_config, "filter.private-content.required", "true")
+        _git(
+            scratch,
+            "config",
+            "--file",
+            git_config,
+            "filter.private-content.smudge",
+            r"printf 'protocol=https\nhost=github.com\n\n' | "
+            "GIT_TERMINAL_PROMPT=0 git credential fill | grep -qx password=test-token && cat",
+        )
     meta = {
         "headRepositoryOwner": {"login": owner},
         "headRepository": {"name": "repo"},
