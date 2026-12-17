@@ -42,3 +42,8 @@ Do not inflate a score to clear the gate. Do not under-score a candidate you act
 Name which side of the comparison you could not close: the stated intent or the code at HEAD.
 
 Name the sentence making the claim and the file containing the evidence in each finding.
+
+Set `"description_only": true` on a comment when the code is doing the right
+thing and only the PR description needs correcting. Leave the field out when
+the code needs to change to meet the stated intent, or when the mismatch comes
+from a source other than the PR description.

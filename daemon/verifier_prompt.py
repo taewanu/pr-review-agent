@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
+from anchor_findings import numbered_diff  # noqa: E402
 
 INTENT_FINDER = "intent"
 
@@ -118,7 +119,7 @@ def write_batch_prompts(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, type=Path, help="merged author payload JSON")
-    parser.add_argument("--diff", required=True, type=Path, help="line-numbered diff file")
+    parser.add_argument("--diff", required=True, type=Path, help="unified diff file")
     parser.add_argument(
         "--intent",
         type=Path,
@@ -134,7 +135,7 @@ def main() -> int:
     args = parser.parse_args()
 
     author = json.loads(args.author.read_text())
-    numbered_diff = args.diff.read_text()
+    numbered = numbered_diff(args.diff.read_text(), include_removed=True)
     intent_text: str | None = None
     if args.intent is not None and args.intent.is_file():
         raw_intent = args.intent.read_text()
@@ -142,7 +143,7 @@ def main() -> int:
             intent_text = raw_intent
 
     for finder, path in write_batch_prompts(
-        author, numbered_diff, args.out_dir, prefix=args.prefix, intent_text=intent_text
+        author, numbered, args.out_dir, prefix=args.prefix, intent_text=intent_text
     ):
         print(f"{finder}\t{path}")
     return 0

@@ -79,3 +79,27 @@ to be implausibly clean to be usable.
 | `kind` | `precision` (documents intent; the harness keys off the absent `bug`) |
 | `note` | why this PR is a clean negative |
 | `source` | provenance |
+
+## labeled_fixtures.jsonl
+
+Each case pins a PR head via `at_sha` and saves numbered finding labels from a
+human comparison. Each label records its path, approximate line, summary and
+verdict; a duplicate points to its canonical bug via `duplicate_of`.
+
+```bash
+mise exec -- python eval/run_eval.py --fixtures eval/labeled_fixtures.jsonl \
+  --filter sounds-abroad-561 --out results.json
+```
+
+A fixed judge matches rerun findings to labels by claim, not line number. The
+score reports distinct bugs found, extra findings for the same bug, known
+overcalls, and description mismatches that landed in or outside the grouped
+review-body note. New or uncertain claims are reported as unclassified, not
+automatically counted as errors. The historical PR 561 baseline is **3/3
+bugs, 1 duplicate, 1 overcall, and 3 description mismatches outside the note**.
+The target is to retain the three bugs and put the three corrections in the one
+note, with no duplicate or overcall.
+
+This uses the same authenticated dry run and Claude judge as the other cases.
+The pin fixes the code head, not the live PR description or the base branch.
+If either changes, check those inputs before comparing a rerun to the baseline.

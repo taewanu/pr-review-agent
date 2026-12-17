@@ -64,6 +64,61 @@ def test_keep_ignores_any_body_the_verifier_sends():
     assert final["comments"][0]["body"] == "**Original.** Author wrote this."
 
 
+def test_merge_combines_evidence_across_files_without_changing_anchor():
+    author = _author(
+        "**Stale value.** Writer delays publication.", "**Stale value.** Reader races."
+    )
+    combined = "**Stale value.** Reader can run before the writer publishes."
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "Publication races with reads.",
+            "decisions": [
+                {"index": 0, "action": "drop"},
+                {"index": 1, "action": "keep", "merge_indices": [0], "body": combined},
+            ],
+        }
+    )
+    assert apply_edits.apply_edits(author, edits)["comments"] == [
+        {**author["comments"][1], "body": combined}
+    ]
+
+
+def test_merge_cannot_use_a_finding_from_another_finder():
+    author = _author("**First claim.** Evidence.", "**Second claim.** Evidence.")
+    author["comments"][1]["finder"] = "security"
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "One finding stands.",
+            "decisions": [
+                {"index": 0, "action": "keep", "merge_indices": [1]},
+                {"index": 1, "action": "drop"},
+            ],
+        }
+    )
+    with pytest.raises(ApplyError, match="invalid merge"):
+        apply_edits.apply_edits(author, edits)
+
+
+def test_merge_preserves_description_routing_if_only_duplicate_was_marked():
+    author = _author("**Stale claim.**", "**Same stale claim.**", "**Unrelated bug.**")
+    author["comments"][0].update(finder="intent", type="intent", description_only=True)
+    author["comments"][1].update(finder="intent", type="intent")
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "Two findings stand.",
+            "decisions": [
+                {"index": 0, "action": "drop"},
+                {"index": 1, "action": "keep", "merge_indices": [0]},
+                {"index": 2, "action": "keep"},
+            ],
+        }
+    )
+    assert apply_edits.apply_edits(author, edits)["comments"] == [
+        {**author["comments"][1], "description_only": True},
+        author["comments"][2],
+    ]
+
+
 @pytest.mark.parametrize(
     "decision",
     [
@@ -591,11 +646,22 @@ def _miscounting_edits(n: int) -> str:
 
 
 def _run_main(
-    tmp_path: Path, author: dict, edits_raw: str | list[str] | None, *flags: str
+    tmp_path: Path,
+    author: dict,
+    edits_raw: str | list[str] | None,
+    *flags: str,
+    diff_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     author_path = tmp_path / "author.json"
     author_path.write_text(json.dumps(author))
-    argv = ["python3", str(APPLY_PATH), "--author", str(author_path), *flags]
+    diff = tmp_path / "diff.txt"
+    if diff_text is None:
+        diff_text = (
+            "--- a/trigger.py\n+++ b/trigger.py\n@@ -4,2 +8,2 @@\n"
+            "-removed()\n+added()\n context()\n"
+        )
+    diff.write_text(diff_text)
+    argv = ["python3", str(APPLY_PATH), "--author", str(author_path), "--diff", str(diff), *flags]
     if isinstance(edits_raw, str):
         edits_path = tmp_path / "edits.txt"
         edits_path.write_text(edits_raw)
@@ -608,11 +674,20 @@ def _run_main(
     return subprocess.run(argv, capture_output=True, text=True)
 
 
+def _changed_path(side="new", line=8, path="trigger.py", reason="Controls the outcome."):
+    return {"side": side, "line": line, "path": path, "reason": reason}
+
+
 def test_main_accepts_multiple_edits_flags(tmp_path):
     author = _author("**A.** one", "**B.** two")
     author["comments"][0]["finder"] = "code"
     author["comments"][1]["finder"] = "intent"
-    e0 = _fence({"summary": "Bug A.", "decisions": [{"index": 0, "action": "keep"}]})
+    e0 = _fence(
+        {
+            "summary": "Bug A.",
+            "decisions": [{"index": 0, "action": "keep", "changed_path": _changed_path()}],
+        }
+    )
     e1 = _fence({"summary": "Bug B.", "decisions": [{"index": 1, "action": "drop"}]})
     result = _run_main(tmp_path, author, [e0, e1])
     assert result.returncode == 0, result.stderr
@@ -627,8 +702,13 @@ def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
         {
             "summary": "Two findings confirmed.",
             "decisions": [
-                {"index": 0, "action": "keep", "body": {"text": "Null bypasses validation."}},
-                {"index": 1, "action": "keep", "body": []},
+                {
+                    "index": 0,
+                    "action": "keep",
+                    "body": {"text": "Null bypasses validation."},
+                    "changed_path": _changed_path(),
+                },
+                {"index": 1, "action": "keep", "body": [], "changed_path": _changed_path()},
             ],
         }
     )
@@ -636,6 +716,103 @@ def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["comments"] == author["comments"][1:]
     assert "voice-drop: dropped finding: comments[0].body" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {"path": "trigger.py"},
+        _changed_path(line=True),
+        _changed_path(line=9),
+        _changed_path(side="old", line=5),
+        _changed_path(side="old", line=8),
+        _changed_path(path="unchanged.py"),
+        _changed_path(reason="  "),
+    ],
+)
+def test_cli_drops_unsubstantiated_keeps_without_dropping_other_findings(tmp_path, invalid):
+    author = _author("**Unsupported bug.**", "**Removed guard breaks requests.**")
+    edits = _fence(
+        {
+            "summary": "Unsupported bug is present.",
+            "decisions": [
+                {"index": 0, "action": "keep", "changed_path": invalid},
+                {"index": 1, "action": "keep", "changed_path": _changed_path(side="old", line=4)},
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--on-editor-error", "post-author")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][1:]}
+    assert "editor-drop: finding 0 has no valid changed-path evidence" in result.stderr
+    assert "editor-bypassed" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("diff", "filename"),
+    [
+        (
+            "diff --git a/bin/start here b/bin/start here\nold mode 100755\nnew mode 100644\n",
+            "bin/start here",
+        ),
+        (
+            "diff --git a/old.py b/new.py\nsimilarity index 100%\n"
+            "rename from old.py\nrename to new.py\n",
+            "old.py",
+        ),
+        (
+            "diff --git a/old.py b/new.py\nsimilarity index 100%\n"
+            "rename from old.py\nrename to new.py\n",
+            "new.py",
+        ),
+    ],
+)
+def test_cli_keeps_file_level_evidence_only_for_metadata_changes(tmp_path, diff, filename):
+    author = _author("**Metadata regression.**", "**Unrelated content change.**")
+    edits = _fence(
+        {
+            "summary": "Two findings confirmed.",
+            "decisions": [
+                {
+                    "index": index,
+                    "action": "keep",
+                    "changed_path": {"path": path, "side": "file", "reason": "Changes invocation."},
+                }
+                for index, path in enumerate((filename, "content.py"))
+            ],
+        }
+    )
+    diff += (
+        "diff --git a/content.py b/content.py\n--- a/content.py\n+++ b/content.py\n"
+        "@@ -1 +1 @@\n-a\n+b\n"
+    )
+    result = _run_main(tmp_path, author, edits, diff_text=diff)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
+    assert "editor-drop: finding 1 has no valid changed-path evidence" in result.stderr
+
+
+def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
+    claim = "Authenticated users can export CSV."
+    intent = tmp_path / "intent.txt"
+    intent.write_text(f"## PR description\n\n{claim}\n")
+    author = _author("**CSV export is missing.**", "**Invented promise.**", "**Code bug.**")
+    for comment in author["comments"][:2]:
+        comment.update(finder="intent", type="intent")
+    edits = _fence(
+        {
+            "summary": "Three findings confirmed.",
+            "decisions": [
+                {"index": index, "action": "keep", "missing_requirement": quote}
+                for index, quote in enumerate((claim, "CSV exports are signed.", claim))
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--intent", str(intent))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
+    assert result.stderr.count("has no valid changed-path evidence") == 2
 
 
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):

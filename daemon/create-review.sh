@@ -213,12 +213,22 @@ else
 fi
 printf 'file_level_failed=%s\n' "$(jq 'length' "$FILE_LEVEL_FAILED")" >&2
 
+description_note="$(jq -r '
+  def stale_description: .finder == "intent" and .type == "intent" and .description_only == true;
+  map(select(stale_description)) |
+  if length == 0 then "" else
+    "\n\n## PR description corrections\n\n" +
+    (map("- " + (.body | gsub("\n(?<c>[^\n])"; "\n  \(.c)"))) | join("\n\n"))
+  end
+' "$BODY_FINDINGS")"
+
 # Indent continuation lines so paragraphs and bullets stay nested in the outer item.
 # For unanchored findings, link to the head repository: that's where a fork's SHA lives.
 additional="$(jq -r \
   --argjson sev "$SEV_EMOJI" --argjson typ "$TYPE_EMOJI" \
   --arg head_repo_url "$HEAD_REPO_URL" --arg head_sha "$HEAD_SHA" '
   ($head_repo_url != "" and $head_sha != "") as $linkable
+  | map(select(.finder != "intent" or .type != "intent" or .description_only != true))
   | if length == 0 then ""
   else "\n\n## Findings outside the diff\n\n" + (
     map(
@@ -241,7 +251,7 @@ additional="$(jq -r \
   end
 ' "$BODY_FINDINGS")"
 
-body_with_additional="${summary}${dropped_note}${additional}${footer}${sentinel}"
+body_with_additional="${summary}${dropped_note}${description_note}${additional}${footer}${sentinel}"
 
 comments_json="$(jq --argjson sev "$SEV_EMOJI" --argjson typ "$TYPE_EMOJI" '
   map(

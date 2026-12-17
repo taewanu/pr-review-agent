@@ -223,10 +223,13 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
     assert [c.finder for c in merged.comments] == ["code", "code", "security", "intent"]
 
     author_file = tmp_path / ".pr-review-author.json"
-    diff_file = tmp_path / ".pr-review-diff-numbered.txt"
+    diff_file = tmp_path / ".pr-review-diff.txt"
     intent_file = tmp_path / ".pr-review-intent.md"
     author_file.write_text(merged.model_dump_json())
-    diff_file.write_text(SAMPLE_DIFF)
+    diff_file.write_text(
+        "--- a/src/db.py\n+++ b/src/db.py\n@@ -6 +10 @@\n"
+        "-    query = bound_sql(uid)\n" + SAMPLE_DIFF.split("│", 1)[1]
+    )
     intent_file.write_text(SAMPLE_INTENT)
 
     prompt_run = subprocess.run(
@@ -252,6 +255,8 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
     # PR description reaches ONLY the intent prompt.
     for finder, prompt_path in batch_rows:
         text = Path(prompt_path).read_text()
+        assert "6│-    query = bound_sql(uid)" in text
+        assert SAMPLE_DIFF in text
         if finder == "intent":
             assert "Switches all SQL to bound params." in text
         else:
@@ -264,12 +269,18 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
     code_edit = tmp_path / "edit-code.txt"
     sec_edit = tmp_path / "edit-sec.txt"
     intent_edit = tmp_path / "edit-intent.txt"
+    changed_path = {
+        "path": "src/db.py",
+        "side": "new",
+        "line": 10,
+        "reason": "Replacing a bound parameter with interpolation allows raw input in the query.",
+    }
     code_edit.write_text(
         _wrap(
             {
                 "summary": "SQL injection in `src/db.py`.",
                 "decisions": [
-                    {"index": 0, "action": "keep"},
+                    {"index": 0, "action": "keep", "changed_path": changed_path},
                     {"index": 1, "action": "drop"},
                 ],
             }
@@ -279,7 +290,7 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
         _wrap(
             {
                 "summary": "OWASP A03 injection in `src/db.py`.",
-                "decisions": [{"index": 2, "action": "keep"}],
+                "decisions": [{"index": 2, "action": "keep", "changed_path": changed_path}],
             }
         )
     )
@@ -287,7 +298,7 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
         _wrap(
             {
                 "summary": "PR claims parameterized queries, but raw SQL runs.",
-                "decisions": [{"index": 3, "action": "keep"}],
+                "decisions": [{"index": 3, "action": "keep", "changed_path": changed_path}],
             }
         )
     )
@@ -298,6 +309,8 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
             str(DAEMON / "apply_edits.py"),
             "--author",
             str(author_file),
+            "--diff",
+            str(diff_file),
             "--edits",
             str(code_edit),
             "--edits",

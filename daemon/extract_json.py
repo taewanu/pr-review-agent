@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, StrictBool, ValidationError, model_validator
 
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,6 +39,7 @@ class Finding(BaseModel):
     confidence: int | None = Field(default=None, ge=0, le=100)
     verification_gap: str | None = None
     finder: str | None = None
+    description_only: StrictBool | None = None
 
     @model_validator(mode="after")
     def _check_end_line(self) -> Self:
