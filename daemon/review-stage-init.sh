@@ -273,7 +273,7 @@ resolution() {
         release_claude_slot "$slot"
         exit "$inner_rc"
       ) || rc=$?
-      if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || return 1; fi
+      if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"
         continue

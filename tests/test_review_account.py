@@ -90,6 +90,54 @@ run_agent read-only 1 prompt "$3" code
         assert not account.exists()
 
 
+def test_fix_check_account_failure_stamps_already_verified_fixes(tmp_path):
+    init = (DAEMON / "review-stage-init.sh").read_text()
+    resolution = init[init.index("resolution()") :]
+    shell = (
+        r"""
+set -euo pipefail
+SCRIPT_DIR=$1 SCRATCH=$2
+source "$SCRIPT_DIR/lib.sh"
+BASE_OWNER=owner BASE_REPO=repo PR_NUMBER=1 PR_URL=url
+PRA_BOT_LOGIN_GQL=bot PRA_APP_ID=1 PRA_INSTALLATION_ID=2
+HEAD_REPO_OWNER=owner HEAD_REPO_NAME=repo HEAD_OID=sha
+STATUS_DONE=1 diff_scoped=0 DIFF_FILE=diff
+fetch_open_review_threads() { echo '[]'; }
+acquire_claude_slot() { :; }
+release_claude_slot() { :; }
+run_with_app_token() { shift 2; "$@"; }
+run_agent() {
+  case "$4" in
+    *-0.txt) echo verdict >"$4" ;;
+    *-1.txt) echo 'Codex CLI could not authenticate.' >"$4.account"; return 1 ;;
+    *) touch "$SCRATCH/unexpected-fix-check"; return 1 ;;
+  esac
+}
+python3() {
+  case "$2" in
+    select-retry) echo '[]' ;;
+    select) echo '[{"thread_id":"first"},{"thread_id":"second"},{"thread_id":"third"}]' ;;
+    parse-verdict) echo '{"fixed":true,"rationale":"Verified"}' ;;
+    act) cp "$4" "$SCRATCH/published.json" ;;
+  esac
+}
+"""
+        + resolution
+        + "\nresolution\n"
+    )
+    result = subprocess.run(
+        ["bash", "-c", shell, "_", str(DAEMON), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Codex CLI could not authenticate." in result.stderr
+    published = json.loads((tmp_path / "published.json").read_text())
+    assert [finding["thread_id"] for finding in published] == ["first"]
+    assert not (tmp_path / "unexpected-fix-check").exists()
+
+
 @pytest.mark.parametrize(
     ("phase", "terminal", "poll"),
     [
