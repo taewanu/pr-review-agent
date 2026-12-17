@@ -21,6 +21,9 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
     ]
     helpers = review[review.index("extract_truncated_count()") : review.index("# resolution:")]
+    routing = review[
+        review.index("# Line-numbered diff for the agents") : review.index("GUIDANCE_BASENAME=")
+    ]
     stages = review[review.index("# Wall-clock backstop (#76)") :].replace(
         'bash "$SCRIPT_DIR/create-review.sh"', "submit_review"
     )
@@ -43,7 +46,21 @@ def _run_review(tmp_path: Path, harness: str, scenario: str) -> subprocess.Compl
     (tmp_path / "editor").write_text(
         _fenced({"summary": "No findings.", "decisions": [{"index": 0, "action": "drop"}]})
     )
-    (tmp_path / "diff").write_text("")
+    diff = ""
+    if scenario == "security-healthy":
+        path = "src/auth.py"
+        diff = (
+            f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+        security_finding = good["comments"][0] | {
+            "path": path,
+            "body": "**Missing permission check.**",
+        }
+        (tmp_path / "security").write_text(_fenced({"summary": "", "comments": [security_finding]}))
+        (tmp_path / "security-editor").write_text(
+            _fenced({"summary": "No findings.", "decisions": [{"index": 1, "action": "drop"}]})
+        )
+    (tmp_path / "diff").write_text(diff)
     setup = r"""
 set -euo pipefail
 SCRIPT_DIR="$1" SCRATCH="$2" REVIEW_HARNESS="$3" scenario="$4"
@@ -59,17 +76,12 @@ KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
 REVIEW_MODEL=test SKIP_EDITOR=0
 GUIDANCE_BASENAME=""
 INTENT_DIR="" INTENT_FILE=""
-LENS_LABELS=(code)
-LENS_RAW_FILES=("$SCRATCH/code.raw")
-if [[ "$scenario" != code-only ]]; then
-  INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
-  INTENT_FILE="$INTENT_DIR/intent-input"
-  printf 'PR claims\n' >"$INTENT_FILE"
-  LENS_LABELS+=(intent)
-  LENS_RAW_FILES+=("$INTENT_DIR/intent.raw")
-fi
-NUMBERED_BASENAME=diff DIFF_FILE="$SCRATCH/diff"
-AUTHOR_FILE="$SCRATCH/author" EXTRACT_ERR="$SCRATCH/merge.err"
+meta='{"body":"PR claims"}'
+[[ "$scenario" != code-only ]] || meta='{}'
+build_intent_file() { printf 'PR claims\n' >"$INTENT_FILE"; }
+NUMBERED_BASENAME=numbered DIFF_FILE="$SCRATCH/diff"
+NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+RAW_FILE="$SCRATCH/.pr-review-raw.txt" EXTRACT_ERR="$SCRATCH/merge.err"
 EDIT_RAW_FILE="$SCRATCH/edit.raw" EDIT_ERR="$SCRATCH/edit.err"
 PAYLOAD_FILE="$SCRATCH/payload" ANCHOR_OUT="$SCRATCH/anchor.out"
 ANCHORED_FILE="$SCRATCH/anchored" FILE_LEVEL_FILE="$SCRATCH/file_level"
@@ -98,6 +110,21 @@ run_agent() {
     intent:finder-invalid|editor:editor-invalid) printf 'no JSON here\n' >"$4" ;;
     editor:editor-timeout) return "$TIMEOUT_EXIT" ;;
     editor:editor-partial-output) cp editor "$4"; return 1 ;;
+    editor:security-healthy)
+      case "$3" in
+        *-security.txt)
+          grep -qF '"finder": "security"' "$3" || return 1
+          if grep -qE 'PR claims|Diverging state' "$3"; then return 1; fi
+          cp security-editor "$4"
+          ;;
+        *-code.txt)
+          grep -qF '"finder": "code"' "$3" || return 1
+          if grep -qF 'Missing permission check' "$3"; then return 1; fi
+          cp editor "$4"
+          ;;
+        *) return 1 ;;
+      esac
+      ;;
     code:code-only) cp intent "$4" ;;
     *) cp "$5" "$4" ;;
   esac
@@ -107,7 +134,7 @@ run_agent() {
         [
             "bash",
             "-c",
-            "\n".join((setup, handlers, helpers, trap, stages)),
+            "\n".join((setup, handlers, helpers, trap, routing, stages)),
             "_",
             DAEMON,
             tmp_path,
@@ -135,6 +162,7 @@ run_agent() {
         ("editor-timeout", "edit-timeout", {"code", "intent", "editor"}),
         ("editor-partial-output", "edit-agent-failed", {"code", "intent", "editor"}),
         ("healthy", None, {"code", "intent", "editor"}),
+        ("security-healthy", None, {"code", "intent", "security", "editor"}),
         ("code-only", None, {"code"}),
     ],
 )
@@ -153,3 +181,5 @@ def test_check_conclusion_after_finders_and_editor(tmp_path, harness, scenario, 
         assert result.returncode == 0, result.stderr
         assert check["conclusion"] == "success"
         assert check["output"]["title"] == "No findings open on this commit"
+        if scenario == "security-healthy":
+            assert (tmp_path / "calls").read_text().splitlines().count("editor") == 2

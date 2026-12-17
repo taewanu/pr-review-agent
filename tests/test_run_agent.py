@@ -187,7 +187,7 @@ def test_an_empty_tmpdir_still_denies_the_user_temp_directory_once(tmp_path):
     assert len(deny) == len(set(deny))
 
 
-@pytest.mark.parametrize("role", ["code", "intent", "editor"])
+@pytest.mark.parametrize("role", ["code", "intent", "security", "editor"])
 def test_claude_review_role_github_isolation(tmp_path, role, monkeypatch):
     bindir = tmp_path / "gh-install"
     bindir.mkdir()
@@ -318,7 +318,7 @@ def test_read_only_system_prompt_is_the_daemon_definitions_body(tmp_path, script
     assert system.strip() == _definition(AGENTS / f"{agent}.md")[1].strip()
 
 
-@pytest.mark.parametrize("role", ["code", "intent"])
+@pytest.mark.parametrize("role", ["code", "intent", "security"])
 def test_claude_finder_uses_only_its_daemon_definition_and_guide_section(tmp_path, role):
     agent = f"review-agent-{role}"
     clone = clone_dir(tmp_path)

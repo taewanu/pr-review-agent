@@ -62,7 +62,7 @@ def _intent_setup_source(source: str) -> str:
     )
 
 
-def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
+def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
     source = REVIEW_PR.read_text()
     intent = _intent_setup_source(source)
     dispatch = source[
@@ -80,7 +80,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     NUMBERED_BASENAME=diff.txt
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
-    touch "$DIFF_FILE"
+    printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' >"$DIFF_FILE"
     INTENT_DIR=""
     INTENT_FILE=""
     GUIDANCE_BASENAME=""
@@ -93,11 +93,11 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
       case "$6" in
-        review-agent-code)
+        review-agent-code|review-agent-security)
           if grep -rqE 'private-pr-description|private-linked-issue' .; then
             return 1
           fi
-          printf '%s' code >"$4"
+          printf '%s' "$5" >"$4"
           ;;
         review-agent-intent)
           if [[ "$3" == "$PWD/"* ]]; then
@@ -111,6 +111,7 @@ def test_code_finder_working_tree_does_not_contain_the_pr_description(tmp_path):
     {intent}
     {dispatch}
     [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
+    [[ "$(<"$SCRATCH/.pr-review-raw-security.txt")" == security ]]
     """
     result = subprocess.run(
         ["bash", "-c", script],
@@ -198,17 +199,13 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
 
 
 def _run_routing(
-    tmp_path: Path, body: str, issue_count: int, *, path: str = "main.py", security_agent=False
+    tmp_path: Path, body: str, issue_count: int, *, path: str = "main.py"
 ) -> list[str]:
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
     scripts.mkdir(parents=True)
     for name in ("route_diff.py", "anchor_findings.py"):
         (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
-    if security_agent:
-        agents = tmp_path / ".claude" / "agents"
-        agents.mkdir(parents=True)
-        (agents / "review-agent-security.md").touch()
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(
         f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
@@ -282,24 +279,26 @@ def test_a_linked_issue_alone_runs_the_role(tmp_path):
 
 
 def test_the_skip_leaves_the_code_role(tmp_path):
-    output = _run_routing(tmp_path, "", 0, path="README.md", security_agent=True)
+    output = _run_routing(tmp_path, "", 0, path="README.md")
     assert "intent role skipped: no description and no linked issue" in output
     assert output[-3:] == ["roles=code", "payloads=.pr-review-raw.txt", "verdict=prose-only"]
 
 
-@pytest.mark.parametrize("security_agent", [False, True])
-def test_security_dispatch_requires_risky_path_and_installed_agent(tmp_path, security_agent):
-    output = _run_routing(
-        tmp_path, "Test the login change.", 0, path="src/auth.py", security_agent=security_agent
-    )
-    roles = "roles=code intent"
-    payloads = "payloads=.pr-review-raw.txt .pr-review-raw-intent.txt"
-    if security_agent:
-        roles += " security"
-        payloads += " .pr-review-raw-security.txt"
-    else:
-        assert any("Security finder selected by router but skipped" in line for line in output)
-    assert output[-3:] == [roles, payloads, "verdict=behaviour"]
+@pytest.mark.parametrize("body", ["", "Test the login change."])
+def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, body):
+    risky = _run_routing(tmp_path / "risky", body, 0, path="src/auth.py")
+    ordinary = _run_routing(tmp_path / "ordinary", body, 0, path="src/main.py")
+    roles = "roles=code intent" if body else "roles=code"
+    payloads = "payloads=.pr-review-raw.txt"
+    if body:
+        payloads += " .pr-review-raw-intent.txt"
+    assert risky[-3:] == [
+        roles + " security",
+        payloads + " .pr-review-raw-security.txt",
+        "verdict=behaviour",
+    ]
+    assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
+    assert "code_models=2" in risky[0] and "code_models=2" in ordinary[0]
 
 
 def test_intent_agent_forbids_the_other_types():

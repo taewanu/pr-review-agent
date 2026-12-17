@@ -728,12 +728,8 @@ else
   log_info "intent role skipped: no description and no linked issue"
 fi
 if [[ "$RUN_SECURITY_FINDER" == true ]]; then
-  if [[ -f "$SCRIPT_DIR/../.claude/agents/review-agent-security.md" ]]; then
-    LENS_LABELS+=(security)
-    LENS_RAW_FILES+=("$SCRATCH/.pr-review-raw-security.txt")
-  else
-    log_info "Security finder selected by router but skipped: review-agent-security.md is not installed"
-  fi
+  LENS_LABELS+=(security)
+  LENS_RAW_FILES+=("$SCRATCH/.pr-review-raw-security.txt")
 fi
 
 AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"

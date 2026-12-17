@@ -751,6 +751,7 @@ agent_definition() {
   case "$name" in
     review-agent-code) heading=Code ;;
     review-agent-intent) heading=Intent ;;
+    review-agent-security) heading=Security ;;
     *) heading="" ;;
   esac
   if [[ -n "$heading" ]]; then
@@ -915,7 +916,7 @@ run_agent() (
       ;;
   esac
   local gh_denies='[]'
-  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-editor ]]; then
+  if [[ "${6:-}" == review-agent-code || "${6:-}" == review-agent-security || "${6:-}" == review-agent-editor ]]; then
     unset -v GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN \
       GITHUB_APP_TOKEN GH_APP_TOKEN GITHUB_APP_INSTALLATION_TOKEN GH_APP_INSTALLATION_TOKEN \
       _GH_TOKEN_VALUE "${!_GH_TOKEN_CACHE_@}" || return 1
