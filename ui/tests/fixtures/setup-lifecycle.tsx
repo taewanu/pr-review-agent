@@ -36,6 +36,26 @@ await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
 await unmount();
 
+saveConfig('claude', 'base');
+await mount();
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel('claude:drafted'));
+await unmount();
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8') + 'SECURITY_FINDER_MODEL=codex:newer\n',
+);
+await mount();
+assert.equal(current.settings.steps?.['risk-check'], 'claude:drafted');
+assert.equal(
+  current.settings.steps?.security,
+  'codex:newer',
+  'a draft cannot overwrite an unedited step',
+);
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel(''));
+await unmount();
+
 saveConfig('claude', 'newer');
 await mount();
 assert.equal(current.settings.model, 'newer', 'a no-edit visit cannot shadow newer settings');

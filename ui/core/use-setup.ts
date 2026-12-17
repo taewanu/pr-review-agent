@@ -16,6 +16,7 @@ import {
   type Effort,
   type Harness,
   type Settings,
+  type ModelStep,
 } from '../domain/setup.js';
 
 type SetupScreen =
@@ -74,7 +75,14 @@ export function useSetup() {
     if (!saved)
       try {
         if (JSON.stringify(settings) !== JSON.stringify(configuration.settings))
-          writeDraft(settings);
+          writeDraft({
+            ...settings,
+            steps: Object.fromEntries(
+              Object.entries(settings.steps ?? {}).filter(
+                ([step, model]) => model !== configuration.settings.steps?.[step as ModelStep],
+              ),
+            ),
+          });
         else clearDraft();
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
