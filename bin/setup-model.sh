@@ -168,7 +168,7 @@ cleanup() {
   if [[ -n "$resume_file" ]] && ((rc == 130 || rc == 143 || rc == TIMEOUT_EXIT)); then
     if ((writing_settings)) && settings_are_written "${settings[@]}"; then
       remove_progress
-    elif [[ -n "$saved_cli" ]] && ! save_progress; then
+    elif [[ -n "$saved_cli" || "$setup_action" == harness ]] && ! save_progress; then
       log_err 'could not save setup progress'
     elif [[ -f "$resume_file" ]]; then
       printf '\nSetup progress saved. Run bash bin/setup-model.sh again with the same env file to resume.\n' >&2
@@ -355,7 +355,9 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
     while IFS= read -r value; do fields+=("$value"); done <<<"$data"
   fi
   if ((${#fields[@]} != 7)) ||
-    [[ "${fields[0]}" != claude && "${fields[0]}" != codex && "${fields[0]}" != agy ]] ||
+    { [[ ! "${fields[0]}" =~ ^(claude|codex|agy)$ ]] &&
+      [[ -n "${fields[0]}${fields[1]}${fields[2]}${fields[3]}${fields[4]}" ||
+        "${fields[5]}" != pending || "${fields[6]}" != harness ]]; } ||
     [[ ! "${fields[1]:-}" =~ $DOTENV_VALUE_RE ]] ||
     [[ -n "${fields[3]}" && "${fields[3]}" != send && "${fields[3]}" != skip ]] ||
     [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]] ||
@@ -367,7 +369,7 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
   fi
   council="${council//$'\n'/,}"
   printf 'Saved setup progress\n  CLI: %s\n  Model: %s\n  Effort: %s\n  Test calls: %s\n  Council picks: %s\n' \
-    "${fields[0]}" "${fields[1]:-not picked}" "${fields[2]:-not picked}" \
+    "${fields[0]:-not picked}" "${fields[1]:-not picked}" "${fields[2]:-not picked}" \
     "${fields[3]:-not picked}" "${council:-none}" >&2
   menu 'Continue setup?' 'Setup progress' resume \
     resume 'Resume where you left off' restart 'Start over'
@@ -957,7 +959,7 @@ current_effort="$(resolve_review_effort "$DOTENV" 2>/dev/null)"
 write_harness=1 write_model=1 write_effort=1
 if [[ "$mode" == wizard ]]; then
   offer_resume
-  if [[ -z "$saved_cli" ]] && ((configured)) && [[ -t 0 ]]; then
+  if [[ -z "$saved_cli" && "$setup_action" == full ]] && ((configured)) && [[ -t 0 ]]; then
     menu 'What do you want to change?' 'Setup option' full \
       harness 'Change the agent CLI and choose a model' \
       model 'Change the review model' effort 'Change reasoning effort' \

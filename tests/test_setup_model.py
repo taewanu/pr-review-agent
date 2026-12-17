@@ -1431,6 +1431,29 @@ def test_configured_terminal_changes_only_selected_settings(base, answers, repla
     assert result.stdout == settings
 
 
+def test_harness_change_draft_resumes_before_a_new_harness_is_selected(base):
+    dotenv = _dotenv(base)
+    body = "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n"
+    dotenv.write_text(body)
+    env = _env(base, PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    args = ["bash", str(SETUP), str(dotenv)]
+    stopped = _on_terminal(args, env, "harness\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert "Agent CLI, a number or a name [codex]:" in stopped.stderr
+    assert "Setup progress saved." in stopped.stderr
+    assert dotenv.read_text() == body
+
+    resumed = _on_terminal(args, env, "resume\nclaude\nclaude-next\nskip\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert "Continue setup?" in resumed.stderr
+    assert "What do you want to change?" not in resumed.stderr
+    assert resumed.stdout == "REVIEW_HARNESS=claude\nREVIEW_MODEL=claude-next\n"
+    assert dotenv.read_text() == body.replace("codex", "claude").replace(
+        "example-first", "claude-next"
+    )
+    assert not list((base / "state").glob("setup-model-*.json"))
+
+
 def test_targeted_effort_draft_resumes_without_entering_full_setup(base):
     dotenv = _dotenv(base)
     body = 'REVIEW_HARNESS=codex\nREVIEW_MODEL="example-first"\nREVIEW_EFFORT=high\n'
