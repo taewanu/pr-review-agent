@@ -59,10 +59,11 @@ class EditDecision(BaseModel):
     body: str | None = None
     merge_indices: list[StrictInt] = Field(default_factory=list)
     changed_path: ChangedPath | None = None
+    missing_requirement: str | None = None
 
-    @field_validator("body", mode="before")
+    @field_validator("body", "missing_requirement", mode="before")
     @classmethod
-    def ignore_non_string_body(cls, value: object) -> str | None:
+    def ignore_non_string(cls, value: object) -> str | None:
         return value if isinstance(value, str) else None
 
     @field_validator("changed_path", mode="before")
@@ -150,7 +151,11 @@ def _voice_checked_comment(
 
 
 def apply_edits(
-    author: dict, edits: EditorPayload | list[EditorPayload], *, diff: Diff | None = None
+    author: dict,
+    edits: EditorPayload | list[EditorPayload],
+    *,
+    diff: Diff | None = None,
+    intent_text: str = "",
 ) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -210,6 +215,7 @@ def apply_edits(
     survivors = []
     dropped = []
     gate_dropped = set()
+    intent_claims = " ".join(intent_text.split())
     for i, comment in enumerate(comments):
         decision = by_index[i]
         if decision.action == "drop":
@@ -217,11 +223,18 @@ def apply_edits(
             continue
         if diff is not None:
             evidence = decision.changed_path
+            requirement = " ".join((decision.missing_requirement or "").split())
+            has_intent_evidence = (
+                comment.get("finder") == "intent"
+                and comment.get("type") == "intent"
+                and bool(requirement)
+                and requirement in intent_claims
+            )
             if (
                 evidence is None
                 or not evidence.reason.strip()
                 or (evidence.path, evidence.side, evidence.line) not in diff.changed_lines
-            ):
+            ) and not has_intent_evidence:
                 print(
                     f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
                 )
@@ -268,7 +281,13 @@ def _check_summary(summary: str, *, check_fidelity: bool) -> None:
         print(f"voice-warning: posting despite {'; '.join(style)}", file=sys.stderr)
 
 
-def finalize(author: dict, edits_raw: str | list[str] | None, *, diff: Diff | None = None) -> dict:
+def finalize(
+    author: dict,
+    edits_raw: str | list[str] | None,
+    *,
+    diff: Diff | None = None,
+    intent_text: str = "",
+) -> dict:
     """Return the gated final payload.
 
     With Verifier output (one raw string or a list of per-Finder raw strings),
@@ -291,7 +310,7 @@ def finalize(author: dict, edits_raw: str | list[str] | None, *, diff: Diff | No
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
-    final = apply_edits(author, parsed, diff=diff)
+    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text)
     _check_summary(final["summary"], check_fidelity=True)
     return final
 
@@ -336,6 +355,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, help="path to the author payload JSON")
     parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
+    parser.add_argument("--intent", type=Path, help="claims used to check missing requirements")
     parser.add_argument(
         "--edits",
         action="append",
@@ -368,6 +388,7 @@ def main() -> int:
     author = json.loads(Path(args.author).read_text())
     edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
     diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
+    intent_text = args.intent.read_text() if edits_raw and args.intent else ""
 
     def emit(payload: dict) -> int:
         truncated = args.truncated_count
@@ -380,7 +401,7 @@ def main() -> int:
         return 0
 
     try:
-        return emit(finalize(author, edits_raw, diff=diff))
+        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text))
     except ApplyError as exc:
         # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:

@@ -50,6 +50,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   )
   if [[ -s "$INTENT_FILE" ]]; then
     verifier_prompt_args+=(--intent "$INTENT_FILE")
+    EDIT_ARGS+=(--intent "$INTENT_FILE")
   fi
   python3 "$SCRIPT_DIR/verifier_prompt.py" "${verifier_prompt_args[@]}" >"$VERIFIER_BATCHES_FILE"
   EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"

@@ -742,6 +742,28 @@ def test_cli_drops_unsubstantiated_keeps_without_dropping_other_findings(tmp_pat
     assert "editor-bypassed" not in result.stderr
 
 
+def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
+    claim = "Authenticated users can export CSV."
+    intent = tmp_path / "intent.txt"
+    intent.write_text(f"## PR description\n\n{claim}\n")
+    author = _author("**CSV export is missing.**", "**Invented promise.**", "**Code bug.**")
+    for comment in author["comments"][:2]:
+        comment.update(finder="intent", type="intent")
+    edits = _fence(
+        {
+            "summary": "Three findings confirmed.",
+            "decisions": [
+                {"index": index, "action": "keep", "missing_requirement": quote}
+                for index, quote in enumerate((claim, "CSV exports are signed.", claim))
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--intent", str(intent))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
+    assert result.stderr.count("has no valid changed-path evidence") == 2
+
+
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):
     author = _author("**A.** one", "**B.** two")
     result = _run_main(tmp_path, author, _miscounting_edits(2), "--on-editor-error", "post-author")
