@@ -167,6 +167,7 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
     by_index = {d.index: d for d in all_decisions}
     survivors = []
     dropped = []
+    voice_dropped = set()
     for i, comment in enumerate(comments):
         decision = by_index[i]
         if decision.action == "drop":
@@ -174,12 +175,22 @@ def apply_edits(author: dict, edits: EditorPayload | list[EditorPayload]) -> dic
             continue
         if (checked := _voice_checked_comment(comment, i, decision.body)) is not None:
             survivors.append(checked)
+        else:
+            voice_dropped.add(i)
     if dropped:
         # Use the prefix log_degradation_warnings forwards on success.
         print(
             f"editor-drop: dropped {len(dropped)} finding(s) at author index(es) {dropped}",
             file=sys.stderr,
         )
+    if voice_dropped:
+        # A batch's free-text summary can mention any finding it voted to keep.
+        batches = [
+            b
+            for b in batches
+            if all(d.index not in voice_dropped for d in b.decisions)
+            and (not survivors or any(d.action == "keep" for d in b.decisions))
+        ]
     return {"summary": _combine_summaries(batches), "comments": survivors}
 
 
@@ -195,19 +206,19 @@ def finalize(author: dict, edits_raw: str | list[str] | None) -> dict:
 
     With Verifier output (one raw string or a list of per-Finder raw strings),
     apply the decisions and check the Verifier-authored summary for fidelity.
-    Otherwise, use the Finder summary and still filter out voice-breaking
-    comments, including when bypassing unusable Verifier output.
+    Otherwise, filter the Finder draft the same way. Omit any summary that
+    could describe a voice-dropped comment.
     """
     if edits_raw is None or edits_raw == []:
-        _check_summary(author["summary"], check_fidelity=False)
-        return {
-            **author,
-            "comments": [
-                checked
-                for i, comment in enumerate(author.get("comments", []))
-                if (checked := _voice_checked_comment(comment, i)) is not None
-            ],
-        }
+        comments = author.get("comments", [])
+        survivors = [
+            checked
+            for i, comment in enumerate(comments)
+            if (checked := _voice_checked_comment(comment, i)) is not None
+        ]
+        summary = author["summary"] if len(survivors) == len(comments) else ""
+        _check_summary(summary, check_fidelity=False)
+        return {**author, "summary": summary, "comments": survivors}
     parsed: EditorPayload | list[EditorPayload] = (
         _parse_edits(edits_raw)
         if isinstance(edits_raw, str)

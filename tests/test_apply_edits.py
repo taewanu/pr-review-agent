@@ -423,7 +423,42 @@ def test_finalize_drops_unfixed_or_invalid_correction(capsys, correction, reason
     )
     final = apply_edits.finalize(author, edits)
     assert final["comments"] == author["comments"][:1]
+    assert final["summary"] == ""
     assert f"voice-drop: dropped finding: comments[1].body {reason}" in capsys.readouterr().err
+
+
+def test_finalize_omits_stale_summary_when_no_findings_survive():
+    author = _author("**The check misses null.**")
+    edits = _fence(
+        {"summary": "Null bypasses validation.", "decisions": [{"index": 0, "action": "keep"}]}
+    )
+    assert apply_edits.finalize(author, edits) == {"summary": "", "comments": []}
+
+
+@pytest.mark.parametrize(
+    ("intent_action", "expected_summary"),
+    [("keep", "Intent finding confirmed."), ("drop", "")],
+)
+def test_finalize_does_not_include_summary_from_batch_with_voice_drop(
+    intent_action, expected_summary
+):
+    author = _author("**The check misses null.**", "**Missing fallback.**", "**Intent mismatch.**")
+    author["comments"][2]["finder"] = "intent"
+    code_edits = _fence(
+        {
+            "summary": "Null bypasses validation.",
+            "decisions": [{"index": 0, "action": "keep"}, {"index": 1, "action": "keep"}],
+        }
+    )
+    intent_edits = _fence(
+        {
+            "summary": "Intent finding confirmed." if intent_action == "keep" else "Intent clean.",
+            "decisions": [{"index": 2, "action": intent_action}],
+        }
+    )
+    final = apply_edits.finalize(author, [code_edits, intent_edits])
+    assert final["summary"] == expected_summary
+    assert final["comments"] == author["comments"][1 : 3 if intent_action == "keep" else 2]
 
 
 def test_finalize_posts_despite_cosmetic_voice_miss_in_summary(capsys):
@@ -636,11 +671,14 @@ def test_post_author_fallback_composes_with_the_voice_warning(tmp_path):
 @pytest.mark.parametrize("bypass", [False, True])
 def test_cli_filters_voice_violations_even_without_usable_verifier_output(tmp_path, bypass):
     author = _author("**Missing fallback.**", "**The check misses null.**")
+    author["summary"] = "Null bypasses validation."
     edits = _miscounting_edits(2) if bypass else None
     flags = ["--on-editor-error", "post-author"] if bypass else []
     result = _run_main(tmp_path, author, edits, *flags)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["comments"] == author["comments"][:1]
+    posted = json.loads(result.stdout)
+    assert posted["comments"] == author["comments"][:1]
+    assert "Null bypasses validation." not in posted["summary"]
     assert "voice-drop: dropped finding: comments[1].body opens with forbidden prefix 'The'" in (
         result.stderr
     )
