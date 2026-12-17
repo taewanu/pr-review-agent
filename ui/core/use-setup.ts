@@ -38,11 +38,18 @@ export function useSetup() {
   useEffect(() => {
     if (!saved)
       try {
-        writeDraft(settings);
+        if (
+          Object.keys(settings).some(
+            (key) =>
+              settings[key as keyof Settings] !== configuration.settings[key as keyof Settings],
+          )
+        )
+          writeDraft(settings);
+        else clearDraft();
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
       }
-  }, [settings, saved]);
+  }, [settings, saved, configuration.settings]);
   useEffect(() => () => operation.current?.abort(), []);
   const update = (field: keyof Settings, value: string) => {
     setSettings((s) => ({ ...s, [field]: value }));
