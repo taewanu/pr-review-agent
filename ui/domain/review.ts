@@ -183,7 +183,7 @@ export function interruptReviews(state: DashboardState, time: number): Dashboard
 }
 
 export function agentLabel(name: string): string {
-  if (name === 'risk-check') return 'Risk check';
+  if (name === 'risk-check') return 'Risk Check';
   if (name === 'editor') return 'Verifier';
   if (name.startsWith('verifier-')) return `Verifier · ${name.slice(9)}`;
   if (name.startsWith('code')) return `Code Finder${name.slice(4)}`;

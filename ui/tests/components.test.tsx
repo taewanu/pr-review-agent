@@ -5,6 +5,7 @@ import { cleanup, render } from 'ink-testing-library';
 import { Menu, Field, useTerminalSize } from '../components/primitives.js';
 import { Text } from 'ink';
 import { Home } from '../screens/home.js';
+import { Dashboard } from '../screens/dashboard.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -113,4 +114,30 @@ test('terminal dimensions react to resize without keyboard input and release lis
   assert.match(app.lastFrame() ?? '', /40x24/);
   await act(async () => app.unmount());
   assert.equal(app.stdout.listenerCount('resize'), 0);
+});
+
+test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  await act(async () => {
+    t.mock.timers.tick(600);
+    Object.defineProperty(app.stdout, 'rows', { value: 20, configurable: true });
+    app.stdout.emit('resize');
+  });
+  assert.match(app.lastFrame() ?? '', /1–4\/9/);
+  for (let i = 0; i < 12; i++) await press(app, '\x1b[B');
+  assert.match(app.lastFrame() ?? '', /6–9\/9/);
+  await press(app, '\x1b[A');
+  assert.match(app.lastFrame() ?? '', /5–8\/9/);
+  await act(async () => {
+    Object.defineProperty(app.stdout, 'rows', { value: 24, configurable: true });
+    app.stdout.emit('resize');
+  });
+  assert.match(app.lastFrame() ?? '', /2–9\/9/);
+  await press(app, '\x1b[A');
+  assert.match(app.lastFrame() ?? '', /1–8\/9/);
+  for (let i = 0; i < 12; i++) await press(app, '\x1b[A');
+  await press(app, '\x1b[B');
+  assert.match(app.lastFrame() ?? '', /2–9\/9/);
+  await act(async () => app.unmount());
 });

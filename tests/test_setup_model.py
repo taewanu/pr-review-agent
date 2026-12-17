@@ -194,6 +194,111 @@ def _dotenv(base: Path) -> Path:
     return dotenv
 
 
+def test_workflow_step_flags_write_atomically_and_preserve_other_settings(base):
+    dotenv = _dotenv(base)
+    result = subprocess.run(
+        [
+            "bash",
+            str(SETUP),
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "risk-check",
+            "haiku",
+            "--step-model",
+            "verifier-code",
+            "codex:chosen",
+            "--step-model",
+            "intent",
+            "claude:intent-model",
+            "--no-test-call",
+            str(dotenv),
+        ],
+        env=_env(base),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    data = dotenv.read_text()
+    assert f"GITHUB_APP_ID={SECRET}" in data
+    assert "RISK_CHECK_MODEL=haiku" in data
+    assert "CODE_VERIFIER_MODEL=codex:chosen" in data
+    assert "INTENT_FINDER_MODEL=claude:intent-model" in data
+    result = subprocess.run(
+        ["bash", str(SETUP), "--step-model", "verifier-code", "", "--no-test-call", str(dotenv)],
+        env=_env(base),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CODE_VERIFIER_MODEL=\n" in dotenv.read_text()
+    assert "INTENT_FINDER_MODEL=claude:intent-model" in dotenv.read_text()
+
+
+@pytest.mark.parametrize(
+    "step,target",
+    [
+        ("router", "claude:one"),
+        ("intent", "claude:one,codex:two"),
+        ("security", "$(touch nope)"),
+        ("verifier-code", "invalid:model"),
+        ("verifier-security", "codex:claude-invalid"),
+    ],
+)
+def test_invalid_workflow_target_never_writes_partial_settings(base, step, target):
+    dotenv = _dotenv(base)
+    original = dotenv.read_bytes()
+    result = subprocess.run(
+        [
+            "bash",
+            str(SETUP),
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "intent",
+            "claude:valid",
+            "--step-model",
+            step,
+            target,
+            "--no-test-call",
+            str(dotenv),
+        ],
+        env=_env(base),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert dotenv.read_bytes() == original
+
+
+def test_workflow_override_probe_failure_leaves_all_settings_unchanged(base):
+    dotenv = _dotenv(base)
+    original = dotenv.read_bytes()
+    result = subprocess.run(
+        [
+            "bash",
+            str(SETUP),
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "verifier-code",
+            "codex:chosen",
+            str(dotenv),
+        ],
+        env=_env(base, fakes=("claude",)),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert dotenv.read_bytes() == original
+
+
 def _catalog(base: Path, catalog: dict = CATALOG) -> str:
     path = base / "catalog.json"
     path.write_text(json.dumps(catalog))
@@ -2112,6 +2217,35 @@ def test_usage_errors_exit_2_and_write_nothing(base, args):
     assert result.stdout == ""
     assert _calls(calls) == []
     assert dotenv.read_bytes() == ENV_BODY.encode()
+
+
+@pytest.mark.parametrize("harness_line", ["REVIEW_HARNESS=\n", ""])
+def test_step_only_edit_preserves_implicit_claude_defaults(base, harness_line):
+    dotenv = base / ".env"
+    before = harness_line + "REVIEW_MODEL=saved-model\nREVIEW_EFFORT=medium\n"
+    dotenv.write_text(before)
+    result = _run(base, ["--step-model", "security", "chosen", "--no-test-call"], dotenv)
+    assert result.returncode == 0, result.stderr
+    assert dotenv.read_text() == before + "SECURITY_FINDER_MODEL=chosen\n"
+    assert result.stdout == "SECURITY_FINDER_MODEL=chosen\n"
+
+
+@pytest.mark.parametrize("target", ["claude:chosen", "codex:chosen"])
+def test_risk_step_probe_uses_the_runtime_effort_policy(base, target):
+    dotenv = base / ".env"
+    dotenv.write_text("REVIEW_HARNESS=claude\nREVIEW_MODEL=base\nREVIEW_EFFORT=medium\n")
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls))
+    result = _run(base, ["--step-model", "risk-check", target], dotenv, env)
+    assert result.returncode == 0, result.stderr
+    selected = [
+        line for line in _model_calls(calls) if "--model chosen" in line or "-m chosen" in line
+    ]
+    assert len(selected) == 1, _model_calls(calls)
+    if target.startswith("claude:"):
+        assert "--effort low" in selected[0]
+    else:
+        assert "model_reasoning_effort" not in selected[0]
 
 
 def test_help_prints_usage_and_exit_statuses_on_stdout(base):

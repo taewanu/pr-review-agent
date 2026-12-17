@@ -11,7 +11,7 @@ const help = `pr-review-agent · React + Ink terminal interface
 
   npm start                    Open the home screen
   npm start -- --demo           Try a review replay without accounts or API calls
-  npm start -- setup            Open setup prompts
+  npm start -- setup            Open workflow and models
 
 Node.js 22.13+ is needed for this optional interface.
 The existing bash commands remain available without Node.js.
@@ -24,7 +24,7 @@ function App({ initial }: { initial: 'home' | 'setup' | ReviewMode }) {
     <Box flexDirection="column" paddingX={1}>
       <Box marginY={1}>
         <Text bold color="cyan" wrap="truncate-end">
-          pr-review-agent<Text dimColor> / local review console</Text>
+          pr-review-agent<Text dimColor> / local review TUI</Text>
         </Text>
       </Box>
       {screen === 'home' ? (
@@ -51,7 +51,7 @@ else if (args.length > 1 || (args[0] && !['--demo', 'setup'].includes(args[0])))
   process.exitCode = 2;
 } else if (!process.stdin.isTTY || !process.stdout.isTTY) {
   console.error(
-    'The Ink console needs an interactive terminal. Use bash daemon/run.sh or bash bin/setup-model.sh --help for scriptable commands.',
+    'The Ink TUI needs an interactive terminal. Use bash daemon/run.sh or bash bin/setup-model.sh --help for scriptable commands.',
   );
   process.exitCode = 2;
 } else {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { render, cleanup } from 'ink-testing-library';
 import { useSetup } from '../../core/use-setup.js';
+import { Setup } from '../../screens/setup.js';
 import { root } from '../../services/backend.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -34,6 +35,27 @@ saveConfig('claude', 'initial');
 await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
 await unmount();
+
+saveConfig('claude', 'base');
+await mount();
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel('claude:drafted'));
+await unmount();
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8') + 'SECURITY_FINDER_MODEL=codex:newer\n',
+);
+await mount();
+assert.equal(current.settings.steps?.['risk-check'], 'claude:drafted');
+assert.equal(
+  current.settings.steps?.security,
+  'codex:newer',
+  'a draft cannot overwrite an unedited step',
+);
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel(''));
+await unmount();
+
 saveConfig('claude', 'newer');
 await mount();
 assert.equal(current.settings.model, 'newer', 'a no-edit visit cannot shadow newer settings');
@@ -77,14 +99,73 @@ assert.equal(
   'done',
   'an old read error cannot block explicit replacement settings',
 );
-assert.match(
-  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
-  /--model\nrepaired\n--no-test-call/,
-);
+assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--model\nrepaired\n/);
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--effort\nlow/);
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--council-models\nclaude:kept-council/,
 );
 assert.equal(drafts().length, 0);
+await unmount();
+
+// Exercise the rendered Ink controls against isolated files and the stub writer.
+saveConfig('codex', 'old-default');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nif [[ "$1" == --list-models ]]; then printf "catalog-model\\thigh\\n"; else printf "%s\\n" "$@" > save-argv.txt; fi\n',
+);
+await mount();
+await act(async () => current.pickStep('security'));
+await act(async () => current.discoverDefault());
+assert.equal(current.screen, 'models');
+await act(async () => current.selectCatalogModel('catalog-model'));
+assert.equal(current.settings.model, 'catalog-model');
+assert.equal(current.settings.steps?.security, '', 'default discovery cannot edit the last step');
+await act(async () => current.save(false));
+await unmount();
+
+saveConfig('claude', 'rendered');
+for (const status of [0, 1]) {
+  saveConfig('codex', 'old-default');
+  writeFileSync(
+    join(root, 'bin/setup-model.sh'),
+    `#!/usr/bin/env bash\nif [[ "$1" == --list-models ]]; then exit ${status}; else printf "%s\\n" "$@" > save-argv.txt; fi\n`,
+  );
+  await mount();
+  await act(async () => current.pickStep('security'));
+  await act(async () => current.discoverDefault());
+  assert.equal(current.screen, 'model', 'failed or empty default catalogs use the default editor');
+  await act(async () => current.update('model', 'manual-default'));
+  assert.equal(current.settings.model, 'manual-default');
+  assert.equal(current.settings.steps?.security, '');
+  await act(async () => current.save(false));
+  await unmount();
+}
+saveConfig('claude', 'rendered');
+let app!: ReturnType<typeof render>;
+await act(async () => {
+  app = render(<Setup onBack={() => {}} />);
+});
+assert.match(app.lastFrame() ?? '', /Risk Check/);
+assert.match(app.lastFrame() ?? '', /Router.*rules.*no model/);
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Use workflow default/);
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /model for claude/);
+await act(async () => app.stdin.write('chosen-risk'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Risk Check.*claude:chosen-risk/);
+await unmount();
+await mount();
+assert.equal(
+  current.settings.steps?.['risk-check'],
+  'claude:chosen-risk',
+  'step edits survive unmount',
+);
+await act(async () => current.save(false));
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--step-model\nrisk-check\nclaude:chosen-risk/,
+);
 await unmount();

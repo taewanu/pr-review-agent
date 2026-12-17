@@ -40,7 +40,7 @@ export function Home({
               hint: 'polls configured repos and posts to GitHub',
             },
             { label: 'Review one pull request', value: 'review' },
-            { label: 'Setup prompts', value: 'setup' },
+            { label: 'Workflow and models', value: 'setup' },
             { label: 'Quit', value: 'quit' },
           ]}
           onSelect={(value) => {

@@ -1,6 +1,6 @@
-# Terminal console
+# TUI
 
-The optional console is a React + Ink frontend. It does not reimplement routing,
+The optional TUI is a React + Ink frontend. It does not reimplement routing,
 reviews, sandboxing, GitHub authentication, or config validation.
 
 ## Try it
@@ -28,11 +28,11 @@ Scripts and automation can keep using the existing bash entry points without Nod
 | Try the demo | Safe review replay; no accounts needed. |
 | Start live reviews | Confirm before starting `daemon/run.sh`. Polls the repos in `.env` and posts reviews. |
 | Review one pull request | Enter its GitHub URL, then choose dry run (default) or post. Both spend model usage. |
-| Setup prompts | Edit CLI, model, effort, or the Code Finder council independently. |
+| Workflow and models | Edit CLI, model, effort, or the Code Finder council independently. |
 
 Live reviews need the same GitHub App, CLI sign-in, Python environment, and sandbox
 support as [the daemon](running.md). Activate your Python virtual environment before
-starting the console. The console does not install or sign in to providers for you.
+starting the TUI. The TUI does not install or sign in to providers for you.
 
 ## Controls
 
@@ -40,22 +40,49 @@ starting the console. The console does not install or sign in to providers for y
 | --- | --- |
 | ↑ / ↓, Enter | Choose and confirm a menu item. Long model lists scroll. |
 | ← / → in a review | Switch between concurrent/recent reviews. |
+| ↑ / ↓ in a review | Scroll the workflow steps. |
 | `l` in a review | Toggle bounded daemon output. Failures open it automatically. |
-| `q` / Esc in a review | Stop the console-owned process group, then return home. |
+| `q` / Esc in a review | Stop the TUI-owned process group, then return home. |
 | Esc in setup | Back to the summary/home; cancel an active operation. |
 | Ctrl+U in a text field | Clear the field. Backspace edits from the end. |
 | Ctrl+C | Stop owned processes and exit. |
 
-The dashboard adapts to terminal height; older calls are hidden when space is
-limited. Usage totals still include them. Tokens and cost appear only when the CLI
+The dashboard shows the same planned workflow as setup, with pending, running,
+done, failed, skipped, or not-run states. Scroll when terminal height is limited.
+Usage totals still include every call. Tokens and cost appear only when the CLI
 reports them at the end of a call. Missing metrics are shown as unavailable, never
 estimated. An interrupted call is not shown as successful.
 
-## Setup prompts
+## Workflow and models
 
-Settings are read through `bin/console-settings.sh` using the daemon's existing
-`.env` resolution, not by evaluating `.env` as shell code. Only the four model-setting
-keys are returned. Exported settings still override `.env`; the console names them.
+Settings are read through `bin/tui-settings.sh` using the daemon's existing
+`.env` resolution, not by evaluating `.env` as shell code. Only model-setting keys
+are returned. Exported settings still override `.env`; the TUI names them.
+
+The workflow shows Risk Check → Router → parallel Finders → per-Finder Verifiers.
+Choose a step with ↑/↓ and press Enter to open its model picker. Reuse a configured
+model, choose a CLI, discover its models (Codex/Antigravity), or enter a name.
+The router is deterministic: it shows **rules · no model**, not a model picker.
+Conditional steps explain when they run; one Code Verifier checks the merged Code
+Finder batch, even with multiple council members.
+
+Each step inherits the default review model unless overridden. Risk Check keeps
+its existing default: Haiku on Claude, otherwise the review model. Changing a Code
+Finder changes only that council member, not the default used by other steps.
+Use **Add/remove Code Finder council members** to edit the ordered council list.
+The router runs up to the requested number of members; extra members show skipped.
+
+The same settings are scriptable, for example:
+
+```bash
+bash bin/setup-model.sh --step-model verifier-code codex:MODEL --no-test-call
+bash bin/setup-model.sh --step-model verifier-code '' --no-test-call
+```
+
+Steps are `risk-check`, `intent`, `security`, `verifier-code`, `verifier-intent`,
+and `verifier-security`. An empty value clears an override. Code Finders use
+the existing `--model` / `--council-models` flags. All changes use the same atomic
+writer; unknown steps or malformed targets leave `.env` untouched.
 
 Changes are kept in a private, checkout-specific draft under `~/.pr-review-agent/`.
 Returning to setup resumes accepted edits. The `.env` file changes only after
@@ -71,16 +98,18 @@ An empty Claude model uses the daemon default; Codex and Antigravity need a mode
 An empty council means use only the review model. For Codex/Antigravity, an explicit
 **Discover available models** action asks the selected CLI for its catalog.
 
-Restart a running daemon to apply settings. Clear exported overrides in your shell
-if you want future reviews to use the saved values.
+New reviews read the saved settings. Active calls keep their original model;
+clear exported overrides in your shell to use the saved values. Restart a TUI
+review view to refresh pending-step model labels after editing `.env` elsewhere;
+running/completed steps always display the model reported by their actual call.
 
 ## Process ownership and progress feed
 
-The console starts its own foreground loop/review and stops only that process group.
+The TUI starts its own foreground loop/review and stops only that process group.
 It does not attach to or stop a launchd daemon or an existing foreground loop. The
 daemon's singleton and PR locks remain authoritative; an already-running loop is
-reported in the output. Stop it separately before starting a loop in the console.
-On shutdown, the console sends TERM for cleanup, escalating to KILL after five seconds.
+reported in the output. Stop it separately before starting a loop in the TUI.
+On shutdown, the TUI sends TERM for cleanup, escalating to KILL after five seconds.
 
 `PRA_UI_EVENTS` opts a child daemon into a versioned JSON-lines feed in a private
 temporary directory. Without it, no telemetry Python process is started. The feed

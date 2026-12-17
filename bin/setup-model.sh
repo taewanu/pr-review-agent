@@ -13,6 +13,7 @@ Usage:
   bash bin/setup-model.sh [ENV_FILE]
   bash bin/setup-model.sh [--harness claude|codex|agy] [--model NAME] [--effort LEVEL]
                           [--council-models LIST] [--no-test-call] [ENV_FILE]
+                          [--step-model STEP MODEL]...
   bash bin/setup-model.sh --check [--test-call] [ENV_FILE]
   bash bin/setup-model.sh --list-models [--harness claude|codex|agy] [ENV_FILE]
 
@@ -38,6 +39,11 @@ leave unspecified settings alone. Changing harness requires a new model.
                    ordered comma-separated model or harness:model entries;
                    pass an empty string to clear the council
   --no-test-call   skip test calls with the prompt "Reply with OK"
+  --step-model STEP MODEL
+                   set one workflow step to a model or harness:model; empty
+                   clears its override. STEP is risk-check, intent, security,
+                   verifier-code, verifier-intent, or verifier-security.
+                   Code Finders use --model / --council-models. Router has no model.
   --check          check the current setting (environment, then ENV_FILE, then
                    defaults) and write nothing
   --test-call      with --check, also test the default model and council
@@ -69,10 +75,19 @@ model_arg=""
 effort_arg=""
 council_arg=""
 council_write=0
+step_keys=() step_values=()
 test_call=1
 check_test_call=0
 while (($# > 0)); do
   case "$1" in
+    --step-model)
+      [[ $# -ge 3 ]] || usage_error '--step-model needs a step and model (or empty string)'
+      step_key="$(step_model_key "$2")" || usage_error "unknown workflow step '$2'"
+      step_keys+=("$step_key")
+      step_values+=("$3")
+      write_flags=1
+      shift 2
+      ;;
     -h | --help)
       usage
       exit 0
@@ -614,6 +629,20 @@ test_council() {
   done < <(extra_probe_targets "$1")
 }
 
+test_step_models() {
+  local i target
+  for i in "${!step_keys[@]}"; do
+    [[ -n "${step_values[$i]}" ]] || continue
+    target="$(parse_code_finder_models "${step_values[$i]}" "$cli")" || return 1
+    if [[ "${step_keys[$i]}" == RISK_CHECK_MODEL ]]; then
+      effort="$(risk_check_effort "${target%%:*}" "${target#*:}" "$model" "$effort")" \
+        test_council_member "$target" || return 1
+    else
+      test_council_member "$target" || return 1
+    fi
+  done
+}
+
 print_probe_notice() {
   local member harness providers=" "
   printf '\nThe probe sends only "Reply with OK", without repository code, to:\n' >&2
@@ -935,6 +964,21 @@ if [[ "$mode" == --check ]]; then
       failed=1
     fi
   fi
+  step_targets=""
+  for step in risk-check intent security verifier-code verifier-intent verifier-security; do
+    step_key="$(step_model_key "$step")"
+    step_value="$(resolve_tunable "$step_key" "$DOTENV")"
+    [[ -n "$step_value" ]] || continue
+    if [[ "$step_value" != *,* ]] && step_target="$(parse_code_finder_models "$step_value" "$cli")"; then
+      printf '%s model: %s\n' "$step" "$step_target"
+      step_targets+="${step_targets:+$'\n'}$step_target"
+      step_keys+=("$step_key")
+      step_values+=("$step_value")
+    else
+      printf '%s model: failed\n' "$step"
+      failed=1
+    fi
+  done
   make_work_dirs
   codex_bin=""
   if [[ "$cli" == claude ]]; then
@@ -982,6 +1026,9 @@ if [[ "$mode" == --check ]]; then
       if [[ -n "$council" ]]; then
         check "council test calls" test_council "$council" || true
       fi
+      if [[ -n "$step_targets" ]]; then
+        check "workflow test calls" test_step_models || true
+      fi
     else
       skip "test call"
     fi
@@ -993,6 +1040,9 @@ fi
   fail "${DOTENV} is not writable, so it is unchanged; make it writable with chmod u+w and re-run"
 
 configured_harness="$(REVIEW_HARNESS='' resolve_tunable REVIEW_HARNESS "$DOTENV")"
+if [[ "$mode" == flags && -z "$configured_harness" ]] && ((${#step_keys[@]})); then
+  configured_harness=claude
+fi
 configured=0 partial=0
 [[ ! "$configured_harness" =~ ^(claude|codex|agy)$ ]] || configured=1
 if [[ "$mode" == flags ]] && ((configured)); then
@@ -1248,8 +1298,18 @@ council=""
 if [[ -n "$council_arg" ]]; then
   council="$(parse_code_finder_models "$council_arg" "$cli")" || exit 1
 fi
+step_targets=""
+for step_i in "${!step_keys[@]}"; do
+  step_value="${step_values[$step_i]}"
+  [[ "$step_value" != *,* ]] || fail 'a workflow step takes one model'
+  if [[ -n "$step_value" ]]; then
+    step_target="$(parse_code_finder_models "$step_value" "$cli")" || exit 1
+    step_targets+="${step_targets:+$'\n'}$step_target"
+  fi
+done
+probe_targets="$council${step_targets:+$'\n'$step_targets}"
 if [[ "$mode" == wizard ]] || ((test_call)); then
-  print_probe_notice "$council"
+  print_probe_notice "$probe_targets"
 fi
 if [[ "$mode" == wizard ]]; then
   test_call=0
@@ -1271,6 +1331,7 @@ fi
 if [[ "$test_call" == 1 ]]; then
   run_test_call || exit 1
   test_council "$council" || exit 1
+  test_step_models || exit 1
 else
   setup_line "$warning_color" "$model on $cli is not verified; the first review will show whether it works."
 fi
@@ -1282,6 +1343,9 @@ settings=()
 if [[ "$council_write" == 1 ]]; then
   settings+=("CODE_FINDER_COUNCIL_MODELS=${council//$'\n'/,}")
 fi
+for step_i in "${!step_keys[@]}"; do
+  settings+=("${step_keys[$step_i]}=${step_values[$step_i]}")
+done
 if ((${#settings[@]} == 0)); then
   remove_progress
   printf 'No settings changed.\n' >&2
@@ -1292,7 +1356,7 @@ set_dotenv_keys "$DOTENV" "${settings[@]}" || exit 1
 remove_progress
 printf '%s\n' "${settings[@]}"
 printf 'Wrote these lines to %s.\n' "$DOTENV" >&2
-for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
+for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS "${step_keys[@]}"; do
   [[ -z "$(printenv "$key" || true)" ]] ||
     setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
 done
