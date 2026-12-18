@@ -14,9 +14,17 @@ export function SetupNavigation({
     ['stepHarness', 'stepModel', 'models'].includes(screen) &&
     steps.some((step) => step.id === editingStep)
       ? 'picker'
-      : screen === 'summary'
-        ? 'home'
-        : 'summary';
+      : screen === 'parallelCustom'
+        ? 'parallel'
+        : screen === 'summary'
+          ? 'home'
+          : 'summary';
+  const backHints = {
+    home: 'Esc returns home',
+    picker: 'Esc returns to the model picker',
+    parallel: 'Esc returns to Parallel reviews',
+    summary: `Esc returns to ${workflowAndModels} summary`,
+  };
   useInput((input, key) => {
     if (key.escape) {
       if (busy) cancel();
@@ -28,15 +36,7 @@ export function SetupNavigation({
     <>
       {!busy && <Text dimColor>↑↓ choose · Enter select</Text>}
       <NavigationHints
-        back={
-          busy
-            ? 'Esc cancels the operation · Ctrl+C quit'
-            : backScreen === 'home'
-              ? 'Esc returns home · Ctrl+C quit'
-              : backScreen === 'picker'
-                ? 'Esc returns to the model picker · Ctrl+C quit'
-                : `Esc returns to ${workflowAndModels} summary · Ctrl+C quit`
-        }
+        back={`${busy ? 'Esc cancels the operation' : backHints[backScreen]} · Ctrl+C quit`}
         settings="here"
       />
     </>
