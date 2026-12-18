@@ -1,4 +1,4 @@
-"""Best-effort, opt-in progress feed for the terminal UI; never carries agent output."""
+"""Best-effort, opt-in progress feed for the terminal UI."""
 
 from __future__ import annotations
 
@@ -6,9 +6,36 @@ import argparse
 import json
 import math
 import os
+import re
 import time
+import unicodedata
 from contextlib import suppress
 from pathlib import Path
+
+from stderr_diagnostics import agy_quota, agy_quota_summary, stderr_tail
+
+
+def stderr_summary(path: str, harness: str | None = None) -> str:
+    text, truncated = stderr_tail(path)
+    complete_lines = text.partition("\n")[2] if truncated else text
+    if harness == "agy" and (quota := agy_quota(complete_lines)) is not None:
+        return agy_quota_summary(quota)
+    text = complete_lines if complete_lines.strip() else text
+    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
+    lines = [
+        " ".join("".join(c for c in line if not unicodedata.category(c).startswith("C")).split())
+        for line in text.splitlines()
+    ]
+    line = next(
+        (line for line in reversed(lines) if re.search(r"\b(error|failed|timeout)\b", line, re.I)),
+        next((line for line in reversed(lines) if line), ""),
+    )
+    line = re.sub(
+        r"(?i)\b(bearer\s+|(?:authorization|api[-_ ]?key|token|password)\s*[:=]\s*).+",
+        r"\1[redacted]",
+        line,
+    )
+    return line if len(line) <= 200 else line[:199] + "…"
 
 
 def emit(path: str, event: dict) -> None:
@@ -35,6 +62,12 @@ def main() -> None:
     event = {key: value for key, value in args.items() if value is not None}
     if raw:
         event["id"] = Path(raw).name
+        if (
+            event["event"] == "agent-end"
+            and event.get("code", 0) != 0
+            and (error := stderr_summary(f"{raw}.stderr", event.get("harness")))
+        ):
+            event["error"] = error
         for suffix, key in (("tokens", "tokens"), ("cost", "cost")):
             try:
                 sidecar = Path(f"{raw}.{suffix}")

@@ -36,7 +36,7 @@ if [[ -n "$AT_SHA" ]]; then
 fi
 
 # A concurrently dispatched review can set the quota pause after polling starts.
-if PAUSE_DEADLINE="$(session_pause_active)"; then
+if PAUSE_DEADLINE="$(session_pause_active --read-only)"; then
   log_info "session limit pause active until $(format_clock_time "$PAUSE_DEADLINE"), skipping review"
   exit 1
 fi

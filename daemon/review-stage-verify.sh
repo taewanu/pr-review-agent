@@ -12,6 +12,20 @@ log_step "merging role findings"
 # Keep duplicates together until the Verifier can compare them.
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
+if ((code_member_count > 1)) && [[ -n "${FAILED_FINDER_RAWS[0]:-}" ]]; then
+  review_rc=0
+  for role_i in "${!FAILED_FINDER_RAWS[@]}"; do
+    finder_rc="${FAILED_FINDER_CODES[$role_i]}"
+    case "${FAILED_FINDER_ROLES[$role_i]}" in
+      code | code-*)
+        finder_raw="${FAILED_FINDER_RAWS[$role_i]}"
+        merge_args+=(--failed-lens "$finder_raw")
+        log_info "merge-skip: ${finder_raw##*/} exited ${finder_rc}"
+        ;;
+      *) ((review_rc == TIMEOUT_EXIT)) || review_rc="$finder_rc" ;;
+    esac
+  done
+fi
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   merge_args+=(--defer-cap)
 fi
@@ -71,7 +85,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
       release_claude_slot "$slot"
       exit "$rc"
     ) || edit_rc=$?
-    if ((edit_rc != 0)); then stop_on_review_account_failure "$batch_raw"; fi
+    if ((edit_rc != 0)); then
+      stop_on_review_account_failure "$batch_raw"
+      stop_on_review_quota_failure "$batch_raw"
+    fi
     for artifact in "${batch_raw}.cost" "${batch_raw}.tokens"; do
       [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
     done

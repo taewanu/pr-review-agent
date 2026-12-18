@@ -8,6 +8,7 @@ export type WorkflowStep = {
   condition: string;
   editable: boolean;
   status?: string;
+  error?: string;
   agent?: Agent;
   phase?: Phase;
 };
@@ -396,6 +397,7 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
       condition: '',
       editable: false,
       agent,
+      error: agent.error,
       status: agent.status,
     }));
   const preparation: WorkflowStep[] = review.phases?.length
@@ -421,7 +423,14 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
       const normalized =
         step.id === 'code' && multipleCode ? { ...step, label: 'Code Finder 1' } : step;
       const agent = review.agents.find((agent) => agent.name === normalized.id);
-      if (agent) return { ...normalized, agent, model: agent.model, status: agent.status };
+      if (agent)
+        return {
+          ...normalized,
+          agent,
+          model: agent.model,
+          status: agent.status,
+          error: agent.error,
+        };
       if (normalized.id === 'router')
         return {
           ...normalized,

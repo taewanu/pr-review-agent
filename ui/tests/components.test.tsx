@@ -415,6 +415,59 @@ test('live dry-run workflow shows its saved results after review completion', as
   assert.match(frame, /example\/payments#42\s+·\s+done/);
 });
 
+test('workflow shows the error on a failed Finder while its peer completes', async () => {
+  const events = [
+    { event: 'review-start', time: 0 },
+    { event: 'agent-start', time: 1, name: 'code' },
+    { event: 'agent-start', time: 1, name: 'code-2' },
+    { event: 'agent-end', time: 85, name: 'code', code: 1, error: 'Error: model unavailable' },
+    { event: 'agent-end', time: 95, name: 'code-2', code: 0, error: 'should not be shown' },
+    { event: 'review-end', time: 99, code: 0 },
+  ];
+  const state = events.reduce((current, event) => {
+    const parsed = parseEvent(JSON.stringify({ version: 1, review: 'example/repo#42', ...event }));
+    assert.ok(parsed);
+    return reduceEvent(current, parsed);
+  }, emptyState());
+  for (const [view, columns] of [
+    ['diagram', 126],
+    ['diagram', 80],
+    ['list', 80],
+  ] as const) {
+    const app = await mount(
+      <DashboardView
+        mode={{ kind: 'watch', dryRun: true }}
+        onBack={() => {}}
+        dashboard={{
+          state,
+          logs: { lines: [], first: 0 },
+          exitCode: undefined,
+          now: 100,
+          stopping: false,
+          stop: async () => {},
+          steps: workflowSteps({ ...defaultSettings, council: 'agy:model-one,claude:model-two' }),
+          view,
+          changeView: () => {},
+          viewNotice: '',
+        }}
+      />,
+    );
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: columns, configurable: true },
+        rows: { value: 40, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+    const frame = app.lastFrame() ?? '';
+    assert.match(frame, /Code Finder 1 · failed/);
+    assert.match(frame, /Code Finder 2 · done/);
+    assert.match(frame, /Error: model unavailable/);
+    assert.doesNotMatch(frame, /should not be shown/);
+    await act(async () => app.unmount());
+  }
+});
+
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
