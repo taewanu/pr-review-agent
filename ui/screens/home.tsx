@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, useIsScreenReaderEnabled } from 'ink';
 import {
   BANNER_FRAME_COUNT,
   BANNER_INTERVAL_MS,
@@ -23,7 +23,8 @@ export function Home({
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const { columns, rows } = useTerminalSize();
-  const showBanner = screen === 'menu' && bannerFits(columns, rows);
+  const isScreenReaderEnabled = useIsScreenReaderEnabled();
+  const showBanner = screen === 'menu' && !isScreenReaderEnabled && bannerFits(columns, rows);
   const bannerFrame = useFrame(BANNER_FRAME_COUNT, BANNER_INTERVAL_MS, showBanner);
   useInput((input, key) => {
     if (key.escape) {

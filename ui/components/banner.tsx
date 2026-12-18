@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink';
+import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import { useTerminalSize } from './primitives.js';
 
 const palette: Record<string, string | undefined> = {
@@ -512,7 +512,8 @@ export function bannerFits(columns: number, rows: number): boolean {
 
 export function Banner({ frame = 0 }: { frame?: number }) {
   const { columns, rows } = useTerminalSize();
-  if (!bannerFits(columns, rows)) return null;
+  const isScreenReaderEnabled = useIsScreenReaderEnabled();
+  if (isScreenReaderEnabled || !bannerFits(columns, rows)) return null;
   const active =
     sceneFrames[((frame % sceneFrames.length) + sceneFrames.length) % sceneFrames.length]!;
 
