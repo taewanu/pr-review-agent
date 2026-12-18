@@ -18,6 +18,7 @@ import {
 import {
   changeHarness,
   isHarness,
+  isValidMaxParallel,
   maxParallelMax,
   maxParallelMin,
   normalizedMaxParallel,
@@ -233,10 +234,11 @@ export function useSetup() {
       if (configuration.error) throw new Error(configuration.error);
       const parallelChanged =
         normalizedMaxParallel(settings) !== normalizedMaxParallel(savedSettings);
+      const parallelInvalid = !isValidMaxParallel(normalizedMaxParallel(settings));
       args = saveArguments(
         {
           ...settings,
-          maxParallel: parallelChanged ? settings.maxParallel : undefined,
+          maxParallel: parallelChanged || parallelInvalid ? settings.maxParallel : undefined,
           model:
             settings.harness === 'claude' && !settings.model
               ? configuration.defaultModel

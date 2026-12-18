@@ -79,6 +79,19 @@ assert.doesNotMatch(
 );
 await unmount();
 
+// An invalid saved MAX_PARALLEL cannot silently bypass save validation on model-only edits.
+saveConfig('claude', 'base');
+writeFileSync(join(root, '.env'), readFileSync(join(root, '.env'), 'utf8') + 'MAX_PARALLEL=17\n');
+await mount();
+await act(async () => current.update('model', 'updated'));
+await act(async () => current.save(false));
+assert.equal(current.screen, 'summary');
+assert.match(current.notice, /1 to 16/);
+await act(async () => current.selectMaxParallel('4'));
+await act(async () => current.save(false));
+assert.equal(current.screen, 'done');
+await unmount();
+
 saveConfig('claude', 'newer');
 await mount();
 assert.equal(current.settings.model, 'newer', 'a no-edit visit cannot shadow newer settings');
