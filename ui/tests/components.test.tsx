@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { cleanup, render } from 'ink-testing-library';
+import { BANNER_FRAME_COUNT, BANNER_INTERVAL_MS } from '../components/banner.js';
 import { Menu, Field, useTerminalSize } from '../components/primitives.js';
 import { Text } from 'ink';
 import { Home } from '../screens/home.js';
@@ -97,6 +98,30 @@ test('home shows the banner above the menu and hides it when it cannot fit', asy
   });
   assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
   assert.match(app.lastFrame() ?? '', /Try the demo/);
+});
+
+test('home animates the banner across distinct frames when visible', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Home onRun={() => {}} onSetup={() => {}} onQuit={() => {}} />);
+  await act(async () => {
+    Object.defineProperties(app.stdout, {
+      columns: { value: 78, configurable: true },
+      rows: { value: 31, configurable: true },
+    });
+    app.stdout.emit('resize');
+  });
+  const seen: string[] = [app.lastFrame() ?? ''];
+  for (let i = 1; i <= BANNER_FRAME_COUNT; i += 1) {
+    await act(async () => {
+      t.mock.timers.tick(BANNER_INTERVAL_MS);
+    });
+    seen.push(app.lastFrame() ?? '');
+  }
+  assert.equal(new Set(seen.slice(0, BANNER_FRAME_COUNT)).size, BANNER_FRAME_COUNT);
+  assert.equal(seen[BANNER_FRAME_COUNT], seen[0]);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
 });
 
 test('live polling cannot start from the home screen without confirmation', async () => {
