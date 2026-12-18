@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  addCouncilMember,
   chooseStepModel,
+  councilMembers,
+  cycleStepModel,
   defaultSettings,
   draftChanges,
   liveWorkflow,
+  moveCouncilMember,
+  removeCouncilMember,
+  replaceCouncilMember,
   stepDraftDiff,
+  trimUnusedCouncilMembers,
   uniqueEditableModels,
   workflowSteps,
   workflowModelSettings,
@@ -217,4 +224,84 @@ test('step origins and draft diffs distinguish default, custom, council, unused,
     'claude:opus',
     'codex:gpt-6.2-sol',
   ]);
+});
+
+test('council list helpers add, replace, reorder, remove, and trim unused entries', () => {
+  const base = { ...defaultSettings, harness: 'agy', model: 'gemini-4-neon', council: '' };
+  assert.deepEqual(councilMembers(base), []);
+
+  const one = addCouncilMember(base, 'agy:gemini-4-neon');
+  assert.deepEqual(councilMembers(one), ['agy:gemini-4-neon']);
+
+  const two = addCouncilMember(one, 'codex:gpt-6.2-sol');
+  const three = addCouncilMember(two, 'claude-opus-5-5');
+  assert.deepEqual(councilMembers(three), [
+    'agy:gemini-4-neon',
+    'codex:gpt-6.2-sol',
+    'agy:claude-opus-5-5',
+  ]);
+
+  const movedUp = moveCouncilMember(three, 2, -1);
+  assert.deepEqual(councilMembers(movedUp), [
+    'agy:gemini-4-neon',
+    'agy:claude-opus-5-5',
+    'codex:gpt-6.2-sol',
+  ]);
+  assert.equal(moveCouncilMember(movedUp, 0, -1).council, movedUp.council);
+
+  const replaced = replaceCouncilMember(movedUp, 1, 'claude:sonnet');
+  assert.deepEqual(councilMembers(replaced), [
+    'agy:gemini-4-neon',
+    'claude:sonnet',
+    'codex:gpt-6.2-sol',
+  ]);
+
+  const trimmed = trimUnusedCouncilMembers(replaced);
+  assert.deepEqual(councilMembers(trimmed), ['agy:gemini-4-neon', 'claude:sonnet']);
+
+  const removed = removeCouncilMember(trimmed, 0);
+  assert.deepEqual(councilMembers(removed), ['claude:sonnet']);
+  assert.equal(removeCouncilMember(removed, 0).council, '');
+});
+
+test('cycleStepModel cycles council slots and step overrides cleanly with left/right arrows', () => {
+  const saved = {
+    ...defaultSettings,
+    harness: 'agy',
+    model: 'gemini-4-neon',
+    council: 'agy:gemini-4-neon,agy:claude-opus-5-5',
+    steps: { security: 'codex:gpt-6.2-sol' },
+  };
+  // Council slot #1 cycles only through models not already in other council slots
+  const step1 = cycleStepModel(saved, saved, 'code', 1);
+  assert.equal(step1.changed, true);
+  assert.equal(step1.settings.council, 'codex:gpt-6.2-sol,agy:claude-opus-5-5');
+  const back = cycleStepModel(saved, step1.settings, 'code', -1);
+  assert.equal(back.settings.council, 'agy:gemini-4-neon,agy:claude-opus-5-5');
+
+  // Duplicate council additions and replacements are rejected
+  assert.equal(addCouncilMember(saved, 'agy:claude-opus-5-5').council, saved.council);
+  assert.equal(replaceCouncilMember(saved, 0, 'agy:claude-opus-5-5').council, saved.council);
+
+  // Non-council step (risk-check) starts at default ('') and cycles to distinct models, then back to default
+  const risk1 = cycleStepModel(saved, saved, 'risk-check', 1);
+  assert.equal(risk1.changed, true);
+  assert.equal(risk1.settings.steps?.['risk-check'], 'agy:claude-opus-5-5');
+  const risk2 = cycleStepModel(saved, risk1.settings, 'risk-check', 1);
+  assert.equal(risk2.settings.steps?.['risk-check'], 'codex:gpt-6.2-sol');
+  const riskBackToDefault = cycleStepModel(saved, risk2.settings, 'risk-check', 1);
+  assert.equal(riskBackToDefault.settings.steps?.['risk-check'], '');
+
+  // Single-model workflow with no discovered models reports changed=false;
+  // cycling right through 2 discovered alternatives visits each once and returns to empty council
+  const single = { ...defaultSettings, harness: 'agy', model: 'only-model', council: '' };
+  assert.equal(cycleStepModel(single, single, 'code', 1).changed, false);
+  const discovered = ['codex:first', 'codex:second'];
+  const code1 = cycleStepModel(single, single, 'code', 1, '', discovered);
+  assert.equal(code1.changed, true);
+  assert.equal(code1.settings.council, 'codex:first');
+  const code2 = cycleStepModel(single, code1.settings, 'code', 1, '', discovered);
+  assert.equal(code2.settings.council, 'codex:second');
+  const codeBack = cycleStepModel(single, code2.settings, 'code', 1, '', discovered);
+  assert.equal(codeBack.settings.council, '');
 });

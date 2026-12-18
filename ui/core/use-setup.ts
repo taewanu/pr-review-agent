@@ -9,18 +9,28 @@ import {
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
 import {
+  addCouncilMember,
   chooseStepModel,
+  councilMembers,
+  cycleModelRing,
+  cycleStepModel,
   draftChanges,
   modelTarget,
+  moveCouncilMember,
+  removeCouncilMember,
+  replaceCouncilMember,
+  trimUnusedCouncilMembers,
   uniqueEditableModels,
   workflowModelSettings,
 } from '../domain/workflow.js';
 import {
   changeHarness,
+  efforts,
   isHarness,
   isValidMaxParallel,
   maxParallelMax,
   maxParallelMin,
+  maxParallelPresets,
   normalizedMaxParallel,
   parseMaxParallel,
   saveArguments,
@@ -38,6 +48,7 @@ export type SetupScreen =
   | 'parallelCustom'
   | 'model'
   | 'council'
+  | 'councilItem'
   | 'models'
   | 'confirm'
   | 'saving'
@@ -83,7 +94,9 @@ export function useSetup() {
         : 'Changes stay in a draft until you save.'),
   );
   const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
+  const [rememberedModels, setRememberedModels] = useState<string[]>([]);
   const [editingStep, setEditingStep] = useState('');
+  const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
   const [lastMenuId, setLastMenuId] = useState('risk-check');
   const [pickerHarness, setPickerHarness] = useState<Harness>('claude');
   const [busyOperation, setBusyOperation] = useState<BusyOperation | undefined>(undefined);
@@ -179,12 +192,186 @@ export function useSetup() {
     setScreen('picker');
   };
   const chooseModel = (target: string) => {
+    if (editingStep === 'council-add') {
+      setEditingStep('');
+      setScreen('council');
+      const trimmed = target.trim();
+      if (!trimmed) {
+        setNotice('No model added to Code Finder council.');
+        return;
+      }
+      const normalized = modelTarget(trimmed, settings.harness);
+      if (councilMembers(settings).includes(normalized)) {
+        setNotice(
+          `${normalized} is already in the Code Finder council (entries must be distinct).`,
+        );
+        return;
+      }
+      setSaved(false);
+      setSettings((current) => addCouncilMember(current, normalized));
+      setNotice(`Added ${normalized} to Code Finder council in draft. Save settings to apply.`);
+      return;
+    }
+    const councilMatch = /^council-(\d+)$/.exec(editingStep);
+    if (councilMatch) {
+      const index = Number(councilMatch[1]);
+      setEditingStep('');
+      setScreen('council');
+      const trimmed = target.trim();
+      if (trimmed) {
+        const normalized = modelTarget(trimmed, settings.harness);
+        if (councilMembers(settings).some((member, i) => i !== index && member === normalized)) {
+          setNotice(`${normalized} is already in another council slot (entries must be distinct).`);
+          return;
+        }
+      }
+      setSaved(false);
+      setSettings((current) => replaceCouncilMember(current, index, target));
+      setNotice(
+        trimmed
+          ? `Council member #${index + 1} set to ${modelTarget(trimmed, settings.harness)} in draft. Save settings to apply.`
+          : `Removed council member #${index + 1} in draft. Save settings to apply.`,
+      );
+      return;
+    }
+    if (target.trim() && (editingStep === 'code' || /^code-\d+$/.test(editingStep))) {
+      const index = editingStep === 'code' ? 0 : Number(editingStep.slice(5)) - 1;
+      const normalized = modelTarget(target.trim(), settings.harness);
+      if (councilMembers(settings).some((member, i) => i !== index && member === normalized)) {
+        setScreen('summary');
+        setNotice(`${normalized} is already in another council slot (entries must be distinct).`);
+        return;
+      }
+    }
     setSaved(false);
     setSettings((settings) =>
       chooseStepModel(settings, editingStep, target, configuration.defaultModel),
     );
     setScreen('summary');
     setNotice('Model changed in the draft. Save settings to apply it.');
+  };
+  const openCouncilItem = (index: number) => {
+    setCouncilIndex(index);
+    setLastMenuId('council');
+    setScreen('councilItem');
+  };
+  const startAddCouncilMember = () => {
+    setEditingStep('council-add');
+    setLastMenuId('council');
+    setPickerHarness(isHarness(settings.harness) ? settings.harness : 'claude');
+    setScreen('picker');
+  };
+  const startReplaceCouncilMember = (index: number) => {
+    const member = councilMembers(settings)[index] ?? '';
+    const harness = member.split(':')[0];
+    setEditingStep(`council-${index}`);
+    setCouncilIndex(index);
+    setLastMenuId('council');
+    setPickerHarness(
+      isHarness(harness) ? harness : isHarness(settings.harness) ? settings.harness : 'claude',
+    );
+    setScreen('picker');
+  };
+  const moveCouncil = (index: number, delta: -1 | 1) => {
+    setSaved(false);
+    setSettings((current) => moveCouncilMember(current, index, delta));
+    setCouncilIndex(index + delta);
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice(`Moved council member to #${index + delta + 1} in draft. Save settings to apply.`);
+  };
+  const removeCouncil = (index: number) => {
+    setSaved(false);
+    setSettings((current) => removeCouncilMember(current, index));
+    setCouncilIndex(undefined);
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice(`Removed council member #${index + 1} in draft. Save settings to apply.`);
+  };
+  const trimUnusedCouncil = () => {
+    setSaved(false);
+    setSettings((current) => trimUnusedCouncilMembers(current));
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice('Removed unused council entries in draft. Save settings to apply.');
+  };
+  const clearCouncil = () => {
+    setSaved(false);
+    setSettings((current) => ({ ...current, council: '' }));
+    setCouncilIndex(undefined);
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice('Code Finder council cleared in draft (using workflow default). Save to apply.');
+  };
+  const rememberCurrentModels = () => {
+    const active = uniqueEditableModels(steps).filter((model) => !model.includes('('));
+    const merged = [...new Set([...rememberedModels, ...active])];
+    if (merged.length !== rememberedModels.length) setRememberedModels(merged);
+    return merged;
+  };
+  const cycleSummaryItem = (id: string, delta: -1 | 1) => {
+    if (id === 'effort') {
+      const idx = efforts.indexOf(settings.effort as Effort);
+      const next = efforts[(idx === -1 ? 0 : idx + delta + efforts.length) % efforts.length];
+      selectEffort(next);
+      return;
+    }
+    if (id === 'parallel') {
+      const current = normalizedMaxParallel(settings);
+      const idx = maxParallelPresets.indexOf(current as (typeof maxParallelPresets)[number]);
+      const next =
+        maxParallelPresets[
+          (idx === -1 ? 0 : idx + delta + maxParallelPresets.length) % maxParallelPresets.length
+        ];
+      selectMaxParallel(next);
+      return;
+    }
+    const extraModels = rememberCurrentModels();
+    const result = cycleStepModel(
+      savedSettings,
+      settings,
+      id,
+      delta,
+      configuration.defaultModel,
+      extraModels,
+    );
+    if (!result.changed) {
+      if (steps.some((step) => step.id === id && step.editable)) {
+        setNotice(
+          'Only 1 model available to cycle here — press Enter to choose another CLI or discover models.',
+        );
+      }
+      return;
+    }
+    setSaved(false);
+    setSettings(result.settings);
+    setLastMenuId(id);
+    setNotice('Model cycled in draft. Save settings to apply.');
+  };
+  const cycleCouncilSlot = (index: number, delta: -1 | 1) => {
+    const members = councilMembers(settings);
+    const current = members[index];
+    if (!current) return;
+    const otherMembers = new Set(members.filter((_, i) => i !== index));
+    const extraModels = rememberCurrentModels();
+    const ring = cycleModelRing(
+      savedSettings,
+      settings,
+      configuration.defaultModel,
+      extraModels,
+    ).filter((model) => !otherMembers.has(model));
+    if (ring.length < 2) {
+      setNotice(
+        'No other distinct model available to cycle — press Enter to pick or discover another model.',
+      );
+      return;
+    }
+    const idx = ring.indexOf(current);
+    const next = ring[(idx === -1 ? 0 : idx + delta + ring.length) % ring.length];
+    setSaved(false);
+    setSettings((s) => replaceCouncilMember(s, index, next));
+    setCouncilIndex(index);
+    setNotice(`Council member #${index + 1} set to ${next} in draft. Save settings to apply.`);
   };
   const begin = (op: BusyOperation) => {
     const controller = new AbortController();
@@ -225,6 +412,11 @@ export function useSetup() {
       .filter(([name]) => /^[\w][\w./:-]*$/.test(name))
       .map(([name, efforts]) => ({ label: name, value: name, hint: efforts }));
     setModels(options);
+    if (options.length) {
+      setRememberedModels((prev) => [
+        ...new Set([...prev, ...options.map((option) => `${harness}:${option.value}`)]),
+      ]);
+    }
     setScreen(options.length ? 'models' : step ? 'stepModel' : 'model');
     setNotice('Choose a model, or Esc to go back.');
   };
@@ -311,11 +503,21 @@ export function useSetup() {
     update,
     steps,
     editingStep,
+    councilIndex,
     lastMenuId,
     setLastMenuId,
     pickerHarness,
     pickStep,
     chooseModel,
+    openCouncilItem,
+    startAddCouncilMember,
+    startReplaceCouncilMember,
+    moveCouncil,
+    removeCouncil,
+    trimUnusedCouncil,
+    clearCouncil,
+    cycleSummaryItem,
+    cycleCouncilSlot,
     selectPickerHarness: (harness: Harness) => {
       setPickerHarness(harness);
       setScreen('picker');

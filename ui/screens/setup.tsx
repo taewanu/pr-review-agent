@@ -12,7 +12,7 @@ import {
 } from '../domain/setup.js';
 import {
   codeFinderModelLimit,
-  codeModels,
+  councilMembers,
   stepDraftDiff,
   uniqueEditableModels,
   type StepOrigin,
@@ -43,8 +43,26 @@ export function Setup({ onBack }: { onBack: () => void }) {
   const parallel = normalizedMaxParallel(settings);
   const savedParallel = normalizedMaxParallel(savedSettings);
   const defaultDisplay = `${settings.harness}:${settings.model || defaultModel || '(daemon default)'}`;
-  const councilList = settings.council ? codeModels(settings, defaultModel) : [];
+  const councilList = councilMembers(settings);
   const unusedCount = Math.max(0, councilList.length - codeFinderModelLimit);
+  const councilAdd = setup.editingStep === 'council-add';
+  const councilReplaceMatch = /^council-(\d+)$/.exec(setup.editingStep);
+  const councilReplaceIndex = councilReplaceMatch ? Number(councilReplaceMatch[1]) : undefined;
+  const pickerLabel = councilAdd
+    ? 'Add council member'
+    : councilReplaceIndex !== undefined
+      ? `Council member #${councilReplaceIndex + 1}`
+      : (editing?.label ?? 'Step');
+  const pickerCurrentModel = councilAdd
+    ? undefined
+    : councilReplaceIndex !== undefined
+      ? councilList[councilReplaceIndex]
+      : editing?.model;
+  const pickerSubtitle = councilAdd
+    ? `CLI ${setup.pickerHarness} · appended to Code Finder council`
+    : councilReplaceIndex !== undefined
+      ? `CLI ${setup.pickerHarness} · slot #${councilReplaceIndex + 1} (${councilReplaceIndex < codeFinderModelLimit ? 'active' : 'unused'})`
+      : `CLI ${setup.pickerHarness} · ${editing?.condition ?? ''}`;
   const councilSummary =
     councilList.length === 0
       ? 'default (1 model)'
@@ -161,6 +179,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
       : fieldDiff
         ? `Draft change: ${fieldDiff.before} → ${fieldDiff.after}`
         : '';
+    const canCycle =
+      ['effort', 'parallel'].includes(item.value) ||
+      setup.steps.some((step) => step.id === item.value && step.editable);
     const actionLabel =
       item.value === 'confirm'
         ? 'Enter review & save'
@@ -168,7 +189,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
           ? 'Enter return home'
           : item.value === 'discover-default'
             ? 'Enter discover models'
-            : 'Enter edit';
+            : canCycle
+              ? '←→ cycle · Enter edit'
+              : 'Enter edit';
     return (
       <Box
         flexDirection="column"
@@ -290,6 +313,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
           initial={initialSummaryIndex}
           reservedRows={18}
           renderFooter={renderSummaryFooter}
+          onCycle={setup.cycleSummaryItem}
           onSelect={(value) => {
             setup.setLastMenuId(value);
             if (value === 'back') onBack();
@@ -307,11 +331,11 @@ export function Setup({ onBack }: { onBack: () => void }) {
         <>
           <Box marginTop={1} flexDirection="column">
             <Text bold color="cyan">
-              Editing {editing?.label} · current: {editing?.model}
+              {councilAdd
+                ? 'Add model to Code Finder council'
+                : `Editing ${pickerLabel} · current: ${pickerCurrentModel}`}
             </Text>
-            <Text dimColor>
-              CLI {setup.pickerHarness} · {editing?.condition}
-            </Text>
+            <Text dimColor>{pickerSubtitle}</Text>
           </Box>
           <Menu
             onSelect={(value) => {
@@ -322,20 +346,31 @@ export function Setup({ onBack }: { onBack: () => void }) {
               else setup.chooseModel(value);
             }}
             items={[
-              {
-                label:
-                  settings.council && setup.editingStep.startsWith('code')
-                    ? 'Remove this council member'
-                    : 'Use workflow default',
-                value: 'inherit',
-                current: editing?.origin === 'default',
-              },
+              ...(!councilAdd
+                ? [
+                    {
+                      label:
+                        councilReplaceIndex !== undefined ||
+                        (settings.council && setup.editingStep.startsWith('code'))
+                          ? 'Remove this council member'
+                          : 'Use workflow default',
+                      value: 'inherit',
+                      current: councilReplaceIndex === undefined && editing?.origin === 'default',
+                    },
+                  ]
+                : []),
               ...uniqueEditableModels(setup.steps)
-                .filter((model) => !model.includes('('))
+                .filter((model) => {
+                  if (model.includes('(')) return false;
+                  if (councilAdd) return !councilList.includes(model);
+                  if (councilReplaceIndex !== undefined)
+                    return !councilList.some((m, i) => i !== councilReplaceIndex && m === model);
+                  return true;
+                })
                 .map((model) => ({
                   label: model,
                   value: model,
-                  current: editing?.model === model,
+                  current: pickerCurrentModel === model,
                 })),
               { label: 'Choose CLI', value: 'cli', detail: `currently ${setup.pickerHarness}` },
               ...(setup.pickerHarness !== 'claude'
@@ -351,7 +386,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         <>
           <Box marginTop={1}>
             <Text bold color="cyan">
-              CLI for {editing?.label} · current: {setup.pickerHarness}
+              CLI for {pickerLabel} · current: {setup.pickerHarness}
             </Text>
           </Box>
           <Menu
@@ -368,7 +403,11 @@ export function Setup({ onBack }: { onBack: () => void }) {
 
       {!busy && screen === 'stepModel' && (
         <Field
-          label={`${editing?.label} · model for ${setup.pickerHarness} (empty resets override)`}
+          label={
+            councilAdd
+              ? `Add council member · model for ${setup.pickerHarness}`
+              : `${pickerLabel} · model for ${setup.pickerHarness} (empty resets override)`
+          }
           value=""
           onSubmit={setup.submitStepModel}
         />
@@ -474,26 +513,136 @@ export function Setup({ onBack }: { onBack: () => void }) {
       )}
 
       {!busy && screen === 'council' && (
-        <Field
-          label="Ordered model or harness:model entries, comma-separated · empty uses default"
-          value={settings.council}
-          onSubmit={(value) => setup.update('council', value)}
-        />
+        <>
+          <Box marginTop={1} flexDirection="column">
+            <Text bold color="cyan">
+              Code Finder council · {councilSummary}
+            </Text>
+            <Text dimColor>
+              {councilList.length === 0
+                ? `Using workflow default (${defaultDisplay}). Add models to run up to ${codeFinderModelLimit} Code Finders in parallel.`
+                : `Runs up to ${codeFinderModelLimit} Code Finder models in parallel in this order; entries after #${codeFinderModelLimit} are unused.`}
+            </Text>
+          </Box>
+          <Menu
+            items={[
+              ...councilList.map((model, index) => ({
+                label: `#${index + 1}`.padEnd(4),
+                value: `member:${index}`,
+                section: 'Council members (select to change, reorder, or remove)',
+                detail: model.padEnd(24),
+                badge: index < codeFinderModelLimit ? 'active' : 'unused',
+                badgeColor: (index < codeFinderModelLimit ? 'cyan' : 'yellow') as BadgeColor,
+              })),
+              {
+                label: '+ Add model to council…',
+                value: 'add',
+                section: 'Actions',
+              },
+              ...(unusedCount > 0
+                ? [
+                    {
+                      label: `Remove unused entries (${unusedCount})`,
+                      value: 'trim',
+                      section: 'Actions',
+                      badge: 'cleanup',
+                      badgeColor: 'yellow' as BadgeColor,
+                    },
+                  ]
+                : []),
+              ...(councilList.length > 0
+                ? [
+                    {
+                      label: 'Use workflow default (single model)',
+                      value: 'clear',
+                      section: 'Actions',
+                    },
+                  ]
+                : []),
+              { label: 'Done (back to summary)', value: 'done', section: 'Actions' },
+            ]}
+            initial={
+              setup.councilIndex !== undefined && setup.councilIndex < councilList.length
+                ? setup.councilIndex
+                : 0
+            }
+            onCycle={(value, delta) => {
+              if (value.startsWith('member:'))
+                setup.cycleCouncilSlot(Number(value.slice(7)), delta);
+            }}
+            onSelect={(value) => {
+              if (value.startsWith('member:')) setup.openCouncilItem(Number(value.slice(7)));
+              else if (value === 'add') setup.startAddCouncilMember();
+              else if (value === 'trim') setup.trimUnusedCouncil();
+              else if (value === 'clear') setup.clearCouncil();
+              else {
+                setup.setLastMenuId('council');
+                setScreen('summary');
+              }
+            }}
+          />
+        </>
       )}
+
+      {!busy &&
+        screen === 'councilItem' &&
+        setup.councilIndex !== undefined &&
+        councilList[setup.councilIndex] && (
+          <>
+            <Box marginTop={1} flexDirection="column">
+              <Text bold color="cyan">
+                Council member #{setup.councilIndex + 1} · {councilList[setup.councilIndex]}
+              </Text>
+              <Text dimColor>
+                {setup.councilIndex < codeFinderModelLimit
+                  ? 'Active Code Finder slot (runs in parallel).'
+                  : `Unused slot (only the first ${codeFinderModelLimit} entries run). Move up to activate or remove.`}
+              </Text>
+            </Box>
+            <Menu
+              items={[
+                { label: 'Change model…', value: 'replace' },
+                ...(setup.councilIndex > 0
+                  ? [{ label: `Move up (to #${setup.councilIndex})`, value: 'up' }]
+                  : []),
+                ...(setup.councilIndex < councilList.length - 1
+                  ? [{ label: `Move down (to #${setup.councilIndex + 2})`, value: 'down' }]
+                  : []),
+                {
+                  label: 'Remove from council',
+                  value: 'remove',
+                  badge: 'remove',
+                  badgeColor: 'yellow' as BadgeColor,
+                },
+                { label: 'Back to council', value: 'back' },
+              ]}
+              onSelect={(value) => {
+                const index = setup.councilIndex;
+                if (index === undefined) return;
+                if (value === 'replace') setup.startReplaceCouncilMember(index);
+                else if (value === 'up') setup.moveCouncil(index, -1);
+                else if (value === 'down') setup.moveCouncil(index, 1);
+                else if (value === 'remove') setup.removeCouncil(index);
+                else setScreen('council');
+              }}
+            />
+          </>
+        )}
 
       {!busy && screen === 'models' && (
         <>
           <Box marginTop={1}>
             <Text bold color="cyan">
-              Choose discovered model{editing ? ` for ${editing.label}` : ' (default)'}
+              Choose discovered model
+              {setup.editingStep ? ` for ${pickerLabel}` : ' (default)'}
             </Text>
           </Box>
           <Menu
             items={setup.models.map((item) => ({
               ...item,
-              current: editing
-                ? editing.model === `${setup.pickerHarness}:${item.value}` ||
-                  editing.model === item.value
+              current: setup.editingStep
+                ? pickerCurrentModel === `${setup.pickerHarness}:${item.value}` ||
+                  pickerCurrentModel === item.value
                 : settings.model === item.value,
             }))}
             onSelect={setup.selectCatalogModel}

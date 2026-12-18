@@ -61,9 +61,65 @@ export function modelTarget(value: string, harness: string): string {
   return value.includes(':') ? value : `${harness}:${value}`;
 }
 
-export function codeModels(settings: Settings, defaultModel: string): string[] {
+export function councilMembers(settings: Settings): string[] {
   return settings.council
-    ? settings.council.split(',').map((value) => modelTarget(value.trim(), settings.harness))
+    ? settings.council
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map((value) => modelTarget(value, settings.harness))
+    : [];
+}
+
+export function addCouncilMember(settings: Settings, target: string): Settings {
+  const trimmed = target.trim();
+  if (!trimmed) return settings;
+  const normalized = modelTarget(trimmed, settings.harness);
+  const members = councilMembers(settings);
+  if (members.includes(normalized)) return settings;
+  return { ...settings, council: [...members, normalized].join(',') };
+}
+
+export function replaceCouncilMember(settings: Settings, index: number, target: string): Settings {
+  const members = councilMembers(settings);
+  if (index < 0 || index >= members.length) return settings;
+  const trimmed = target.trim();
+  if (!trimmed) {
+    members.splice(index, 1);
+    return { ...settings, council: members.join(',') };
+  }
+  const normalized = modelTarget(trimmed, settings.harness);
+  if (members.some((member, i) => i !== index && member === normalized)) return settings;
+  members[index] = normalized;
+  return { ...settings, council: members.join(',') };
+}
+
+export function removeCouncilMember(settings: Settings, index: number): Settings {
+  const members = councilMembers(settings);
+  if (index < 0 || index >= members.length) return settings;
+  members.splice(index, 1);
+  return { ...settings, council: members.join(',') };
+}
+
+export function moveCouncilMember(settings: Settings, index: number, delta: -1 | 1): Settings {
+  const members = councilMembers(settings);
+  const next = index + delta;
+  if (index < 0 || index >= members.length || next < 0 || next >= members.length) return settings;
+  const [item] = members.splice(index, 1);
+  members.splice(next, 0, item);
+  return { ...settings, council: members.join(',') };
+}
+
+export function trimUnusedCouncilMembers(settings: Settings): Settings {
+  const members = councilMembers(settings);
+  if (members.length <= codeFinderModelLimit) return settings;
+  return { ...settings, council: members.slice(0, codeFinderModelLimit).join(',') };
+}
+
+export function codeModels(settings: Settings, defaultModel: string): string[] {
+  const members = councilMembers(settings);
+  return members.length
+    ? members
     : [modelTarget(settings.model || defaultModel || '(default)', settings.harness)];
 }
 
@@ -226,6 +282,71 @@ export function uniqueEditableModels(
   steps: readonly { editable: boolean; model: string }[],
 ): string[] {
   return [...new Set(steps.filter((step) => step.editable).map((step) => step.model))];
+}
+
+export function cycleModelRing(
+  saved: Settings,
+  current: Settings,
+  defaultModel = '',
+  discovered: readonly string[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const add = (model: string) => {
+    const trimmed = model.trim();
+    if (trimmed && !trimmed.includes('(')) seen.add(trimmed);
+  };
+  for (const model of uniqueEditableModels(workflowModelSettings(saved, defaultModel))) add(model);
+  for (const model of discovered) add(model);
+  for (const model of uniqueEditableModels(workflowModelSettings(current, defaultModel)))
+    add(model);
+  return [...seen];
+}
+
+export function cycleStepModel(
+  saved: Settings,
+  current: Settings,
+  id: string,
+  delta: -1 | 1,
+  defaultModel = '',
+  discovered: readonly string[] = [],
+): { settings: Settings; changed: boolean } {
+  const ring = cycleModelRing(saved, current, defaultModel, discovered);
+  const isCouncil = id === 'code' || /^code-\d+$/.test(id);
+  const step = workflowModelSettings(current, defaultModel).find((entry) => entry.id === id);
+  if (!step?.editable) return { settings: current, changed: false };
+  if (isCouncil) {
+    const members = councilMembers(current);
+    if (id === 'code' && members.length <= 1) {
+      const fallback = modelTarget(current.model || defaultModel || '(default)', current.harness);
+      const options = ['', ...ring.filter((model) => model !== fallback)];
+      if (options.length < 2) return { settings: current, changed: false };
+      const currentValue = members.length === 1 && members[0] !== fallback ? members[0] : '';
+      const idx = options.indexOf(currentValue);
+      const next = options[(idx === -1 ? 0 : idx + delta + options.length) % options.length];
+      return {
+        settings: next ? { ...current, council: next } : { ...current, council: '' },
+        changed: true,
+      };
+    }
+    const index = id === 'code' ? 0 : Number(id.slice(5)) - 1;
+    const otherMembers = new Set(members.filter((_, i) => i !== index));
+    const available = ring.filter((model) => !otherMembers.has(model));
+    if (available.length < 2) return { settings: current, changed: false };
+    const idx = available.indexOf(step.model);
+    const next = available[(idx === -1 ? 0 : idx + delta + available.length) % available.length];
+    return { settings: chooseStepModel(current, id, next, defaultModel), changed: true };
+  }
+  const fallback = workflowModelSettings(
+    { ...current, steps: { ...current.steps, [id]: '' } },
+    defaultModel,
+  ).find((entry) => entry.id === id)?.model;
+  const options = ['', ...ring.filter((model) => model !== fallback)];
+  if (options.length < 2) return { settings: current, changed: false };
+  const currentOverride = current.steps?.[id as ModelStep] ?? '';
+  const currentValue = currentOverride && currentOverride !== fallback ? currentOverride : '';
+  const idx = options.indexOf(currentValue);
+  const next = options[(idx === -1 ? 0 : idx + delta + options.length) % options.length];
+  return { settings: chooseStepModel(current, id, next, defaultModel), changed: true };
 }
 
 export function chooseStepModel(

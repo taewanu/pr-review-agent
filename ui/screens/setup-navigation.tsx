@@ -10,18 +10,23 @@ export function SetupNavigation({
   onBack: () => void;
 }) {
   const { screen, busy, setScreen, cancel, editingStep, steps } = setup;
+  const isCouncilPicker = editingStep.startsWith('council-');
+  const hasPickerTarget = isCouncilPicker || steps.some((step) => step.id === editingStep);
+  const isTextInput = screen === 'model' || screen === 'stepModel' || screen === 'parallelCustom';
   const backScreen =
-    ['stepHarness', 'stepModel', 'models'].includes(screen) &&
-    steps.some((step) => step.id === editingStep)
+    ['stepHarness', 'stepModel', 'models'].includes(screen) && hasPickerTarget
       ? 'picker'
-      : screen === 'parallelCustom'
-        ? 'parallel'
-        : screen === 'summary'
-          ? 'home'
-          : 'summary';
+      : screen === 'councilItem' || (screen === 'picker' && isCouncilPicker)
+        ? 'council'
+        : screen === 'parallelCustom'
+          ? 'parallel'
+          : screen === 'summary'
+            ? 'home'
+            : 'summary';
   const backHints = {
     home: 'Esc returns home',
     picker: 'Esc returns to the model picker',
+    council: 'Esc returns to Code Finder council',
     parallel: 'Esc returns to Parallel reviews',
     summary: `Esc returns to ${workflowAndModels} summary`,
   };
@@ -32,9 +37,14 @@ export function SetupNavigation({
       else setScreen(backScreen);
     }
   });
+  const canCycle = screen === 'summary' || screen === 'council';
   return (
     <>
-      {!busy && <Text dimColor>↑↓ choose · Enter select</Text>}
+      {!busy && !isTextInput && (
+        <Text dimColor>
+          {canCycle ? '↑↓ choose · ←→ cycle · Enter select' : '↑↓ choose · Enter select'}
+        </Text>
+      )}
       <NavigationHints
         back={`${busy ? 'Esc cancels the operation' : backHints[backScreen]} · Ctrl+C quit`}
         settings="here"
