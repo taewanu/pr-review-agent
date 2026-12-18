@@ -189,18 +189,13 @@ data = open(src, "rb").read()
 for pair in pairs:
     line = pair.encode()
     key = line.split(b"=", 1)[0]
-    pat = re.compile(rb"^[ \t]*" + re.escape(key) + rb"[ \t]*=[^\r\n]*\r?", re.M)
-    matches = list(pat.finditer(data))
-    if matches:
-        for dup in reversed(matches[1:]):
-            end = dup.end()
-            if data[end : end + 2] == b"\r\n":
-                end += 2
-            elif data[end : end + 1] == b"\n":
-                end += 1
-            data = data[: dup.start()] + data[end:]
-        first = matches[0]
-        data = data[: first.start()] + line + data[first.end() :]
+    if key == b"MAX_PARALLEL":
+        matches = list(re.finditer(rb"^[ \t]*MAX_PARALLEL[ \t]*=[^\r\n]*", data, re.M))
+        found = matches[-1] if matches else None
+    else:
+        found = re.search(rb"^" + re.escape(key) + rb"=[^\r\n]*", data, re.M)
+    if found:
+        data = data[: found.start()] + line + data[found.end() :]
     else:
         data += (b"" if data.endswith(b"\n") or not data else b"\n") + line + b"\n"
 open(out, "wb").write(data)
