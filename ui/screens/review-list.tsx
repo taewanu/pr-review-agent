@@ -9,7 +9,7 @@ function ReviewColumns({
   stage,
   time,
   tokens,
-  compact,
+  columns,
   selected,
   heading,
 }: {
@@ -17,10 +17,18 @@ function ReviewColumns({
   stage: string;
   time: string;
   tokens: string;
-  compact: boolean;
+  columns: number;
   selected?: boolean;
   heading?: boolean;
 }) {
+  const compact = columns < 60;
+  const stageWidth = compact ? 12 : 26;
+  const timeWidth = compact ? 5 : 8;
+  const tokenWidth = compact ? 7 : 9;
+  const labelWidth = 8;
+  const showStage = columns >= labelWidth + stageWidth + 1;
+  const showTime = columns >= labelWidth + stageWidth + timeWidth + 2;
+  const showTokens = columns >= labelWidth + stageWidth + timeWidth + tokenWidth + 3;
   return (
     <Box columnGap={1}>
       <Box flexGrow={1} flexBasis={0} minWidth={0}>
@@ -33,21 +41,27 @@ function ReviewColumns({
           {pr}
         </Text>
       </Box>
-      <Box width={compact ? 12 : 26} flexShrink={1} minWidth={0}>
-        <Text dimColor={heading} wrap="truncate-end">
-          {stage}
-        </Text>
-      </Box>
-      <Box width={compact ? 5 : 8} flexShrink={1}>
-        <Text dimColor={heading} wrap="truncate-end">
-          {time}
-        </Text>
-      </Box>
-      <Box width={compact ? 7 : 9} flexShrink={1}>
-        <Text dimColor={heading} wrap="truncate-end">
-          {tokens}
-        </Text>
-      </Box>
+      {showStage && (
+        <Box width={stageWidth} flexShrink={0}>
+          <Text dimColor={heading} wrap="truncate-end">
+            {stage}
+          </Text>
+        </Box>
+      )}
+      {showTime && (
+        <Box width={timeWidth} flexShrink={0}>
+          <Text dimColor={heading} wrap="truncate-end">
+            {time}
+          </Text>
+        </Box>
+      )}
+      {showTokens && (
+        <Box width={tokenWidth} flexShrink={0}>
+          <Text dimColor={heading} wrap="truncate-end">
+            {tokens}
+          </Text>
+        </Box>
+      )}
     </Box>
   );
 }
@@ -69,7 +83,7 @@ export function ReviewList({
   const full = height >= 7 && columns >= 32;
   const capacity = Math.max(1, height - (full ? 6 : 1));
   const { index, start, rows } = reviewPage(reviews, selectedLabel, capacity);
-  const compact = columns < 64;
+  const rowColumns = columns - (full ? 4 : 0);
   const title = `Pull requests · ${start + 1}–${start + rows.length}/${reviews.length}`;
   const reviewRows = rows.map((review, offset) => (
     <ReviewColumns
@@ -78,7 +92,7 @@ export function ReviewList({
       stage={reviewStage(review)}
       time={`${elapsed(review, now)}s`}
       tokens={reportedTokens(review)?.toLocaleString() ?? '—'}
-      compact={compact}
+      columns={rowColumns}
       selected={start + offset === index}
     />
   ));
@@ -99,9 +113,9 @@ export function ReviewList({
         <ReviewColumns
           pr="Pull request"
           stage="Stage"
-          time={compact ? 'Time' : 'Elapsed'}
+          time={rowColumns < 60 ? 'Time' : 'Elapsed'}
           tokens="Tokens"
-          compact={compact}
+          columns={rowColumns}
           heading
         />
         {reviewRows}

@@ -290,6 +290,7 @@ test('review overview fits inside the terminal after shrinking width and height'
       const frame = stripVTControlCharacters(app.lastFrame() ?? '');
       const lines = frame.split('\n');
       assert.match(frame, /Pull requests/);
+      assert.match(frame, /› e\S*/, `${columns}×${rows}: selected PR label`);
       assert.ok(lines.length <= rows, `${columns}×${rows}: ${lines.length} rows`);
       for (const line of lines)
         assert.ok(line.length <= columns, `${columns}×${rows}: ${line.length} columns: ${line}`);
