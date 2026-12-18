@@ -36,7 +36,9 @@ export function elapsed(activity: { started: number; ended?: number }, now: numb
 export function currentActivity(review: Review, now: number): string {
   const phase = review.phases?.find((item) => item.status === 'running');
   if (phase) {
-    const label = preparationPhases.find(([id]) => id === phase.id)?.[1] ?? phase.name;
+    const label =
+      preparationPhases.find(([id]) => id === phase.id)?.[1] ??
+      (phase.id === 'publish' ? 'Publish' : phase.name);
     return `${label} · ${elapsed(phase, now)}s`;
   }
   const active = review.agents.filter((agent) => agent.status === 'running');
@@ -100,6 +102,13 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
     step('verifier-code', 'when Code Finder has findings'),
     step('verifier-intent', 'when Intent Finder has findings'),
     step('verifier-security', 'when Security Finder has findings'),
+    {
+      id: 'publish',
+      label: 'Publish',
+      model: 'local · no model',
+      condition: 'combines verified findings and posts review (or saves payload in dry run)',
+      editable: false,
+    },
   ];
 }
 
@@ -151,7 +160,7 @@ export function chooseStepModel(
     else members[index] = target;
     return { ...settings, council: members.join(',') };
   }
-  if (id === 'router') return settings;
+  if (id === 'router' || id === 'publish') return settings;
   return { ...settings, steps: { ...settings.steps, [id]: target } };
 }
 
@@ -197,6 +206,15 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
           ...normalized,
           status: review.route ? 'done' : review.status === 'running' ? 'pending' : 'not run',
         };
+      if (normalized.id === 'publish') {
+        const phase = review.phases?.find((item) => item.id === 'publish');
+        if (phase) return { ...normalized, phase, status: phase.status };
+        return {
+          ...normalized,
+          status:
+            review.status === 'done' ? 'done' : review.status === 'running' ? 'pending' : 'not run',
+        };
+      }
       const skipped =
         review.route &&
         (normalized.id === 'risk-check' ||

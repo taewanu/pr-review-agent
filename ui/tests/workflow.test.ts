@@ -15,11 +15,13 @@ import { emptyState, reduceEvent } from '../domain/review.js';
 
 test('workflow includes every model step and a non-model router, without a fixed council', () => {
   const steps = workflowSteps(defaultSettings, 'review-model');
-  assert.equal(steps.length, 8);
+  assert.equal(steps.length, 9);
   assert.equal(steps.filter((step) => step.id.startsWith('code')).length, 1);
   assert.equal(steps.find((step) => step.id === 'router')?.editable, false);
+  assert.equal(steps.find((step) => step.id === 'publish')?.editable, false);
   assert.equal(steps[0].model, 'claude:haiku');
-  assert.equal(steps.at(-1)?.model, 'claude:review-model');
+  assert.equal(steps.find((step) => step.id === 'verifier-security')?.model, 'claude:review-model');
+  assert.equal(steps.at(-1)?.id, 'publish');
 });
 
 test('each step edit changes only its target and round-trips through setup arguments', () => {

@@ -89,6 +89,12 @@ const steps: Omit<ProgressEvent, 'time' | 'version' | 'review'>[] = [
     tokens: 4100,
     cost: 0.03,
   },
+  {
+    event: 'phase-start',
+    name: 'publish',
+    message: 'Combining verified findings (demo · nothing posted)',
+  },
+  { event: 'phase-end', name: 'publish', code: 0 },
   { event: 'message', message: 'Demo complete · a real run would now publish its review' },
   { event: 'review-end', code: 0 },
 ];

@@ -55,8 +55,14 @@ function boxTone(steps: WorkflowStep[]): DiagramTone {
 }
 
 function stepLabel(step: WorkflowStep, now: number): string {
-  const time = step.agent ? ` ${elapsed(step.agent, now)}s` : '';
+  const activity = step.agent ?? step.phase;
+  const time = activity ? ` ${elapsed(activity, now)}s` : '';
   return `${symbol(step)} ${step.label} · ${step.status ?? 'pending'}${time}`;
+}
+
+function publishLabel(step: WorkflowStep, now: number, publishDetail?: string): string {
+  const detail = publishDetail ?? 'combine findings & post review';
+  return `${stepLabel(step, now)} · ${detail}`;
 }
 
 function routerLabel(step: WorkflowStep, now: number, route?: Review['route']): string {
@@ -102,6 +108,7 @@ function buildLanes(steps: WorkflowStep[]): {
   preparation: WorkflowStep[];
   preReview: WorkflowStep[];
   lanes: Lane[];
+  publish?: WorkflowStep;
   extra: WorkflowStep[];
 } {
   const byId = (id: string) => steps.find((step) => step.id === id);
@@ -129,6 +136,7 @@ function buildLanes(steps: WorkflowStep[]): {
       verifier: byId('verifier-security'),
     },
   ];
+  const publish = byId('publish');
   const covered = new Set<string>([
     ...preparation.map((step) => step.id),
     ...preReview.map((step) => step.id),
@@ -136,9 +144,10 @@ function buildLanes(steps: WorkflowStep[]): {
       ...lane.finders.map((step) => step.id),
       ...(lane.verifier ? [lane.verifier.id] : []),
     ]),
+    ...(publish ? [publish.id] : []),
   ]);
   const extra = steps.filter((step) => !covered.has(step.id));
-  return { preparation, preReview, lanes, extra };
+  return { preparation, preReview, lanes, publish, extra };
 }
 
 function laneTitle(lane: Lane): string {
@@ -189,8 +198,9 @@ function buildNarrowDiagram(
   innerWidth: number,
   now: number,
   route?: Review['route'],
+  publishDetail?: string,
 ): DiagramRow[] {
-  const { preparation, preReview, lanes, extra } = buildLanes(steps);
+  const { preparation, preReview, lanes, publish, extra } = buildLanes(steps);
   const rows: DiagramRow[] = [];
   if (preparation.length) {
     rows.push({ key: 'prep', segments: prepSegments(preparation, innerWidth) });
@@ -274,6 +284,23 @@ function buildNarrowDiagram(
       });
     }
   });
+  if (publish) {
+    rows.push({ key: 'publish-stem', segments: [{ text: '  │', tone: 'muted' }] });
+    rows.push({
+      key: publish.id,
+      segments: truncateSegments(
+        [
+          { text: '  ▼ ', tone: 'muted' },
+          {
+            text: publishLabel(publish, now, publishDetail),
+            tone: stepTone(publish),
+            bold: publish.status === 'running',
+          },
+        ],
+        innerWidth,
+      ),
+    });
+  }
   extra.forEach((step, index) => {
     rows.push({
       key: `extra-${index}-${step.id}`,
@@ -291,8 +318,9 @@ function buildWideDiagram(
   innerWidth: number,
   now: number,
   route?: Review['route'],
+  publishDetail?: string,
 ): DiagramRow[] {
-  const { preparation, preReview, lanes, extra } = buildLanes(steps);
+  const { preparation, preReview, lanes, publish, extra } = buildLanes(steps);
   const gap = innerWidth >= 108 ? 2 : 1;
   const colWidth = Math.min(40, Math.floor((innerWidth - gap * 2) / 3));
   const diagramWidth = colWidth * 3 + gap * 2;
@@ -300,6 +328,11 @@ function buildWideDiagram(
   const c0 = localCenter;
   const c1 = colWidth + gap + localCenter;
   const c2 = (colWidth + gap) * 2 + localCenter;
+  const topWidth = Math.min(diagramWidth, Math.max(colWidth + 20, 62));
+  const topLeft = Math.max(0, Math.min(diagramWidth - topWidth, c1 - Math.floor(topWidth / 2)));
+  const topCenterLocal = c1 - topLeft;
+  const topPad = ' '.repeat(topLeft);
+  const topInner = topWidth - 4;
   const rows: DiagramRow[] = [];
 
   if (preparation.length) {
@@ -319,12 +352,7 @@ function buildWideDiagram(
   }
 
   if (preReview.length) {
-    const topWidth = Math.min(diagramWidth, Math.max(colWidth + 20, 58));
-    const topLeft = Math.max(0, Math.min(diagramWidth - topWidth, c1 - Math.floor(topWidth / 2)));
-    const topCenterLocal = c1 - topLeft;
-    const topPad = ' '.repeat(topLeft);
     const topBorderTone = boxTone(preReview);
-    const topInner = topWidth - 4;
     rows.push({
       key: 'pre-top',
       segments: [
@@ -519,11 +547,64 @@ function buildWideDiagram(
   rows.push(
     joinColumns('verifier-bottom', (meta) => [
       {
-        text: borderLine('╰', '╯', colWidth),
+        text: borderLine('╰', '╯', colWidth, publish ? localCenter : undefined, '┬'),
         tone: meta.inactive ? 'inactive' : meta.verifierTone,
       },
     ]),
   );
+
+  if (publish) {
+    const publishBorderTone = boxTone([publish]);
+    const leftMergeTone: DiagramTone = laneMeta[0].inactive ? 'inactive' : laneMeta[0].verifierTone;
+    const centerMergeTone: DiagramTone =
+      laneMeta[1].inactive && anyActive
+        ? 'muted'
+        : laneMeta[1].inactive
+          ? 'inactive'
+          : laneMeta[1].verifierTone;
+    const rightMergeTone: DiagramTone = laneMeta[2].inactive
+      ? 'inactive'
+      : laneMeta[2].verifierTone;
+    rows.push({
+      key: 'publish-merge',
+      segments: [
+        { text: ' '.repeat(c0) },
+        { text: `└${'─'.repeat(c1 - c0 - 1)}`, tone: leftMergeTone },
+        { text: '┼', tone: centerMergeTone },
+        { text: `${'─'.repeat(c2 - c1 - 1)}┘`, tone: rightMergeTone },
+      ],
+    });
+    rows.push({
+      key: 'publish-top',
+      segments: [
+        { text: topPad },
+        {
+          text: borderLine('╭', '╮', topWidth, topCenterLocal, '▼'),
+          tone: publishBorderTone,
+        },
+      ],
+    });
+    rows.push({
+      key: publish.id,
+      segments: [
+        { text: topPad },
+        { text: '│ ', tone: publishBorderTone },
+        {
+          text: fit(publishLabel(publish, now, publishDetail), topInner),
+          tone: stepTone(publish),
+          bold: publish.status === 'running',
+        },
+        { text: ' │', tone: publishBorderTone },
+      ],
+    });
+    rows.push({
+      key: 'publish-bottom',
+      segments: [
+        { text: topPad },
+        { text: borderLine('╰', '╯', topWidth), tone: publishBorderTone },
+      ],
+    });
+  }
 
   extra.forEach((step, index) => {
     rows.push({
@@ -543,8 +624,9 @@ export function buildWorkflowDiagram(
   columns: number,
   now: number,
   route?: Review['route'],
+  publishDetail?: string,
 ): DiagramRow[] {
   const innerWidth = Math.max(20, columns - 6);
-  if (columns < 100) return buildNarrowDiagram(steps, innerWidth, now, route);
-  return buildWideDiagram(steps, innerWidth, now, route);
+  if (columns < 100) return buildNarrowDiagram(steps, innerWidth, now, route, publishDetail);
+  return buildWideDiagram(steps, innerWidth, now, route, publishDetail);
 }

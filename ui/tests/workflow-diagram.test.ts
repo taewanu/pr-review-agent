@@ -69,6 +69,22 @@ test('wide diagram aligns every connector, box border, and lane center across wi
       laneCenters,
       `columns=${columns}: verifier entries must align with branch columns`,
     );
+    assert.deepEqual(
+      indicesOf(rowText(rowByKey(rows, 'verifier-bottom')), '┬'),
+      laneCenters,
+      `columns=${columns}: verifier exits must align with branch columns`,
+    );
+
+    const merge = rowText(rowByKey(rows, 'publish-merge'));
+    assert.equal(merge.indexOf('└'), c0, `columns=${columns}: left merge must align with c0`);
+    assert.equal(merge.indexOf('┼'), c1, `columns=${columns}: center merge must align with c1`);
+    assert.equal(merge.indexOf('┘'), c2, `columns=${columns}: right merge must align with c2`);
+    assert.equal(
+      rowText(rowByKey(rows, 'publish-top')).indexOf('▼'),
+      c1,
+      `columns=${columns}: publish entry must align with center merge`,
+    );
+    assert.match(rowText(rowByKey(rows, 'publish')), /✓ Publish · done/);
 
     const gridRowKeys = [
       'finder-top',

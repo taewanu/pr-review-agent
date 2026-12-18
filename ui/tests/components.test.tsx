@@ -148,21 +148,21 @@ test('workflow scrolling reverses immediately at boundaries and after terminal r
     app.stdout.emit('resize');
   });
   if (!app.lastFrame()?.includes('Workflow · list')) await press(app, 'v');
-  assert.match(app.lastFrame() ?? '', /1–3\/14/);
+  assert.match(app.lastFrame() ?? '', /1–3\/15/);
   for (let i = 0; i < 20; i++) await press(app, '\x1b[B');
-  assert.match(app.lastFrame() ?? '', /12–14\/14/);
+  assert.match(app.lastFrame() ?? '', /13–15\/15/);
   await press(app, '\x1b[A');
-  assert.match(app.lastFrame() ?? '', /11–13\/14/);
+  assert.match(app.lastFrame() ?? '', /12–14\/15/);
   await act(async () => {
     Object.defineProperty(app.stdout, 'rows', { value: 24, configurable: true });
     app.stdout.emit('resize');
   });
-  assert.match(app.lastFrame() ?? '', /8–14\/14/);
+  assert.match(app.lastFrame() ?? '', /9–15\/15/);
   await press(app, '\x1b[A');
-  assert.match(app.lastFrame() ?? '', /7–13\/14/);
+  assert.match(app.lastFrame() ?? '', /8–14\/15/);
   for (let i = 0; i < 12; i++) await press(app, '\x1b[A');
   await press(app, '\x1b[B');
-  assert.match(app.lastFrame() ?? '', /2–8\/14/);
+  assert.match(app.lastFrame() ?? '', /2–8\/15/);
   await press(app, 'v');
   assert.match(app.lastFrame() ?? '', /Workflow · diagram/);
   assert.match(app.lastFrame() ?? '', /Now: Check access/);
