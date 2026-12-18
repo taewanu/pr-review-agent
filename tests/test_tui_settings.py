@@ -86,6 +86,62 @@ def test_setup_model_rejects_out_of_range_max_parallel(tmp_path):
         assert "MAX_PARALLEL=2" in dotenv.read_text()
 
 
+def test_max_parallel_matches_load_config_parsing_and_deduplicates_writes(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "REPOS=owner/repo\nGITHUB_APP_ID=12345\nREVIEW_HARNESS=claude\nREVIEW_MODEL=sonnet\n"
+        "MAX_PARALLEL=2\nMAX_PARALLEL = 04\n"
+    )
+    tui = subprocess.run(
+        ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(tui.stdout)["settings"]["maxParallel"] == "4"
+
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    claude = stub_bin / "claude"
+    claude.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "$1" == auth ]]; then\n'
+        "  echo '{\"loggedIn\": true}'\n"
+        "else\n"
+        '  echo "2.1.281 (Claude Code)"\n'
+        "fi\n"
+    )
+    claude.chmod(0o755)
+    subprocess.run(
+        [
+            "bash",
+            str(ROOT / "bin/setup-model.sh"),
+            "--max-parallel",
+            "6",
+            "--no-test-call",
+            str(dotenv),
+        ],
+        env={**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cfg = subprocess.run(
+        ["python3", str(ROOT / "daemon/load_config.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(cfg.stdout)["max_parallel"] == 6
+    tui_after = subprocess.run(
+        ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(tui_after.stdout)["settings"]["maxParallel"] == "6"
+
+
 def test_step_settings_read_saved_or_effective_values(tmp_path):
     dotenv = tmp_path / ".env"
     dotenv.write_text("RISK_CHECK_MODEL=haiku\nINTENT_VERIFIER_MODEL=codex:saved\n")
