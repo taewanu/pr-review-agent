@@ -185,6 +185,10 @@ for ri in "${!REPOS[@]}"; do
       continue
     fi
 
+    if PAUSE_UNTIL="$(session_pause_active --read-only)"; then
+      log_info "session limit pause active, polling resumes at $(format_clock_time "$PAUSE_UNTIL")"
+      break 2
+    fi
     log_info "reviewing: $pr_url (HEAD ${head_sha:0:12})"
     review_args=(--app-id "$GITHUB_APP_ID")
     if [[ "$dry_run" -eq 1 ]]; then

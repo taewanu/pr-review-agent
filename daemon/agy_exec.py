@@ -65,11 +65,12 @@ def format_stream(
     if result is None:
         return 0
     if result.get("status") != "SUCCESS":
-        diagnostic = f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}"
+        status = " ".join(str(result.get("status")).split())
+        diagnostic = f"{status}: {' '.join(str(result.get('error', '')).split())}"
         emit(diagnostic, prefix)
         if stderr_out is not None:
             with stderr_out.open("a") as stream:
-                stream.write(f"\n{diagnostic}\n")
+                stream.write(f"\nagy result: {diagnostic}\n")
         return 1
     raw_out.write_text(str(result.get("response") or ""))
     usage = result.get("usage") or {}

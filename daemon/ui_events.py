@@ -7,27 +7,20 @@ import json
 import math
 import os
 import re
-import stat
 import time
 import unicodedata
 from contextlib import suppress
 from pathlib import Path
 
+from stderr_diagnostics import agy_quota, agy_quota_summary, stderr_tail
 
-def stderr_summary(path: str) -> str:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return ""
-            offset = max(0, info.st_size - 8192)
-            stream.seek(offset)
-            text = stream.read(8192).decode(errors="replace")
-            if offset:
-                text = text.partition("\n")[2]
-    except OSError:
-        return ""
+
+def stderr_summary(path: str, harness: str | None = None) -> str:
+    text, truncated = stderr_tail(path)
+    complete_lines = text.partition("\n")[2] if truncated else text
+    if harness == "agy" and (quota := agy_quota(complete_lines)) is not None:
+        return agy_quota_summary(quota)
+    text = complete_lines if complete_lines.strip() else text
     text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
     lines = [
         " ".join("".join(c for c in line if not unicodedata.category(c).startswith("C")).split())
@@ -72,7 +65,7 @@ def main() -> None:
         if (
             event["event"] == "agent-end"
             and event.get("code", 0) != 0
-            and (error := stderr_summary(f"{raw}.stderr"))
+            and (error := stderr_summary(f"{raw}.stderr", event.get("harness")))
         ):
             event["error"] = error
         for suffix, key in (("tokens", "tokens"), ("cost", "cost")):

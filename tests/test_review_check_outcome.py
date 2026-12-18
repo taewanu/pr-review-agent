@@ -322,6 +322,9 @@ elif [[ "$scenario" == council* ]]; then
   if [[ "$REVIEW_HARNESS" == agy ]]; then
     CODE_FINDER_COUNCIL_MODELS=claude:model-one,agy:model-two
   fi
+  if [[ "$scenario" == council-agy-quota ]]; then
+    CODE_FINDER_COUNCIL_MODELS=agy:model-one,agy:model-two
+  fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
 elif [[ "$scenario" == security-healthy ]]; then
@@ -472,6 +475,13 @@ run_agent() {
       return 1
       ;;
     code-2:council-account) cp intent "$4" ;;
+    code:council-agy-quota) cp intent "$4" ;;
+    code-2:council-agy-quota)
+      cp intent "$4"
+      printf '%s\n' 'AGY_ERROR: {"error_code":429}' >"$4.stderr"
+      write_run_file "$4.quota" "$(($(date +%s) + 60))"
+      return 1
+      ;;
     editor:council)
       [[ "$REVIEW_MODEL" == test ]] || return 1
       [[ ! -e .pr-review-raw.txt && ! -e .pr-review-raw-code-2.txt ]] || return 1
@@ -726,6 +736,13 @@ def test_code_council_does_not_recover_from_an_account_failure(tmp_path):
     result = _run_review(tmp_path, "claude", "council-account")
     assert result.returncode != 0
     assert "could not authenticate" in result.stderr
+
+
+def test_code_council_does_not_recover_from_an_agy_quota_failure(tmp_path):
+    result = _run_review(tmp_path, "agy", "council-agy-quota")
+    assert result.returncode != 0
+    assert "failure: session-limit " in result.stderr
+    assert "Review paused" in (tmp_path / "status.txt").read_text()
 
 
 def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_path):

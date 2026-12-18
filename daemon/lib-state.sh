@@ -175,12 +175,17 @@ _session_pause_path() {
 SESSION_PAUSE_FALLBACK_SECONDS="${SESSION_PAUSE_FALLBACK_SECONDS:-3600}"
 
 session_pause_write() {
-  local deadline="${1:-}"
+  local deadline="${1:-}" dir tmp
   if ! [[ "$deadline" =~ ^[0-9]+$ ]]; then
     deadline="$(($(date +%s) + SESSION_PAUSE_FALLBACK_SECONDS))"
   fi
-  mkdir -p "$(_state_dir)"
-  printf '%s\n' "$deadline" >"$(_session_pause_path)"
+  dir="$(_state_dir)"
+  mkdir -p "$dir" || return 1
+  tmp="$(mktemp "$dir/.session-pause.XXXXXX")" || return 1
+  if ! { printf '%s\n' "$deadline" >"$tmp" && mv "$tmp" "$(_session_pause_path)"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
   printf '%s\n' "$deadline"
 }
 
@@ -194,7 +199,7 @@ session_pause_active() {
     printf '%s\n' "$deadline"
     return 0
   fi
-  rm -f "$path"
+  [[ "${1:-}" == --read-only ]] || rm -f "$path"
   return 1
 }
 

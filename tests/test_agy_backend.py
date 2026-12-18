@@ -308,7 +308,11 @@ def test_result_error_is_retained_with_cli_stderr(tmp_path):
         )
         == 1
     )
-    assert stderr.read_text().splitlines() == ["native warning", "", "ERROR: invalid model"]
+    assert stderr.read_text().splitlines() == [
+        "native warning",
+        "",
+        "agy result: ERROR: invalid model",
+    ]
 
 
 @darwin_only

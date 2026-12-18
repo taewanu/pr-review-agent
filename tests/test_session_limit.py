@@ -38,6 +38,28 @@ _spec.loader.exec_module(merge_findings)
 
 ExtractError = merge_findings.ExtractError
 
+
+@pytest.mark.parametrize(("duration", "seconds"), [("1h19m33s", 4773), ("45m", 2700), ("30s", 30)])
+def test_agy_relative_deadline_adds_reset_slack(duration, seconds):
+    import stderr_diagnostics
+
+    error = json.dumps({"error_code": 429, "short_error": f"Quota reached. Resets in {duration}."})
+    quota = stderr_diagnostics.agy_quota(f"AGY_ERROR: {error}")
+    assert stderr_diagnostics.agy_quota_deadline(quota, 1000) == 1000 + seconds + 60
+
+
+def test_agy_quota_without_reset_or_valid_json():
+    import stderr_diagnostics
+
+    assert (
+        stderr_diagnostics.agy_quota_deadline(
+            stderr_diagnostics.agy_quota('AGY_ERROR: {"error_code": 429}'), 1000
+        )
+        is None
+    )
+    assert stderr_diagnostics.agy_quota("AGY_ERROR: {invalid}") is None
+
+
 # The sentinel as the quota message renders it. Both apostrophe characters are
 # represented, since which one reaches the log is not under our control.
 SENTINEL = "You've hit your session limit · resets 5pm"
@@ -454,3 +476,52 @@ def test_poll_resumes_and_clears_the_file_once_the_pause_passes(tmp_path: Path):
     assert "session limit pause active" not in r.stderr
     assert not _pause_file(state).exists()
     assert (tmp_path / "gh.calls").exists()
+
+
+@pytest.mark.parametrize(
+    ("harness", "stderr", "paused"),
+    [
+        ("agy", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', True),
+        ("agy", 'AGY_ERROR: {"error_code":503,"short_error":"Resets in 45m."}', False),
+        ("agy", 'agy result: AGY_ERROR: {"error_code":429}', False),
+        ("codex", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', False),
+        ("claude", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', False),
+    ],
+)
+def test_live_poll_honors_only_native_agy_quota(tmp_path, harness, stderr, paused):
+    daemon, bindir, state = _poll_setup(tmp_path)
+    raw = tmp_path / "finder"
+    before = int(time.time())
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+set -euo pipefail
+source "$1"
+fake_agent() { printf '%s\n' "$5" >"$3.stderr"; return 9; }
+run_agent_agy() { fake_agent "$1" "$2" "$3" "$4" "$diagnostic"; }
+run_agent_claude() { run_agent_agy "$@"; }
+run_agent_codex() { run_agent_agy "$@"; }
+REVIEW_HARNESS="$2" diagnostic="$3"
+run_agent read-only 30 prompt "$4" code
+""",
+            "test",
+            str(LIB),
+            harness,
+            stderr,
+            str(raw),
+        ],
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(state)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 9, result.stderr
+    assert raw.with_suffix(".quota").exists() == paused
+    assert _pause_file(state).exists() == paused
+    if paused:
+        assert before + 2760 <= int(_pause_file(state).read_text()) <= int(time.time()) + 2760
+    poll = _poll(daemon, bindir, state)
+    assert poll.returncode == 0, poll.stderr
+    assert ("session limit pause active" in poll.stderr) == paused
+    assert (tmp_path / "gh.calls").exists() != paused

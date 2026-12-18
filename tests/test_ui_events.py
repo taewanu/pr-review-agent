@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "daemon/ui_events.py"
+sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("ui_events", SCRIPT)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -92,6 +94,9 @@ def test_missing_feed_does_not_fail_a_review_and_disabled_feed_never_invokes_pyt
         ),
         (1, b"Error: api_key=fixture-credential\n", "Error: api_key=[redacted]"),
         (1, b"x" * 250 + b"\n", "x" * 199 + "…"),
+        (1, b"x" * 9000, "x" * 199 + "…"),
+        (1, b"x" * 9000 + b"\n \n", "x" * 199 + "…"),
+        (1, b"x" * 9000 + b"\nError: model unavailable\n", "Error: model unavailable"),
         (1, b"\x00 \n", None),
         (1, None, None),
         (0, b"warning from a successful Finder\n", None),
@@ -117,6 +122,44 @@ def test_failure_summary_does_not_follow_symlinks(tmp_path):
     sidecar = tmp_path / "raw.stderr"
     sidecar.symlink_to(target)
     assert not module.stderr_summary(str(sidecar))
+
+
+@pytest.mark.parametrize(
+    ("harness", "details", "plain_error", "expected"),
+    [
+        (
+            "agy",
+            {"status": "RESOURCE_EXHAUSTED", "short_error": "Quota reached. Resets in 1h19m33s."},
+            "",
+            "agy quota reached, resets in 1h19m",
+        ),
+        ("agy", {"error_code": 429}, "error: Resets in 30s.\n", "agy quota reached, resets in 30s"),
+        ("agy", {"error_code": 429}, "", "agy quota reached"),
+        ("agy", {"error_code": 503}, "error: model unavailable\n", "error: model unavailable"),
+        ("codex", {"error_code": 429}, "error: model unavailable\n", "error: model unavailable"),
+    ],
+)
+def test_agent_end_formats_structured_agy_quota(tmp_path, harness, details, plain_error, expected):
+    feed = tmp_path / "events"
+    feed.touch()
+    raw = tmp_path / "raw.txt"
+    raw.with_suffix(".txt.stderr").write_text(f"{plain_error}AGY_ERROR: {json.dumps(details)}\n")
+    subprocess.run(
+        [
+            "python3",
+            str(SCRIPT),
+            "agent-end",
+            "--raw",
+            str(raw),
+            "--code",
+            "1",
+            "--harness",
+            harness,
+        ],
+        env={**os.environ, "PRA_UI_EVENTS": str(feed)},
+        check=True,
+    )
+    assert json.loads(feed.read_text())["error"] == expected
 
 
 def test_feed_cannot_be_a_symlink(tmp_path):

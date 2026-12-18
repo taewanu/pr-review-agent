@@ -243,6 +243,7 @@ run_agent() (
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
     rm -rf -- "$4.account"
   fi
+  rm -rf -- "$4.quota"
   ui_event agent-start --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --model "$model" --harness "$harness"
   case "$harness" in
     claude) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
@@ -253,7 +254,14 @@ run_agent() (
       return 1
       ;;
   esac
-  ui_event agent-end --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --code "$rc"
+  ui_event agent-end --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --code "$rc" --harness "$harness"
+  local deadline pause_until
+  if [[ "$harness" == agy ]] && ((rc != 0)) &&
+    deadline="$(python3 "$(dirname "${BASH_SOURCE[0]}")/stderr_diagnostics.py" "$4.stderr")" &&
+    pause_until="$(session_pause_write "$deadline")"; then
+    write_run_file "$4.quota" "$pause_until" || true
+    log_info "agy quota reached, pausing polling until $(format_clock_time "$pause_until")"
+  fi
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]] && ((rc != 0 && rc != TIMEOUT_EXIT)) &&
     reason="$(python3 "$(dirname "${BASH_SOURCE[0]}")/harness_account.py" "$harness" "$4")" &&
     [[ -n "$reason" ]]; then
@@ -261,6 +269,19 @@ run_agent() (
   fi
   return "$rc"
 )
+
+stop_on_review_quota_failure() {
+  local raw deadline
+  for raw in "$@"; do
+    [[ -s "$raw.quota" ]] || continue
+    IFS= read -r deadline <"$raw.quota" || continue
+    [[ "$deadline" =~ ^[0-9]+$ ]] || continue
+    # shellcheck disable=SC2034
+    STATUS_PAUSE_UNTIL="$deadline"
+    log_failure session-limit "$PR_URL" "$HEAD_OID" "agy quota reached"
+    exit 1
+  done
+}
 
 stop_on_review_account_failure() {
   local raw reason
