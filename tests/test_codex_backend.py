@@ -730,7 +730,7 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
         for c in _calls(base)
     }
     assert all(system.startswith("Tool-call budget: 12.") for system in systems.values())
-    systems = {role: system.split("\n\n", 1)[1] for role, system in systems.items()}
+    systems = {role: system.split("\n\n", 1)[1].strip() for role, system in systems.items()}
     guide_sections = {
         section.splitlines()[0]: f"## {section.strip()}"
         for section in guide.read_text().split("\n## ")[1:]
