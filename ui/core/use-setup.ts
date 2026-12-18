@@ -21,6 +21,7 @@ import {
   isValidMaxParallel,
   maxParallelMax,
   maxParallelMin,
+  normalizedMaxParallel,
   saveArguments,
   type Effort,
   type Harness,
@@ -104,16 +105,22 @@ export function useSetup() {
   useEffect(() => {
     if (!saved)
       try {
-        if (JSON.stringify(settings) !== JSON.stringify(savedSettings))
+        if (JSON.stringify(settings) !== JSON.stringify(savedSettings)) {
+          const { maxParallel, ...rest } = settings;
+          const draftParallel =
+            normalizedMaxParallel(settings) !== normalizedMaxParallel(savedSettings)
+              ? { maxParallel }
+              : {};
           writeDraft({
-            ...settings,
+            ...rest,
+            ...draftParallel,
             steps: Object.fromEntries(
               Object.entries(settings.steps ?? {}).filter(
                 ([step, model]) => model !== savedSettings.steps?.[step as ModelStep],
               ),
             ),
           });
-        else clearDraft();
+        } else clearDraft();
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
       }
@@ -224,9 +231,12 @@ export function useSetup() {
     let args: string[];
     try {
       if (configuration.error) throw new Error(configuration.error);
+      const parallelChanged =
+        normalizedMaxParallel(settings) !== normalizedMaxParallel(savedSettings);
       args = saveArguments(
         {
           ...settings,
+          maxParallel: parallelChanged ? settings.maxParallel : undefined,
           model:
             settings.harness === 'claude' && !settings.model
               ? configuration.defaultModel

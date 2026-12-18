@@ -53,7 +53,7 @@ await act(async () => current.chooseModel('claude:drafted'));
 await unmount();
 writeFileSync(
   join(root, '.env'),
-  readFileSync(join(root, '.env'), 'utf8') + 'SECURITY_FINDER_MODEL=codex:newer\n',
+  readFileSync(join(root, '.env'), 'utf8') + 'SECURITY_FINDER_MODEL=codex:newer\nMAX_PARALLEL=6\n',
 );
 await mount();
 assert.equal(current.settings.steps?.['risk-check'], 'claude:drafted');
@@ -62,8 +62,21 @@ assert.equal(
   'codex:newer',
   'a draft cannot overwrite an unedited step',
 );
-await act(async () => current.pickStep('risk-check'));
-await act(async () => current.chooseModel(''));
+assert.equal(
+  current.settings.maxParallel,
+  '6',
+  'a model-only draft cannot overwrite a newer MAX_PARALLEL in .env',
+);
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+);
+await act(async () => current.save(false));
+assert.doesNotMatch(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--max-parallel/,
+  'saving an unchanged parallel limit must not pass --max-parallel',
+);
 await unmount();
 
 saveConfig('claude', 'newer');
