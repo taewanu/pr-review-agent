@@ -76,7 +76,9 @@ npm start -- --demo
 ```
 
 The demo makes no GitHub or model calls. `npm start` opens the home screen: start the
-polling loop, review one PR (dry run or post), or edit setup prompts. The TUI shows
+polling loop, review one PR (dry run or post), or choose **Workflow and models** to
+change review models and the Code Finder council. Run `npm start -- setup` to open
+**Workflow and models** directly. The TUI shows
 the router decision, each Finder and Verifier, and reported token/cost totals as calls
 finish. The Python/bash daemon still does the reviews; Node.js is optional.
 

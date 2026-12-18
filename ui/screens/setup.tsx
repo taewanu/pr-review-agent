@@ -1,4 +1,4 @@
-import { Box, Text, useInput } from 'ink';
+import { Box, Text } from 'ink';
 import { Field, Menu, Panel, type BadgeColor, type MenuItem } from '../components/primitives.js';
 import { useFrame } from '../core/use-frame.js';
 import { useSetup } from '../core/use-setup.js';
@@ -17,6 +17,7 @@ import {
   uniqueEditableModels,
   type StepOrigin,
 } from '../domain/workflow.js';
+import { SetupNavigation } from './setup-navigation.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
 
@@ -51,17 +52,6 @@ export function Setup({ onBack }: { onBack: () => void }) {
         ? `${Math.min(councilList.length, codeFinderModelLimit)} active, ${unusedCount} unused`
         : `${councilList.length} active`;
   const changeById = new Map(changes.map((change) => [change.id, change]));
-
-  useInput((input, key) => {
-    if (key.escape) {
-      if (busy) setup.cancel();
-      else if (['stepHarness', 'stepModel', 'models'].includes(screen) && editing)
-        setScreen('picker');
-      else if (screen === 'parallelCustom') setScreen('parallel');
-      else if (screen !== 'summary') setScreen('summary');
-      else onBack();
-    }
-  });
 
   const summaryItems: MenuItem<string>[] = [
     ...setup.steps.map((step) => {
@@ -591,9 +581,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </>
       )}
 
-      <Text dimColor>
-        {busy ? 'Esc cancels the operation' : '↑↓ choose · Enter select · Esc back · Ctrl+C quit'}
-      </Text>
+      <SetupNavigation setup={setup} onBack={onBack} />
     </Box>
   );
 }
