@@ -472,6 +472,48 @@ test('diagram connects each Verifier to its own branch at wide and narrow sizes'
   }
 });
 
+test('live routing summary shows the selected Code Finder count', async () => {
+  const app = await mount(<Text />);
+  for (const code_finder_models of [1, 2]) {
+    const event = {
+      version: 1 as const,
+      time: 1,
+      review: 'example/payments#42',
+      run: 'routing',
+    };
+    const state = reduceEvent(reduceEvent(emptyState(), { ...event, event: 'review-start' }), {
+      ...event,
+      event: 'route',
+      route: { pr_kind: 'mixed', code_finder_models },
+    });
+    await act(async () =>
+      app.rerender(
+        <DashboardView
+          mode={{ kind: 'watch', dryRun: true }}
+          onBack={() => {}}
+          dashboard={{
+            state,
+            logs: { lines: [], first: 0 },
+            now: 2,
+            stopping: false,
+            stop: async () => {},
+            steps: workflowSteps({ ...defaultSettings, council: 'first,second' }),
+            view: 'list',
+            changeView: () => {},
+            viewNotice: '',
+            exitCode: undefined,
+          }}
+        />,
+      ),
+    );
+    const suffix = code_finder_models === 1 ? '' : 's';
+    assert.match(
+      app.lastFrame() ?? '',
+      new RegExp(`Router: mixed · standard · ${code_finder_models} Code Finder${suffix}\\b`),
+    );
+  }
+});
+
 test('dashboard never presents partial reported costs as the full review cost', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);

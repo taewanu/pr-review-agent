@@ -158,7 +158,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       detail: councilSummary.padEnd(22),
       badge: changeById.has('council') ? 'edited' : unusedCount > 0 ? 'has unused' : undefined,
       badgeColor: 'yellow',
-      hint: 'Ordered list: first model runs on tidying, first two on behavior changes or mixed PRs.',
+      hint: 'Ordered list: first model runs by default, first two only on large behavior or mixed diffs.',
     },
     {
       label: 'Save settings…'.padEnd(18),

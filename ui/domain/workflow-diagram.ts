@@ -69,7 +69,9 @@ function routerLabel(step: WorkflowStep, now: number, route?: Review['route']): 
   if (route) {
     const kind = route.pr_kind ?? 'code';
     const risk = route.risky ? 'risky' : 'standard';
-    return `${symbol(step)} ${step.label} · ${kind} · ${risk} · rules`;
+    const finders = route.code_finder_models;
+    const codeCount = finders === undefined ? '' : ` · ${finders} code`;
+    return `${symbol(step)} ${step.label} · ${kind} · ${risk}${codeCount} · rules`;
   }
   return `${stepLabel(step, now)} · ${step.model}`;
 }

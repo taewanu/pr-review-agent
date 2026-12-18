@@ -63,7 +63,13 @@ def _intent_setup_source(source: str) -> str:
     )
 
 
-def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
+@pytest.mark.parametrize(
+    ("large", "council", "count"),
+    [(False, "first,second", 1), (True, "first,second", 2), (True, "first", 1)],
+)
+def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(
+    tmp_path, large, council, count
+):
     source = review_script_text(REVIEW_PR)
     intent = _intent_setup_source(source)
     dispatch = source[
@@ -83,11 +89,15 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
     printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' >"$DIFF_FILE"
+    if [[ {"yes" if large else "no"} == yes ]]; then
+      printf '%s\n' '--- a/src/auth.py' '+++ b/src/auth.py' '@@ -0,0 +1 @@' >>"$DIFF_FILE"
+      printf '+%20000s\n' large >>"$DIFF_FILE"
+    fi
     INTENT_DIR=""
     INTENT_FILE=""
     GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
-    REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
+    REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS={council}
     PRA_APP_ID=1
     PRA_INSTALLATION_ID=2
     meta='{{"body":"private-pr-description","closingIssuesReferences":[
@@ -124,16 +134,38 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     {dispatch}
     [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
     [[ "$(<"$CODE_DIR/.pr-review-raw-security.txt")" == security ]]
-    [[ "$(<"$CODE_DIR/.pr-review-raw-code-2.txt")" == code-2 ]]
+    if (( {count} == 2 )); then
+      [[ "$(<"$CODE_DIR/.pr-review-raw-code-2.txt")" == code-2 ]]
+    else
+      [[ ! -e "$CODE_DIR/.pr-review-raw-code-2.txt" ]]
+    fi
     """
+    feed = tmp_path / "events"
+    feed.touch()
     result = subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
         text=True,
         timeout=15,
-        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+        env={
+            **os.environ,
+            "PR_REVIEW_STATE_DIR": str(tmp_path / "state"),
+            "PRA_UI_EVENTS": str(feed),
+        },
     )
     assert result.returncode == 0, result.stderr
+    [route] = [
+        event["route"]
+        for line in feed.read_text().splitlines()
+        if (event := json.loads(line))["event"] == "route"
+    ]
+    assert route == {
+        "pr_kind": "behavior_change",
+        "risky": True,
+        "code_finder_models": count,
+        "run_intent_finder": True,
+        "run_security_finder": True,
+    }
 
 
 def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
@@ -340,9 +372,9 @@ def test_the_skip_leaves_the_code_role(tmp_path):
     ("path", "extra_path", "kind", "risky", "count"),
     [
         ("README.md", None, "tidying", False, 1),
-        ("main.py", None, "behavior_change", False, 2),
-        ("src/auth.py", None, "behavior_change", True, 2),
-        ("main.py", "README.md", "mixed", False, 2),
+        ("main.py", None, "behavior_change", False, 1),
+        ("src/auth.py", None, "behavior_change", True, 1),
+        ("main.py", "README.md", "mixed", False, 1),
     ],
 )
 def test_routing_selects_council_size_by_pr_kind(tmp_path, path, extra_path, kind, risky, count):
@@ -366,7 +398,7 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
         "verdict=behaviour",
     ]
     assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
-    assert "code_models=2" in risky[0] and "code_models=2" in ordinary[0]
+    assert "code_models=1" in risky[0] and "code_models=1" in ordinary[0]
 
 
 def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):
@@ -378,7 +410,7 @@ def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(t
     )
     assert (tmp_path / "code-output" / "risk-check-called").exists()
     assert "risky_paths=0 semgrep_rules=0 model_risky=true" in output[0]
-    assert "code_models=2" in output[0]
+    assert "code_models=1" in output[0]
     assert output[-3] == "roles=code intent security"
 
 

@@ -282,9 +282,9 @@ def test_a_pure_rename_between_prose_names_stays_prose():
     ("paths", "kind", "model_count"),
     [
         (("README.md",), "tidying", 1),
-        (("main.py",), "behavior_change", 2),
-        (("README.md", "main.py"), "mixed", 2),
-        ((), "behavior_change", 2),
+        (("main.py",), "behavior_change", 1),
+        (("README.md", "main.py"), "mixed", 1),
+        ((), "behavior_change", 1),
     ],
 )
 def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_count):
@@ -306,6 +306,24 @@ def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_cou
         assert result["model_risky"] is True
         assert result["code_finder_models"] == model_count
         assert result["run_security_finder"] is True
+
+
+@pytest.mark.parametrize("paths", [("main.py",), ("README.md", "main.py"), ("README.md",)])
+@pytest.mark.parametrize("risky", [False, True])
+def test_council_size_is_monotone_and_only_changes_above_threshold(paths, risky):
+    threshold = route_diff.CODE_FINDER_COUNCIL_THRESHOLD_BYTES
+    sizes = sorted(
+        {threshold // divisor for divisor in range(1, 9)}
+        | {threshold - 1, threshold + 1, threshold * 2}
+    )
+    header, newline = _diff(*paths).rsplit("\n", 1)
+    for size in sizes:
+        remaining = size - len(header.encode()) - 1
+        diff = header + "é" * (remaining // 2) + "x" * (remaining % 2) + "\n" + newline
+        result = route_diff.route_pr(diff, model_risky=risky)
+        expected = 2 if size > threshold and paths != ("README.md",) else 1
+        assert result["code_finder_models"] == expected
+        assert result["run_security_finder"] == risky
 
 
 def test_routes_paths_to_security_finder():

@@ -151,7 +151,8 @@ def _run_review(
     if scenario == "security-healthy":
         path = "src/auth.py"
         diff = (
-            f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+            f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            "@@ -1 +1,1001 @@\n-old\n+new\n" + "+# Simulated code change\n" * 1000
         )
         security_finding = good["comments"][0] | {
             "path": path,
@@ -311,6 +312,7 @@ KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
 REVIEW_MODEL=test SKIP_EDITOR=0
 CODE_FINDER_MODELS=1
 CODE_FINDER_COUNCIL_MODELS=
+route='{}' PR_RISKY=false RUN_SECURITY_FINDER=false
 GUIDANCE_BASENAME=""
 INTENT_DIR="" INTENT_FILE=""
 LENS_LABELS=(code)
