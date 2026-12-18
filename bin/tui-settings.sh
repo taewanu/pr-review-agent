@@ -15,8 +15,10 @@ for step in risk-check intent security verifier-code verifier-intent verifier-se
   key="$(step_model_key "$step")"
   steps="$(jq --arg step "$step" --arg value "$(resolve_tunable "$key" "$dotenv")" '. + {($step): $value}' <<<"$steps")"
 done
+max_parallel_src="$dotenv"
+[[ -e "$max_parallel_src" ]] || max_parallel_src="$SCRIPT_DIR/../templates/.env.example"
 max_parallel="$(
-  python3 - "$dotenv" <<'PY'
+  python3 - "$max_parallel_src" <<'PY'
 import re, sys
 from pathlib import Path
 

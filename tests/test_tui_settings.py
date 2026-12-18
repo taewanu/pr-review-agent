@@ -143,6 +143,17 @@ def test_max_parallel_matches_load_config_parsing_and_deduplicates_writes(tmp_pa
     assert json.loads(tui_after.stdout)["settings"]["maxParallel"] == "6"
 
 
+def test_max_parallel_reads_template_default_when_dotenv_missing(tmp_path):
+    missing = tmp_path / ".env"
+    result = subprocess.run(
+        ["bash", str(ROOT / "bin/tui-settings.sh"), str(missing)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout)["settings"]["maxParallel"] == "3"
+
+
 def test_step_settings_read_saved_or_effective_values(tmp_path):
     dotenv = tmp_path / ".env"
     dotenv.write_text("RISK_CHECK_MODEL=haiku\nINTENT_VERIFIER_MODEL=codex:saved\n")
