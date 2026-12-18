@@ -94,7 +94,7 @@ export function useSetup() {
         : 'Changes stay in a draft until you save.'),
   );
   const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
-  const [discoveredTargets, setDiscoveredTargets] = useState<string[]>([]);
+  const [rememberedModels, setRememberedModels] = useState<string[]>([]);
   const [editingStep, setEditingStep] = useState('');
   const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
   const [lastMenuId, setLastMenuId] = useState('risk-check');
@@ -303,6 +303,12 @@ export function useSetup() {
     setScreen('council');
     setNotice('Code Finder council cleared in draft (using workflow default). Save to apply.');
   };
+  const rememberCurrentModels = () => {
+    const active = uniqueEditableModels(steps).filter((model) => !model.includes('('));
+    const merged = [...new Set([...rememberedModels, ...active])];
+    if (merged.length !== rememberedModels.length) setRememberedModels(merged);
+    return merged;
+  };
   const cycleSummaryItem = (id: string, delta: -1 | 1) => {
     if (id === 'effort') {
       const idx = efforts.indexOf(settings.effort as Effort);
@@ -320,13 +326,14 @@ export function useSetup() {
       selectMaxParallel(next);
       return;
     }
+    const extraModels = rememberCurrentModels();
     const result = cycleStepModel(
       savedSettings,
       settings,
       id,
       delta,
       configuration.defaultModel,
-      discoveredTargets,
+      extraModels,
     );
     if (!result.changed) {
       if (steps.some((step) => step.id === id && step.editable)) {
@@ -346,11 +353,12 @@ export function useSetup() {
     const current = members[index];
     if (!current) return;
     const otherMembers = new Set(members.filter((_, i) => i !== index));
+    const extraModels = rememberCurrentModels();
     const ring = cycleModelRing(
       savedSettings,
       settings,
       configuration.defaultModel,
-      discoveredTargets,
+      extraModels,
     ).filter((model) => !otherMembers.has(model));
     if (ring.length < 2) {
       setNotice(
@@ -405,7 +413,7 @@ export function useSetup() {
       .map(([name, efforts]) => ({ label: name, value: name, hint: efforts }));
     setModels(options);
     if (options.length) {
-      setDiscoveredTargets((prev) => [
+      setRememberedModels((prev) => [
         ...new Set([...prev, ...options.map((option) => `${harness}:${option.value}`)]),
       ]);
     }

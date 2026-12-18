@@ -366,6 +366,15 @@ assert.match(
 await act(async () => current.editMore());
 await act(async () => current.clearCouncil());
 assert.equal(current.settings.council, '');
+// Manually entered draft model survives cycling away and back with ←/→
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel('codex:draft-only'));
+assert.equal(current.settings.steps?.['risk-check'], 'codex:draft-only');
+await act(async () => current.cycleSummaryItem('risk-check', 1));
+assert.equal(current.settings.steps?.['risk-check'], '');
+await act(async () => current.cycleSummaryItem('risk-check', -1));
+assert.equal(current.settings.steps?.['risk-check'], 'codex:draft-only');
+await act(async () => current.cycleSummaryItem('risk-check', 1));
 await act(async () => current.save(false));
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--council-models\n\n/);
 await unmount();
