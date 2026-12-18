@@ -1,4 +1,4 @@
-import { agentLabel, type Agent, type Review } from './review.js';
+import { agentLabel, type Agent, type Phase, type Review } from './review.js';
 import { type ModelStep, type Settings } from './setup.js';
 
 export type WorkflowStep = {
@@ -9,6 +9,7 @@ export type WorkflowStep = {
   editable: boolean;
   status?: string;
   agent?: Agent;
+  phase?: Phase;
 };
 
 export const defaultSettings: Settings = {
@@ -17,6 +18,32 @@ export const defaultSettings: Settings = {
   effort: 'high',
   council: '',
 };
+
+export const codeFinderModelLimit = 2;
+
+const preparationPhases = [
+  ['preflight', 'Check access'],
+  ['metadata', 'Read PR'],
+  ['clone', 'Clone repository'],
+  ['checkout', 'Checkout PR commit'],
+  ['diff', 'Fetch diff'],
+] as const;
+
+export function elapsed(activity: { started: number; ended?: number }, now: number) {
+  return Math.max(0, Math.floor((activity.ended ?? now) - activity.started));
+}
+
+export function currentActivity(review: Review, now: number): string {
+  const phase = review.phases?.find((item) => item.status === 'running');
+  if (phase) {
+    const label = preparationPhases.find(([id]) => id === phase.id)?.[1] ?? phase.name;
+    return `${label} · ${elapsed(phase, now)}s`;
+  }
+  const active = review.agents.filter((agent) => agent.status === 'running');
+  if (active.length)
+    return active.map((agent) => `${agentLabel(agent.name)} · ${elapsed(agent, now)}s`).join(' | ');
+  return `${review.status === 'running' ? 'Preparing next step' : review.status} · ${elapsed(review, now)}s total`;
+}
 
 export function modelTarget(value: string, harness: string): string {
   return value.includes(':') ? value : `${harness}:${value}`;
@@ -50,18 +77,54 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
       condition: 'routes the diff',
       editable: false,
     },
-    ...codeModels(settings, defaultModel).map((model, i) => ({
-      id: i ? `code-${i + 1}` : 'code',
-      label: `Code Finder${i ? ` ${i + 1}` : ''}`,
-      model,
-      condition: i ? 'when router requests council members' : 'every PR',
-      editable: true,
-    })),
+    ...codeModels(settings, defaultModel)
+      .slice(0, codeFinderModelLimit)
+      .map((model, i) => ({
+        id: i ? `code-${i + 1}` : 'code',
+        label: `Code Finder${i ? ` ${i + 1}` : ''}`,
+        model,
+        condition: i ? 'behavior changes or mixed PRs; skipped for tidying' : 'every PR',
+        editable: true,
+      })),
     step('intent', 'when description or linked issue exists'),
     step('security', 'when risk is detected'),
     step('verifier-code', 'when Code Finder has findings'),
     step('verifier-intent', 'when Intent Finder has findings'),
     step('verifier-security', 'when Security Finder has findings'),
+  ];
+}
+
+export function workflowModelSettings(settings: Settings, defaultModel = '') {
+  const steps = workflowSteps(settings, defaultModel);
+  const sections = [
+    { section: 'Pre-review', ids: ['risk-check'] },
+    {
+      section: 'Code review · Finders → Verifier',
+      ids: [
+        ...steps.filter((step) => step.id.startsWith('code')).map((step) => step.id),
+        'verifier-code',
+      ],
+    },
+    { section: 'Intent review · Finder → Verifier', ids: ['intent', 'verifier-intent'] },
+    { section: 'Security review · Finder → Verifier', ids: ['security', 'verifier-security'] },
+  ];
+  return [
+    ...sections.flatMap(({ section, ids }) =>
+      ids.flatMap((id) =>
+        steps.filter((step) => step.id === id).map((step) => ({ ...step, section })),
+      ),
+    ),
+    ...codeModels(settings, defaultModel)
+      .slice(codeFinderModelLimit)
+      .map((model, i) => ({
+        id: `code-${i + codeFinderModelLimit + 1}`,
+        label: `Unused model ${i + codeFinderModelLimit + 1}`,
+        model,
+        section: 'Unused council entries · not run',
+        condition:
+          'Not run: the router uses only the first two Code Finder models. Edit or remove this entry.',
+        editable: true,
+      })),
   ];
 }
 
@@ -94,24 +157,43 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
       condition: '',
       editable: false,
     }));
-  return [...steps, ...extra].map((step) => {
-    const agent = review.agents.find((agent) => agent.name === step.id);
-    if (agent) return { ...step, agent, model: agent.model, status: agent.status };
-    if (step.id === 'router')
+  const preparation: WorkflowStep[] = review.phases?.length
+    ? preparationPhases.map(([id, label]) => {
+        const phase = review.phases?.find((item) => item.id === id);
+        return {
+          id: `phase-${id}`,
+          label,
+          model: 'local · no model',
+          condition: '',
+          editable: false,
+          phase,
+          status: phase?.status ?? (review.status === 'running' ? 'pending' : 'not run'),
+        };
+      })
+    : [];
+  return [
+    ...preparation,
+    ...[...steps, ...extra].map((step) => {
+      const agent = review.agents.find((agent) => agent.name === step.id);
+      if (agent) return { ...step, agent, model: agent.model, status: agent.status };
+      if (step.id === 'router')
+        return {
+          ...step,
+          status: review.route ? 'done' : review.status === 'running' ? 'pending' : 'not run',
+        };
+      const skipped =
+        review.route &&
+        (step.id === 'risk-check' ||
+          (step.id === 'intent' && !review.route.run_intent_finder) ||
+          (step.id === 'security' && !review.route.run_security_finder) ||
+          (step.id === 'verifier-intent' && !review.route.run_intent_finder) ||
+          (step.id === 'verifier-security' && !review.route.run_security_finder) ||
+          (/^code-\d+$/.test(step.id) &&
+            Number(step.id.slice(5)) > (review.route.code_finder_models ?? 1)));
       return {
         ...step,
-        status: review.route ? 'done' : review.status === 'running' ? 'pending' : 'not run',
+        status: skipped ? 'skipped' : review.status === 'running' ? 'pending' : 'not run',
       };
-    const skipped =
-      review.route &&
-      (step.id === 'risk-check' ||
-        (step.id === 'intent' && !review.route.run_intent_finder) ||
-        (step.id === 'security' && !review.route.run_security_finder) ||
-        (/^code-\d+$/.test(step.id) &&
-          Number(step.id.slice(5)) > (review.route.code_finder_models ?? 1)));
-    return {
-      ...step,
-      status: skipped ? 'skipped' : review.status === 'running' ? 'pending' : 'not run',
-    };
-  });
+    }),
+  ];
 }

@@ -14,6 +14,8 @@ app_auth_warm || {
   log_err "could not mint an App token for ${BASE_OWNER}/${BASE_REPO}"
   exit 1
 }
+ui_event phase-end --name preflight --code 0
+ui_event phase-start --name metadata --message "Reading PR metadata and checking the review lock"
 
 meta="$(derive_pr_metadata "$PR_URL")" || exit 1
 HEAD_REPO_OWNER="$(jq -r '.headRepositoryOwner.login' <<<"$meta")"
@@ -57,6 +59,7 @@ if [[ $DRY_RUN -eq 0 ]] &&
   exit 0
 fi
 
+ui_event phase-end --name metadata --code 0
 SCRATCH="$(make_clone_dir pr-review-agent)"
 if [[ $KEEP_SCRATCH -eq 1 ]]; then
   log_info "per-PR clone (kept): $SCRATCH"
@@ -66,6 +69,7 @@ fi
 
 checkout_pr_head "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$PR_NUMBER" "$HEAD_OID" "$AT_SHA"
 clear_reserved_names "$SCRATCH"
+ui_event phase-start --name diff --message "Fetching the PR diff"
 
 # Use reserved basenames so prompts work even with spaces in TMPDIR.
 DIFF_BASENAME=".pr-review-diff.txt"
@@ -167,3 +171,4 @@ if [[ -z "$AT_SHA" && $diff_scoped -eq 0 ]]; then
     exit 1
   fi
 fi
+ui_event phase-end --name diff --code 0

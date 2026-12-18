@@ -7,6 +7,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "daemon/ui_events.py"
 spec = importlib.util.spec_from_file_location("ui_events", SCRIPT)
@@ -103,3 +105,40 @@ def test_run_identity_works_without_bash4_special_variables():
         check=True,
     )
     assert result.stdout.isdecimal()
+
+
+@pytest.mark.parametrize("clone_rc,checkout_rc", [(0, 0), (23, 0), (0, 24)])
+def test_checkout_progress_wraps_real_commands_and_never_completes_failed_work(
+    tmp_path, clone_rc, checkout_rc
+):
+    feed = tmp_path / "events"
+    feed.touch()
+    script = f'''set -euo pipefail
+source "{ROOT / "daemon/lib-logging.sh"}"
+source "{ROOT / "daemon/lib-github-pr.sh"}"
+arm_git_stall_timeout() {{ :; }}
+git() {{ :; }}
+fetch_pr_ref() {{ return "$CLONE_RC"; }}
+git_with_app_token() {{ return "$CHECKOUT_RC"; }}
+checkout_pr_head "$CLONE_DIR" owner/repo 42 abc
+'''
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={
+            **os.environ,
+            "PRA_UI_EVENTS": str(feed),
+            "CLONE_DIR": str(tmp_path),
+            "CLONE_RC": str(clone_rc),
+            "CHECKOUT_RC": str(checkout_rc),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == (1 if clone_rc else checkout_rc), result.stderr
+    events = [(e["event"], e["name"]) for e in map(json.loads, feed.read_text().splitlines())]
+    expected = [("phase-start", "clone")]
+    if not clone_rc:
+        expected += [("phase-end", "clone"), ("phase-start", "checkout")]
+        if not checkout_rc:
+            expected += [("phase-end", "checkout")]
+    assert events == expected

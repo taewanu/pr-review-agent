@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   agentLabel,
   clean,
+  costSummary,
   emptyState,
   interruptReviews,
   parseEvent,
@@ -17,6 +18,25 @@ const event = (extra: Partial<ProgressEvent>): ProgressEvent => ({
   event: 'message',
   review: 'a/repo#1',
   ...extra,
+});
+
+test('unknown model prices remain unknown and a reported zero stays zero', () => {
+  let state = emptyState();
+  assert.equal(costSummary([]), '—');
+  for (const [id, harness, model, tokens] of [
+    ['risk', 'agy', 'gemini-4-neon', 393869],
+    ['code', 'codex', 'gpt-6.2-sol', 1000000],
+  ] as const) {
+    state = reduceEvent(state, event({ event: 'agent-start', id, harness, model }));
+    state = reduceEvent(state, event({ event: 'agent-end', id, code: 0, tokens }));
+  }
+  assert.equal(costSummary(state.reviews[0].agents), 'unknown');
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'risk', cost: 0.25 }));
+  assert.equal(costSummary(state.reviews[0].agents), 'unknown ($0.250 reported)');
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'code', cost: 0 }));
+  assert.equal(costSummary(state.reviews[0].agents), '$0.250');
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'risk', cost: 0 }));
+  assert.equal(costSummary(state.reviews[0].agents), '$0.000');
 });
 
 test('invalid or future event shapes cannot reach the renderer', () => {
@@ -141,6 +161,25 @@ test('demo finishes through the real state reducer and terminal controls are str
   const state = demoEvents(1).reduce(reduceEvent, emptyState());
   assert.equal(state.reviews[0].status, 'done');
   assert.ok(state.reviews[0].agents.every((a) => a.status === 'done'));
+  assert.equal(state.reviews[0].phases?.length, 5);
+  assert.ok(state.reviews[0].phases?.every((phase) => phase.status === 'done'));
   assert.equal(clean('\x1b[31mred\x1b[0m\x1b]0;title\x07\r'), 'red ');
   assert.equal(agentLabel('verifier-security'), 'Verifier · security');
+});
+
+test('preparation failures and shutdown never leave a clone running or pretend it succeeded', () => {
+  const start = event({ event: 'phase-start', name: 'clone', message: 'Cloning repository' });
+  assert.ok(parseEvent(JSON.stringify(start)));
+  const state = reduceEvent(emptyState(), start);
+  const prior = structuredClone(state);
+  const failed = reduceEvent(state, event({ event: 'review-end', code: 1, time: 20 }));
+  assert.deepEqual(state, prior);
+  assert.equal(failed.reviews[0].phases?.[0].status, 'failed');
+  assert.equal(failed.reviews[0].phases?.[0].ended, 20);
+  assert.equal(failed.reviews[0].message, 'Cloning repository');
+  const closed = interruptReviews(state, 30);
+  assert.equal(closed.reviews[0].phases?.[0].status, 'interrupted');
+  const ended = reduceEvent(state, event({ event: 'phase-end', name: 'clone', code: 0, time: 4 }));
+  assert.equal(ended.reviews[0].phases?.[0].status, 'done');
+  assert.equal(ended.reviews[0].agents.length, 0);
 });

@@ -3,6 +3,22 @@ import type { ProgressEvent } from './review.js';
 const review = 'example/payments#42';
 const steps: Omit<ProgressEvent, 'time' | 'version' | 'review'>[] = [
   { event: 'review-start', message: 'DEMO · no GitHub or model calls' },
+  { event: 'phase-start', name: 'preflight', message: 'Checking review CLI and GitHub App access' },
+  { event: 'phase-end', name: 'preflight', code: 0 },
+  {
+    event: 'phase-start',
+    name: 'metadata',
+    message: 'Reading PR metadata and checking the review lock',
+  },
+  { event: 'phase-end', name: 'metadata', code: 0 },
+  { event: 'phase-start', name: 'clone', message: 'Cloning the PR repository' },
+  { event: 'message', message: 'Clone in progress · shallow repository fetch' },
+  { event: 'message', message: 'Clone in progress · receiving repository objects' },
+  { event: 'phase-end', name: 'clone', code: 0 },
+  { event: 'phase-start', name: 'checkout', message: 'Fetching and checking out the PR commit' },
+  { event: 'phase-end', name: 'checkout', code: 0 },
+  { event: 'phase-start', name: 'diff', message: 'Fetching the PR diff' },
+  { event: 'phase-end', name: 'diff', code: 0 },
   {
     event: 'agent-start',
     name: 'risk-check',

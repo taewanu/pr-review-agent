@@ -30,6 +30,7 @@ export type Agent = {
   tokens?: number;
   cost?: number;
 };
+export type Phase = Omit<Agent, 'model' | 'tokens' | 'cost'>;
 export type Review = {
   id: string;
   label: string;
@@ -38,10 +39,19 @@ export type Review = {
   ended?: number;
   route?: ProgressEvent['route'];
   agents: Agent[];
+  phases?: Phase[];
   message?: string;
 };
 export type DashboardState = { reviews: Review[]; messages: string[] };
 export const emptyState = (): DashboardState => ({ reviews: [], messages: [] });
+
+export function costSummary(agents: Agent[]): string {
+  if (!agents.length) return '—';
+  const reported = agents.reduce((sum, agent) => sum + (agent.cost ?? 0), 0);
+  if (agents.some((agent) => agent.cost === undefined))
+    return reported > 0 ? `unknown ($${reported.toFixed(3)} reported)` : 'unknown';
+  return `$${reported.toFixed(3)}`;
+}
 
 export function clean(text: string): string {
   return text
@@ -91,6 +101,8 @@ export function parseEvent(line: string): ProgressEvent | undefined {
         'review-end',
         'agent-start',
         'agent-end',
+        'phase-start',
+        'phase-end',
         'route',
       ].includes(e.event)
     )
@@ -103,7 +115,11 @@ export function parseEvent(line: string): ProgressEvent | undefined {
 
 export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardState {
   const next: DashboardState = {
-    reviews: state.reviews.map((r) => ({ ...r, agents: r.agents.map((a) => ({ ...a })) })),
+    reviews: state.reviews.map((r) => ({
+      ...r,
+      agents: r.agents.map((a) => ({ ...a })),
+      phases: (r.phases ?? []).map((phase) => ({ ...phase })),
+    })),
     messages: [...state.messages],
   };
   if (e.message) next.messages = [...next.messages, clean(e.message)].slice(-40);
@@ -117,6 +133,7 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
       status: 'running',
       started: e.time,
       agents: [],
+      phases: [],
     };
     next.reviews = [...next.reviews.filter((r) => r.id !== reviewId), review];
     // Keep all active reviews, but only a small tail of finished reviews.
@@ -133,6 +150,25 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
         agent.status = 'interrupted';
         agent.ended = e.time;
       }
+    for (const phase of review.phases ?? [])
+      if (phase.status === 'running') {
+        phase.status = e.code === 0 ? 'interrupted' : 'failed';
+        phase.ended = e.time;
+      }
+  }
+  if (e.event === 'phase-start' || e.event === 'phase-end') {
+    if (review.status !== 'running') return next;
+    const phases = (review.phases ??= []);
+    const id = e.name ?? 'preparation';
+    let phase = phases.find((item) => item.id === id);
+    if (!phase) {
+      phase = { id, name: clean(id), status: 'running', started: e.time };
+      phases.push(phase);
+    }
+    if (e.event === 'phase-end') {
+      phase.status = e.code === 0 ? 'done' : 'failed';
+      phase.ended = e.time;
+    }
   }
   if (e.event === 'agent-start' || e.event === 'agent-end') {
     if (review.status !== 'running' && e.event === 'agent-start') return next;
@@ -176,6 +212,9 @@ export function interruptReviews(state: DashboardState, time: number): Dashboard
                     status: 'interrupted',
                     ended: time,
                   },
+            ),
+            phases: (review.phases ?? []).map((phase) =>
+              phase.status !== 'running' ? phase : { ...phase, status: 'interrupted', ended: time },
             ),
           },
     ),

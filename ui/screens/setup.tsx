@@ -18,12 +18,20 @@ export function Setup({ onBack }: { onBack: () => void }) {
   });
   return (
     <Box flexDirection="column">
-      <Panel title="Workflow · choose a step to change its model">
+      <Panel title="Review models · Enter edits the selected model">
         <Text>
           Default {settings.harness}:{settings.model || '(daemon default)'} · effort{' '}
           {settings.effort}
         </Text>
-        <Text dimColor>Risk Check → Router → parallel Finders → per-Finder Verifiers</Text>
+        <Text dimColor wrap="truncate-end">
+          Run order: Risk Check → Router → parallel Finders → Verifiers
+        </Text>
+        <Text dimColor wrap="truncate-end">
+          Router · rules · no model · not editable
+        </Text>
+        <Text dimColor wrap="truncate-end">
+          Code Finder council: first 1–2 models run; extra entries are unused.
+        </Text>
       </Panel>
       <Text color={screen === 'done' ? 'green' : 'yellow'} wrap="truncate-end">
         {notice}
@@ -49,19 +57,31 @@ export function Setup({ onBack }: { onBack: () => void }) {
           }}
           items={[
             ...setup.steps.map((step) => ({
-              label: `${step.id.startsWith('verifier-') ? '  └' : '├'} ${step.label} · ${step.model}`,
+              label: `${(step.id.startsWith('verifier-') ? 'Verifier' : step.label).padEnd(19)} ${step.model}`,
               value: step.id,
+              section: step.section,
               hint: step.condition,
             })),
-            { label: 'Change default CLI', value: 'harness' },
-            { label: 'Change default model', value: 'model' },
+            { label: 'Change default CLI', value: 'harness', section: 'Defaults and save' },
+            { label: 'Change default model', value: 'model', section: 'Defaults and save' },
             ...(settings.harness !== 'claude'
-              ? [{ label: 'Discover default models', value: 'discover-default' }]
+              ? [
+                  {
+                    label: 'Discover default models',
+                    value: 'discover-default',
+                    section: 'Defaults and save',
+                  },
+                ]
               : []),
-            { label: 'Change effort', value: 'effort' },
-            { label: 'Add/remove Code Finder council members', value: 'council' },
-            { label: 'Save settings…', value: 'confirm' },
-            { label: 'Back · keep draft', value: 'back' },
+            { label: 'Change effort', value: 'effort', section: 'Defaults and save' },
+            {
+              label: 'Add/remove Code Finder council members',
+              value: 'council',
+              section: 'Defaults and save',
+              hint: 'Ordered list: first model for tidying, first two for behavior changes or mixed PRs.',
+            },
+            { label: 'Save settings…', value: 'confirm', section: 'Defaults and save' },
+            { label: 'Back · keep draft', value: 'back', section: 'Defaults and save' },
           ]}
         />
       )}
@@ -177,9 +197,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         <Menu items={[{ label: 'Back to home', value: 'back' }]} onSelect={onBack} />
       )}
       <Text dimColor>
-        {busy
-          ? 'Esc cancels the operation'
-          : '↑↓ choose · Enter model picker · Esc back · Ctrl+C quit'}
+        {busy ? 'Esc cancels the operation' : '↑↓ choose · Enter select · Esc back · Ctrl+C quit'}
       </Text>
     </Box>
   );

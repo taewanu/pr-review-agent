@@ -11,6 +11,7 @@ fetch_pr_ref() {
 
 checkout_pr_head() {
   local scratch="$1" base_repo="$2" pr="$3" head_oid="$4" pinned_sha="${5:-}"
+  ui_event phase-start --name clone --message "Fetching the PR repository"
   arm_git_stall_timeout
   git -C "$scratch" init --quiet || return 1
   git -C "$scratch" remote add origin "https://github.com/${base_repo}.git" || return 1
@@ -19,8 +20,11 @@ checkout_pr_head() {
   if [[ -n "$pinned_sha" ]]; then
     fetch_pr_ref "$scratch" "$pinned_sha" || return 1
   fi
+  ui_event phase-end --name clone --code 0
+  ui_event phase-start --name checkout --message "Checking out the PR commit"
   # Checkout filters such as Git LFS can also need the installation credentials.
-  git_with_app_token "$scratch" checkout --quiet --detach "$head_oid"
+  git_with_app_token "$scratch" checkout --quiet --detach "$head_oid" || return $?
+  ui_event phase-end --name checkout --code 0
 }
 
 _status_is_fast_forward() {

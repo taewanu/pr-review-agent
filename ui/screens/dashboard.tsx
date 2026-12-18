@@ -2,10 +2,13 @@ import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
-import { liveWorkflow } from '../domain/workflow.js';
+import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
+import { costSummary } from '../domain/review.js';
+import { diagramRows } from './workflow-diagram.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
-  const { state, logs, exitCode, now, stopping, stop, steps } = useDashboard(mode);
+  const { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice } =
+    useDashboard(mode);
   const [index, setIndex] = useState(0);
   const [showLogs, setShowLogs] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -13,6 +16,10 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   useInput((input, key) => {
     if ((input === 'q' || key.escape) && !stopping) void stop().then(onBack);
     if (input === 'l') setShowLogs((s) => !s);
+    if (input === 'v') {
+      toggleView();
+      setOffset(0);
+    }
     if (key.rightArrow) {
       setIndex((i) => Math.min(i + 1, state.reviews.length - 1));
       setOffset(0);
@@ -27,12 +34,16 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const review = state.reviews[Math.max(0, Math.min(index, state.reviews.length - 1))];
   const route = review?.route;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
-  const cost = review?.agents.reduce((sum, a) => sum + (a.cost ?? 0), 0) ?? 0;
   const displayLogs = showLogs || (exitCode !== undefined && exitCode !== 0);
   const logRows = Math.max(1, Math.min(3, terminal.rows - 20));
-  const visibleSteps = Math.max(1, terminal.rows - 16 - (displayLogs ? logRows + 3 : 0));
+  const visibleSteps = Math.max(
+    1,
+    terminal.rows - (view === 'diagram' ? 15 : 17) - (displayLogs ? logRows + 3 : 0),
+  );
   const workflow = review ? liveWorkflow(steps, review) : steps;
-  const maxOffset = Math.max(0, workflow.length - visibleSteps);
+  const diagram = view === 'diagram' ? diagramRows(workflow, terminal.columns, now) : [];
+  const totalRows = view === 'diagram' ? diagram.length : workflow.length;
+  const maxOffset = Math.max(0, totalRows - visibleSteps);
   const start = Math.min(offset, maxOffset);
   const rows = workflow.slice(start, start + visibleSteps);
   const status = stopping
@@ -66,51 +77,63 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
         )}
         {review && (
           <>
-            <Text wrap="truncate-end">
-              {route
-                ? `Router: ${route.pr_kind} · ${route.risky ? 'risky' : 'standard'} · ${route.code_finder_models} Code Finder(s)`
-                : 'Router: pending'}
+            <Text bold color="cyan" wrap="truncate-end">
+              Now: {currentActivity(review, now)}
             </Text>
-            {route && (
+            {view === 'list' && (
+              <Text wrap="truncate-end">
+                {route
+                  ? `Router: ${route.pr_kind} · ${route.risky ? 'risky' : 'standard'} · ${route.code_finder_models} Code Finder(s)`
+                  : 'Router: pending'}
+              </Text>
+            )}
+            {view === 'list' && route && (
               <Text dimColor wrap="truncate-end">
                 Intent Finder {route.run_intent_finder ? 'enabled' : 'skipped'} · Security Finder{' '}
                 {route.run_security_finder ? 'enabled' : 'skipped'}
               </Text>
             )}
             <Text dimColor wrap="truncate-end">
-              Workflow · ↑↓ scroll · {start + 1}–{start + rows.length}/{workflow.length}
+              Workflow · {view} · ↑↓ scroll · {start + 1}–
+              {Math.min(start + visibleSteps, totalRows)}/{totalRows}
             </Text>
-            {rows.map((step) => {
-              const a = step.agent;
-              return (
-                <Text
-                  key={step.id}
-                  color={
-                    step.status === 'failed'
-                      ? 'red'
-                      : step.status === 'done'
-                        ? 'green'
-                        : step.status === 'running'
-                          ? 'cyan'
-                          : undefined
-                  }
-                  wrap="truncate-end"
-                >
-                  {step.status === 'running' ? '●' : step.status === 'done' ? '✓' : '·'}{' '}
-                  {step.label} · {step.status} ·{' '}
-                  {step.id === 'router'
-                    ? 'no tokens'
-                    : a?.tokens === undefined
-                      ? 'tokens —'
-                      : `${a.tokens.toLocaleString()} tokens`}
-                  {' · '}
-                  {step.model}
-                  {a ? ` · ${Math.max(0, Math.floor((a.ended ?? now) - a.started))}s` : ''}
-                </Text>
-              );
-            })}
+            {view === 'diagram'
+              ? diagram.slice(start, start + visibleSteps)
+              : rows.map((step) => {
+                  const a = step.agent;
+                  const activity = step.phase ?? a;
+                  const inactive = step.status === 'skipped' || step.status === 'not run';
+                  return (
+                    <Text
+                      key={step.id}
+                      color={
+                        inactive
+                          ? '#808080'
+                          : step.status === 'failed'
+                            ? 'red'
+                            : step.status === 'done'
+                              ? 'green'
+                              : step.status === 'running'
+                                ? 'cyan'
+                                : undefined
+                      }
+                      wrap="truncate-end"
+                    >
+                      {step.status === 'running' ? '●' : step.status === 'done' ? '✓' : '·'}{' '}
+                      {step.label} · {step.status} ·{' '}
+                      {step.id === 'router' || step.id.startsWith('phase-')
+                        ? 'no tokens'
+                        : a?.tokens === undefined
+                          ? 'tokens —'
+                          : `${a.tokens.toLocaleString()} tokens`}
+                      {' · '}
+                      {step.model}
+                      {activity ? ` · ${elapsed(activity, now)}s` : ''}
+                    </Text>
+                  );
+                })}
             <Text bold wrap="truncate-end">
-              Tokens {tokens.toLocaleString()} · Cost ${cost.toFixed(3)}
+              Tokens {tokens.toLocaleString()} · Cost {costSummary(review.agents)}
             </Text>
             <Text dimColor wrap="truncate-end">
               Reported at call end; missing usage —.
@@ -119,7 +142,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
         )}
       </Panel>
       <Text wrap="truncate-end">
-        {review?.message ?? state.messages.at(-1) ?? 'No activity yet.'}
+        Latest: {review?.message ?? logs.at(-1) ?? state.messages.at(-1) ?? 'No activity yet.'}
       </Text>
       {state.reviews.length > 1 && (
         <Text dimColor wrap="truncate-end">
@@ -137,7 +160,8 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
         </Panel>
       )}
       <Text dimColor wrap="truncate-end">
-        ↑↓ steps · ←→ reviews · l logs · q/Esc back · Ctrl+C quit
+        {viewNotice ||
+          'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · q/Esc back · Ctrl+C quit'}
       </Text>
     </Box>
   );

@@ -7,6 +7,23 @@ import { root } from './backend.js';
 import { settingKeys, stepModelKeys, isSettingsRecord, type Settings } from '../domain/setup.js';
 
 const stateDir = join(homedir(), '.pr-review-agent');
+const viewPath = join(stateDir, 'ink-review-view');
+export type ReviewView = 'diagram' | 'list';
+
+export function readReviewView(): ReviewView {
+  try {
+    return readFileSync(viewPath, 'utf8').trim() === 'list' ? 'list' : 'diagram';
+  } catch {
+    return 'diagram';
+  }
+}
+
+export function writeReviewView(view: ReviewView) {
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const tmp = `${viewPath}.${process.pid}.tmp`;
+  writeFileSync(tmp, view, { mode: 0o600 });
+  renameSync(tmp, viewPath);
+}
 const draftPath = join(
   stateDir,
   `ink-setup-${createHash('sha256').update(root).digest('hex').slice(0, 12)}.json`,

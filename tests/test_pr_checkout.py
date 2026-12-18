@@ -147,6 +147,10 @@ refresh_review_verdict() { :; }
 )
 def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
     daemon, scratch, env = checkout_env
+    feed = scratch / "ui-events"
+    feed.touch(mode=0o600)
+    if entry == "review":
+        env = {**env, "PRA_UI_EVENTS": str(feed)}
     if mode == "smudge":
         git_config = env["GIT_CONFIG_GLOBAL"]
         _git(scratch, "config", "--file", git_config, "filter.private-content.required", "true")
@@ -185,9 +189,25 @@ def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
         assert result.returncode != 0
         assert _git(clone, "rev-parse", "FETCH_HEAD") == remotes["live"]
         assert not (clone / "code.txt").exists()
+        if entry == "review":
+            phases = [json.loads(line) for line in feed.read_text().splitlines()]
+            assert any(e["event"] == "phase-start" and e.get("name") == "checkout" for e in phases)
+            assert not any(
+                e["event"] == "phase-end" and e.get("name") == "checkout" for e in phases
+            )
         return
 
     assert result.returncode == 0, result.stderr
+    if entry == "review":
+        phases = [
+            (e["event"], e.get("name")) for e in map(json.loads, feed.read_text().splitlines())
+        ]
+        assert [(event, name) for event, name in phases if name in {"clone", "checkout"}] == [
+            ("phase-start", "clone"),
+            ("phase-end", "clone"),
+            ("phase-start", "checkout"),
+            ("phase-end", "checkout"),
+        ]
     expected = "previous" if mode == "pinned" else "live"
     assert _git(clone, "rev-parse", "HEAD") == remotes[expected]
     assert _git(clone, "rev-parse", "--is-shallow-repository") == "true"

@@ -8,7 +8,7 @@ import {
   writeDraft,
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
-import { chooseStepModel, modelTarget, workflowSteps } from '../domain/workflow.js';
+import { chooseStepModel, modelTarget, workflowModelSettings } from '../domain/workflow.js';
 import {
   changeHarness,
   isHarness,
@@ -101,7 +101,7 @@ export function useSetup() {
     setSettings((s) => ({ ...s, [field]: value }));
     setScreen('summary');
   };
-  const steps = workflowSteps(settings, configuration.defaultModel);
+  const steps = workflowModelSettings(settings, configuration.defaultModel);
   const pickStep = (id: string) => {
     const step = steps.find((step) => step.id === id);
     if (!step?.editable) {

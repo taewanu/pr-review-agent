@@ -6,6 +6,9 @@ import { Menu, Field, useTerminalSize } from '../components/primitives.js';
 import { Text } from 'ink';
 import { Home } from '../screens/home.js';
 import { Dashboard } from '../screens/dashboard.js';
+import { diagramRows } from '../screens/workflow-diagram.js';
+import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
+import { demoEvents } from '../domain/demo.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -120,24 +123,62 @@ test('workflow scrolling reverses immediately at boundaries and after terminal r
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
   await act(async () => {
-    t.mock.timers.tick(600);
+    t.mock.timers.tick(1200);
     Object.defineProperty(app.stdout, 'rows', { value: 20, configurable: true });
     app.stdout.emit('resize');
   });
-  assert.match(app.lastFrame() ?? '', /1–4\/9/);
-  for (let i = 0; i < 12; i++) await press(app, '\x1b[B');
-  assert.match(app.lastFrame() ?? '', /6–9\/9/);
+  if (!app.lastFrame()?.includes('Workflow · list')) await press(app, 'v');
+  assert.match(app.lastFrame() ?? '', /1–3\/14/);
+  for (let i = 0; i < 20; i++) await press(app, '\x1b[B');
+  assert.match(app.lastFrame() ?? '', /12–14\/14/);
   await press(app, '\x1b[A');
-  assert.match(app.lastFrame() ?? '', /5–8\/9/);
+  assert.match(app.lastFrame() ?? '', /11–13\/14/);
   await act(async () => {
     Object.defineProperty(app.stdout, 'rows', { value: 24, configurable: true });
     app.stdout.emit('resize');
   });
-  assert.match(app.lastFrame() ?? '', /2–9\/9/);
+  assert.match(app.lastFrame() ?? '', /8–14\/14/);
   await press(app, '\x1b[A');
-  assert.match(app.lastFrame() ?? '', /1–8\/9/);
+  assert.match(app.lastFrame() ?? '', /7–13\/14/);
   for (let i = 0; i < 12; i++) await press(app, '\x1b[A');
   await press(app, '\x1b[B');
-  assert.match(app.lastFrame() ?? '', /2–9\/9/);
+  assert.match(app.lastFrame() ?? '', /2–8\/14/);
+  await press(app, 'v');
+  assert.match(app.lastFrame() ?? '', /Workflow · diagram/);
+  assert.match(app.lastFrame() ?? '', /Now: Check access/);
+  assert.match(app.lastFrame() ?? '', /Latest: Checking review CLI/);
   await act(async () => app.unmount());
+});
+
+test('diagram connects each Verifier to its own branch at wide and narrow sizes', async () => {
+  const workflow = liveWorkflow(workflowSteps({ ...defaultSettings, council: 'a,b' }), {
+    id: 'r',
+    label: 'r',
+    status: 'running',
+    started: 1,
+    agents: [],
+    route: { code_finder_models: 1, run_intent_finder: true, run_security_finder: false },
+  });
+  for (const columns of [80, 140]) {
+    const app = await mount(<Text />);
+    await act(async () => {
+      Object.defineProperty(app.stdout, 'columns', { value: columns, configurable: true });
+      app.rerender(<>{diagramRows(workflow, columns, 10)}</>);
+    });
+    const frame = app.lastFrame() ?? '';
+    assert.match(frame, /Risk Check/);
+    assert.match(frame, /Router/);
+    assert.match(frame, /Code Finder 2 · skipped/);
+    assert.match(frame, /Verifier · code/);
+    assert.match(frame, /Verifier · intent/);
+    assert.match(frame, /Verifier · security · skipped/);
+    await act(async () => app.unmount());
+  }
+});
+
+test('dashboard never presents partial reported costs as the full review cost', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  await act(async () => t.mock.timers.tick(600 * demoEvents(0).length));
+  assert.match(app.lastFrame() ?? '', /Tokens 68,140 · Cost unknown \(\$0\.362 reported\)/);
 });
