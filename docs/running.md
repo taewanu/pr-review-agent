@@ -134,7 +134,7 @@ bash daemon/run.sh
 ```
 
 - **Stop:** press Ctrl-C. The loop exits and releases its lock.
-- **Dry run:** choose **Start live reviews → Dry run · do not post** in the TUI, or run `bash daemon/run.sh --dry-run`. The loop uses the configured repos and concurrency, and removes each temporary checkout without posting to GitHub or handling replies. It does not mark PRs as reviewed, so reviews can repeat on later cycles and use model quota.
+- **Dry run:** choose **Start live reviews → Dry run · do not post** in the TUI, or run `bash daemon/run.sh --dry-run`. The loop uses the configured repos and concurrency, and removes each temporary checkout without posting to GitHub or handling replies. It leaves real review state unchanged and skips PRs with a saved dry-run result for their current head SHA.
 - **Dry-run results:** open the PR in the dashboard or look for `Dry-run results:` in the log. The folder is `~/.pr-review-agent/dry-run-results/<owner>/<repo>/<PR>/<head SHA>/latest` (use `PR_REVIEW_STATE_DIR` to override `~/.pr-review-agent`). It holds `.pr-review-findings.json` and, when there are findings, `.pr-review-payload.json`. A successful rerun replaces both files for that SHA; a failed rerun leaves the previous result in place. Single-PR dry runs still keep their checkout.
 - **Update:** stop it, run `git pull`, and start it again. A pull that changes only `daemon/poll.sh` or the review pipeline takes effect on the next polling cycle without a restart. `run.sh` starts `poll.sh` fresh each cycle.
 

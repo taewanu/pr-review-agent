@@ -131,6 +131,13 @@ echo "start $n" >> "{events}"
 sleep {sleep}
 echo "end $n" >> "{events}"
 [[ -f "{faildir}/fail_${{n}}" ]] && exit 1
+if [[ " $* " == *" --dry-run "* ]]; then
+  repo="${{url#https://github.com/}}"
+  repo="${{repo%/pull/*}}"
+  sha="$(jq -r --argjson n "$n" '.[] | select(.number == $n).headRefOid' "{data}/pr_list.json")"
+  exec python3 "$(dirname "$0")/save_dry_run.py" "$PR_REVIEW_STATE_DIR" \\
+    "${{repo%%/*}}" "${{repo##*/}}" "$n" "$sha" "{data}/findings.json"
+fi
 exit 0
 """
 
@@ -152,13 +159,15 @@ def _run_poll(
     max_parallel: int = 1,
     review_sleep: float = 0,
     dry_run: bool = False,
+    state_dir: Path | None = None,
 ) -> PollResult:
     root = tmp_path / "root"
     daemon = root / "daemon"
     data = tmp_path / "ghdata"
     bindir = tmp_path / "bin"
-    state_dir = tmp_path / "state"
-    for d in (daemon, data, bindir, state_dir):
+    state_dir = state_dir or (tmp_path / "state")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    for d in (daemon, data, bindir):
         d.mkdir(parents=True)
 
     # Real scripts under test; everything else around them is a stub.
@@ -167,6 +176,7 @@ def _run_poll(
         DAEMON / "run.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
+        DAEMON / "save_dry_run.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         shutil.copy(script, daemon / script.name)
@@ -179,6 +189,7 @@ def _run_poll(
     )
 
     (data / "pr_list.json").write_text(json.dumps(prs))
+    (data / "findings.json").write_text("[]")
     for number, payload in (reviews or {}).items():
         (data / f"reviews_{number}.json").write_text(json.dumps(payload))
     for number in reviews_fail or set():
@@ -200,7 +211,9 @@ def _run_poll(
     _executable(bindir / "gh", _STUB_GH.format(data=data))
     _executable(
         daemon / "review-pr.sh",
-        _STUB_REVIEW.format(log=review_log, events=events, sleep=review_sleep, faildir=faildir),
+        _STUB_REVIEW.format(
+            log=review_log, events=events, sleep=review_sleep, faildir=faildir, data=data
+        ),
     )
     _executable(daemon / "reply-pr.sh", _STUB_CHILD.format(log=reply_log, faildir=faildir))
     app_env = install_app_stubs(bindir)
@@ -434,3 +447,28 @@ def test_dry_run_dispatches_read_only_without_advancing_review_state(tmp_path, r
     }
     assert "3 reviewed" in res.stderr
     assert ("1 failed" in res.stderr) == bool(review_fail)
+
+
+def test_live_dry_run_skips_only_published_results_for_the_same_pr_and_head(tmp_path):
+    state_dir = tmp_path / "state"
+    prs = [_pr(1), _pr(2)]
+    prs[0]["url"] = "https://github.com/Example/Example/pull/1"
+    first = _run_poll(tmp_path / "first", prs, dry_run=True, state_dir=state_dir, review_fail={2})
+    assert first.reviewed(1) and first.reviewed(2)
+    assert "1 failed" in first.stderr
+    assert first.state == {}
+
+    partial = state_dir / "dry-run-results" / OWNER_REPO / "2" / SHA_HEAD / ".result-partial"
+    partial.mkdir(parents=True)
+    (partial / ".pr-review-findings.json").write_text("[]")
+
+    second = _run_poll(tmp_path / "second", prs[:1], dry_run=True, state_dir=state_dir)
+    assert not second.review_calls
+    assert f"skipped (dry run already reviewed {SHA_HEAD[:12]}): {prs[0]['url']}" in second.stderr
+    assert second.state == {}
+
+    prs[0]["headRefOid"] = SHA_PRIOR
+    third = _run_poll(tmp_path / "third", [*prs, _pr(3)], dry_run=True, state_dir=state_dir)
+    assert third.reviewed(1)
+    assert third.reviewed(2) and third.reviewed(3)
+    assert third.state == {}
