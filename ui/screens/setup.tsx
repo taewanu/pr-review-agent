@@ -360,7 +360,13 @@ export function Setup({ onBack }: { onBack: () => void }) {
                   ]
                 : []),
               ...uniqueEditableModels(setup.steps)
-                .filter((model) => !model.includes('('))
+                .filter((model) => {
+                  if (model.includes('(')) return false;
+                  if (councilAdd) return !councilList.includes(model);
+                  if (councilReplaceIndex !== undefined)
+                    return !councilList.some((m, i) => i !== councilReplaceIndex && m === model);
+                  return true;
+                })
                 .map((model) => ({
                   label: model,
                   value: model,

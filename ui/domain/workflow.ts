@@ -74,15 +74,23 @@ export function councilMembers(settings: Settings): string[] {
 export function addCouncilMember(settings: Settings, target: string): Settings {
   const trimmed = target.trim();
   if (!trimmed) return settings;
-  return { ...settings, council: [...councilMembers(settings), trimmed].join(',') };
+  const normalized = modelTarget(trimmed, settings.harness);
+  const members = councilMembers(settings);
+  if (members.includes(normalized)) return settings;
+  return { ...settings, council: [...members, normalized].join(',') };
 }
 
 export function replaceCouncilMember(settings: Settings, index: number, target: string): Settings {
   const members = councilMembers(settings);
   if (index < 0 || index >= members.length) return settings;
   const trimmed = target.trim();
-  if (!trimmed) members.splice(index, 1);
-  else members[index] = trimmed;
+  if (!trimmed) {
+    members.splice(index, 1);
+    return { ...settings, council: members.join(',') };
+  }
+  const normalized = modelTarget(trimmed, settings.harness);
+  if (members.some((member, i) => i !== index && member === normalized)) return settings;
+  members[index] = normalized;
   return { ...settings, council: members.join(',') };
 }
 
@@ -307,9 +315,13 @@ export function cycleStepModel(
   const step = workflowModelSettings(current, defaultModel).find((entry) => entry.id === id);
   if (!step?.editable) return { settings: current, changed: false };
   if (isCouncil) {
-    if (ring.length < 2) return { settings: current, changed: false };
-    const idx = ring.indexOf(step.model);
-    const next = ring[(idx === -1 ? 0 : idx + delta + ring.length) % ring.length];
+    const members = councilMembers(current);
+    const index = id === 'code' ? 0 : Number(id.slice(5)) - 1;
+    const otherMembers = new Set(members.filter((_, i) => i !== index));
+    const available = ring.filter((model) => !otherMembers.has(model));
+    if (available.length < 2) return { settings: current, changed: false };
+    const idx = available.indexOf(step.model);
+    const next = available[(idx === -1 ? 0 : idx + delta + available.length) % available.length];
     return { settings: chooseStepModel(current, id, next, defaultModel), changed: true };
   }
   const fallback = workflowModelSettings(

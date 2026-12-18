@@ -269,16 +269,19 @@ test('cycleStepModel cycles council slots and step overrides cleanly with left/r
     ...defaultSettings,
     harness: 'agy',
     model: 'gemini-4-neon',
-    council: 'agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol',
+    council: 'agy:gemini-4-neon,agy:claude-opus-5-5',
+    steps: { security: 'codex:gpt-6.2-sol' },
   };
-  // Council slot #1 cycles right through known workflow models without deleting the slot
+  // Council slot #1 cycles only through models not already in other council slots
   const step1 = cycleStepModel(saved, saved, 'code', 1);
   assert.equal(step1.changed, true);
-  assert.equal(step1.settings.council, 'agy:claude-opus-5-5,agy:claude-opus-5-5,codex:gpt-6.2-sol');
-  const step2 = cycleStepModel(saved, step1.settings, 'code', 1);
-  assert.equal(step2.settings.council, 'codex:gpt-6.2-sol,agy:claude-opus-5-5,codex:gpt-6.2-sol');
-  const back = cycleStepModel(saved, step2.settings, 'code', -1);
-  assert.equal(back.settings.council, 'agy:claude-opus-5-5,agy:claude-opus-5-5,codex:gpt-6.2-sol');
+  assert.equal(step1.settings.council, 'codex:gpt-6.2-sol,agy:claude-opus-5-5');
+  const back = cycleStepModel(saved, step1.settings, 'code', -1);
+  assert.equal(back.settings.council, 'agy:gemini-4-neon,agy:claude-opus-5-5');
+
+  // Duplicate council additions and replacements are rejected
+  assert.equal(addCouncilMember(saved, 'agy:claude-opus-5-5').council, saved.council);
+  assert.equal(replaceCouncilMember(saved, 0, 'agy:claude-opus-5-5').council, saved.council);
 
   // Non-council step (risk-check) starts at default ('') and cycles to distinct models, then back to default
   const risk1 = cycleStepModel(saved, saved, 'risk-check', 1);

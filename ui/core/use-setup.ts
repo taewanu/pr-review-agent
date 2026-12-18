@@ -196,13 +196,21 @@ export function useSetup() {
     if (editingStep === 'council-add') {
       setEditingStep('');
       setScreen('council');
-      if (!target.trim()) {
+      const trimmed = target.trim();
+      if (!trimmed) {
         setNotice('No model added to Code Finder council.');
         return;
       }
+      const normalized = modelTarget(trimmed, settings.harness);
+      if (councilMembers(settings).includes(normalized)) {
+        setNotice(
+          `${normalized} is already in the Code Finder council (entries must be distinct).`,
+        );
+        return;
+      }
       setSaved(false);
-      setSettings((current) => addCouncilMember(current, target));
-      setNotice(`Added ${target} to Code Finder council in draft. Save settings to apply.`);
+      setSettings((current) => addCouncilMember(current, normalized));
+      setNotice(`Added ${normalized} to Code Finder council in draft. Save settings to apply.`);
       return;
     }
     const councilMatch = /^council-(\d+)$/.exec(editingStep);
@@ -210,14 +218,31 @@ export function useSetup() {
       const index = Number(councilMatch[1]);
       setEditingStep('');
       setScreen('council');
+      const trimmed = target.trim();
+      if (trimmed) {
+        const normalized = modelTarget(trimmed, settings.harness);
+        if (councilMembers(settings).some((member, i) => i !== index && member === normalized)) {
+          setNotice(`${normalized} is already in another council slot (entries must be distinct).`);
+          return;
+        }
+      }
       setSaved(false);
       setSettings((current) => replaceCouncilMember(current, index, target));
       setNotice(
-        target.trim()
-          ? `Council member #${index + 1} set to ${target} in draft. Save settings to apply.`
+        trimmed
+          ? `Council member #${index + 1} set to ${modelTarget(trimmed, settings.harness)} in draft. Save settings to apply.`
           : `Removed council member #${index + 1} in draft. Save settings to apply.`,
       );
       return;
+    }
+    if (target.trim() && (editingStep === 'code' || /^code-\d+$/.test(editingStep))) {
+      const index = editingStep === 'code' ? 0 : Number(editingStep.slice(5)) - 1;
+      const normalized = modelTarget(target.trim(), settings.harness);
+      if (councilMembers(settings).some((member, i) => i !== index && member === normalized)) {
+        setScreen('summary');
+        setNotice(`${normalized} is already in another council slot (entries must be distinct).`);
+        return;
+      }
     }
     setSaved(false);
     setSettings((settings) =>
@@ -327,14 +352,17 @@ export function useSetup() {
     const members = councilMembers(settings);
     const current = members[index];
     if (!current) return;
+    const otherMembers = new Set(members.filter((_, i) => i !== index));
     const ring = cycleModelRing(
       savedSettings,
       settings,
       configuration.defaultModel,
       discoveredTargets,
-    );
+    ).filter((model) => !otherMembers.has(model));
     if (ring.length < 2) {
-      setNotice('Only 1 model available to cycle — press Enter to pick or discover another model.');
+      setNotice(
+        'No other distinct model available to cycle — press Enter to pick or discover another model.',
+      );
       return;
     }
     const idx = ring.indexOf(current);

@@ -375,7 +375,7 @@ await unmount();
 writeFileSync(
   join(root, 'bin/tui-settings.sh'),
   `#!/usr/bin/env bash
-printf '{"settings":{"harness":"agy","model":"gemini-4-neon","effort":"high","council":"agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol","maxParallel":"2","steps":{}},"defaultModel":"gemini-4-neon"}\\n'
+printf '{"settings":{"harness":"agy","model":"gemini-4-neon","effort":"high","council":"agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol","maxParallel":"2","steps":{"security":"claude:opus"}},"defaultModel":"gemini-4-neon"}\\n'
 `,
 );
 await act(async () => {
@@ -405,9 +405,9 @@ assert.match(app.lastFrame() ?? '', /#1.*agy:gemini-4-neon.*active/);
 assert.match(app.lastFrame() ?? '', /#3.*codex:gpt-6\.2-sol.*unused/);
 assert.match(app.lastFrame() ?? '', /\+ Add model to council/);
 assert.match(app.lastFrame() ?? '', /Remove unused entries \(1\)/);
-// Press → on member #1 to cycle its model inline, then ← back
+// Press → on member #1 to cycle its model inline (skips models already in #2/#3), then ← back
 await act(async () => app.stdin.write('\x1b[C'));
-assert.match(app.lastFrame() ?? '', /#1.*agy:claude-opus-5-5.*active/);
+assert.match(app.lastFrame() ?? '', /#1.*claude:opus.*active/);
 await act(async () => app.stdin.write('\x1b[D'));
 assert.match(app.lastFrame() ?? '', /#1.*agy:gemini-4-neon.*active/);
 // Open member #1 actions
