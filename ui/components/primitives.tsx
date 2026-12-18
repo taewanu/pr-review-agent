@@ -54,12 +54,14 @@ export type MenuItem<Value extends string> = {
 export function Menu<Value extends string>({
   items,
   onSelect,
+  onCycle,
   initial = 0,
   reservedRows = 14,
   renderFooter,
 }: {
   items: readonly MenuItem<Value>[];
   onSelect: (value: NoInfer<Value>) => void;
+  onCycle?: (value: NoInfer<Value>, delta: -1 | 1) => void;
   initial?: number;
   reservedRows?: number;
   renderFooter?: (item: MenuItem<Value>) => ReactNode;
@@ -90,6 +92,8 @@ export function Menu<Value extends string>({
   useInput((input, key) => {
     if (key.upArrow) setSelected((i) => (i - 1 + items.length) % items.length);
     if (key.downArrow) setSelected((i) => (i + 1) % items.length);
+    if (key.leftArrow && onCycle && items[clamped]) onCycle(items[clamped].value, -1);
+    if (key.rightArrow && onCycle && items[clamped]) onCycle(items[clamped].value, 1);
     if (key.return && items[clamped]) onSelect(items[clamped].value);
   });
   const active = items[clamped];

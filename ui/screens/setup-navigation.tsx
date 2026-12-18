@@ -37,9 +37,14 @@ export function SetupNavigation({
       else setScreen(backScreen);
     }
   });
+  const canCycle = screen === 'summary' || screen === 'council';
   return (
     <>
-      {!busy && !isTextInput && <Text dimColor>↑↓ choose · Enter select</Text>}
+      {!busy && !isTextInput && (
+        <Text dimColor>
+          {canCycle ? '↑↓ choose · ←→ cycle · Enter select' : '↑↓ choose · Enter select'}
+        </Text>
+      )}
       <NavigationHints
         back={`${busy ? 'Esc cancels the operation' : backHints[backScreen]} · Ctrl+C quit`}
         settings="here"

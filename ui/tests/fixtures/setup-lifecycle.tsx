@@ -370,7 +370,8 @@ await act(async () => current.save(false));
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--council-models\n\n/);
 await unmount();
 
-// Rendered Ink council editor shows slots, active/unused badges, and member actions.
+// Rendered Ink council editor shows slots, active/unused badges, and member actions,
+// and ←/→ cycles models directly on the Workflow & models screen and in the council list.
 writeFileSync(
   join(root, 'bin/tui-settings.sh'),
   `#!/usr/bin/env bash
@@ -387,6 +388,13 @@ await act(async () => {
   });
   app.stdout.emit('resize');
 });
+assert.match(app.lastFrame() ?? '', /←→ cycle · Enter edit/);
+// Press → on Risk Check (row 0) to cycle model inline, then ← to return to default
+await act(async () => app.stdin.write('\x1b[C'));
+assert.match(app.lastFrame() ?? '', /Risk Check.*agy:claude-opus-5-5/);
+assert.match(app.lastFrame() ?? '', /Model cycled in draft/);
+await act(async () => app.stdin.write('\x1b[D'));
+assert.match(app.lastFrame() ?? '', /Risk Check.*agy:gemini-4-neon.*default/);
 // Move up from row 0: Back, Save settings…, Code Finder council (3 up)
 await act(async () => app.stdin.write('\x1b[A'));
 await act(async () => app.stdin.write('\x1b[A'));
@@ -397,6 +405,11 @@ assert.match(app.lastFrame() ?? '', /#1.*agy:gemini-4-neon.*active/);
 assert.match(app.lastFrame() ?? '', /#3.*codex:gpt-6\.2-sol.*unused/);
 assert.match(app.lastFrame() ?? '', /\+ Add model to council/);
 assert.match(app.lastFrame() ?? '', /Remove unused entries \(1\)/);
+// Press → on member #1 to cycle its model inline, then ← back
+await act(async () => app.stdin.write('\x1b[C'));
+assert.match(app.lastFrame() ?? '', /#1.*agy:claude-opus-5-5.*active/);
+await act(async () => app.stdin.write('\x1b[D'));
+assert.match(app.lastFrame() ?? '', /#1.*agy:gemini-4-neon.*active/);
 // Open member #1 actions
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Council member #1 · agy:gemini-4-neon/);

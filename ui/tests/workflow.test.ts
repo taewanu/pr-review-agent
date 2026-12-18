@@ -4,6 +4,7 @@ import {
   addCouncilMember,
   chooseStepModel,
   councilMembers,
+  cycleStepModel,
   defaultSettings,
   draftChanges,
   liveWorkflow,
@@ -261,4 +262,35 @@ test('council list helpers add, replace, reorder, remove, and trim unused entrie
   const removed = removeCouncilMember(trimmed, 0);
   assert.deepEqual(councilMembers(removed), ['claude:sonnet']);
   assert.equal(removeCouncilMember(removed, 0).council, '');
+});
+
+test('cycleStepModel cycles council slots and step overrides cleanly with left/right arrows', () => {
+  const saved = {
+    ...defaultSettings,
+    harness: 'agy',
+    model: 'gemini-4-neon',
+    council: 'agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol',
+  };
+  // Council slot #1 cycles right through known workflow models without deleting the slot
+  const step1 = cycleStepModel(saved, saved, 'code', 1);
+  assert.equal(step1.changed, true);
+  assert.equal(step1.settings.council, 'agy:claude-opus-5-5,agy:claude-opus-5-5,codex:gpt-6.2-sol');
+  const step2 = cycleStepModel(saved, step1.settings, 'code', 1);
+  assert.equal(step2.settings.council, 'codex:gpt-6.2-sol,agy:claude-opus-5-5,codex:gpt-6.2-sol');
+  const back = cycleStepModel(saved, step2.settings, 'code', -1);
+  assert.equal(back.settings.council, 'agy:claude-opus-5-5,agy:claude-opus-5-5,codex:gpt-6.2-sol');
+
+  // Non-council step (risk-check) starts at default ('') and cycles to distinct models, then back to default
+  const risk1 = cycleStepModel(saved, saved, 'risk-check', 1);
+  assert.equal(risk1.changed, true);
+  assert.equal(risk1.settings.steps?.['risk-check'], 'agy:claude-opus-5-5');
+  const risk2 = cycleStepModel(saved, risk1.settings, 'risk-check', 1);
+  assert.equal(risk2.settings.steps?.['risk-check'], 'codex:gpt-6.2-sol');
+  const riskBackToDefault = cycleStepModel(saved, risk2.settings, 'risk-check', 1);
+  assert.equal(riskBackToDefault.settings.steps?.['risk-check'], '');
+
+  // Single-model workflow with no discovered models reports changed=false
+  const single = { ...defaultSettings, harness: 'agy', model: 'only-model', council: '' };
+  assert.equal(cycleStepModel(single, single, 'code', 1).changed, false);
+  assert.equal(cycleStepModel(single, single, 'code', 1, '', ['codex:discovered']).changed, true);
 });

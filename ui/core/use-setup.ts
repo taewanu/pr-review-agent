@@ -12,6 +12,8 @@ import {
   addCouncilMember,
   chooseStepModel,
   councilMembers,
+  cycleModelRing,
+  cycleStepModel,
   draftChanges,
   modelTarget,
   moveCouncilMember,
@@ -23,10 +25,13 @@ import {
 } from '../domain/workflow.js';
 import {
   changeHarness,
+  efforts,
+  harnesses,
   isHarness,
   isValidMaxParallel,
   maxParallelMax,
   maxParallelMin,
+  maxParallelPresets,
   normalizedMaxParallel,
   parseMaxParallel,
   saveArguments,
@@ -90,6 +95,7 @@ export function useSetup() {
         : 'Changes stay in a draft until you save.'),
   );
   const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
+  const [discoveredTargets, setDiscoveredTargets] = useState<string[]>([]);
   const [editingStep, setEditingStep] = useState('');
   const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
   const [lastMenuId, setLastMenuId] = useState('risk-check');
@@ -273,6 +279,71 @@ export function useSetup() {
     setScreen('council');
     setNotice('Code Finder council cleared in draft (using workflow default). Save to apply.');
   };
+  const cycleSummaryItem = (id: string, delta: -1 | 1) => {
+    if (id === 'harness') {
+      const idx = harnesses.indexOf(settings.harness as Harness);
+      const next = harnesses[(idx === -1 ? 0 : idx + delta + harnesses.length) % harnesses.length];
+      selectHarness(next);
+      return;
+    }
+    if (id === 'effort') {
+      const idx = efforts.indexOf(settings.effort as Effort);
+      const next = efforts[(idx === -1 ? 0 : idx + delta + efforts.length) % efforts.length];
+      selectEffort(next);
+      return;
+    }
+    if (id === 'parallel') {
+      const current = normalizedMaxParallel(settings);
+      const idx = maxParallelPresets.indexOf(current as (typeof maxParallelPresets)[number]);
+      const next =
+        maxParallelPresets[
+          (idx === -1 ? 0 : idx + delta + maxParallelPresets.length) % maxParallelPresets.length
+        ];
+      selectMaxParallel(next);
+      return;
+    }
+    const result = cycleStepModel(
+      savedSettings,
+      settings,
+      id,
+      delta,
+      configuration.defaultModel,
+      discoveredTargets,
+    );
+    if (!result.changed) {
+      if (steps.some((step) => step.id === id && step.editable)) {
+        setNotice(
+          'Only 1 model available to cycle here — press Enter to choose another CLI or discover models.',
+        );
+      }
+      return;
+    }
+    setSaved(false);
+    setSettings(result.settings);
+    setLastMenuId(id);
+    setNotice('Model cycled in draft. Save settings to apply.');
+  };
+  const cycleCouncilSlot = (index: number, delta: -1 | 1) => {
+    const members = councilMembers(settings);
+    const current = members[index];
+    if (!current) return;
+    const ring = cycleModelRing(
+      savedSettings,
+      settings,
+      configuration.defaultModel,
+      discoveredTargets,
+    );
+    if (ring.length < 2) {
+      setNotice('Only 1 model available to cycle — press Enter to pick or discover another model.');
+      return;
+    }
+    const idx = ring.indexOf(current);
+    const next = ring[(idx === -1 ? 0 : idx + delta + ring.length) % ring.length];
+    setSaved(false);
+    setSettings((s) => replaceCouncilMember(s, index, next));
+    setCouncilIndex(index);
+    setNotice(`Council member #${index + 1} set to ${next} in draft. Save settings to apply.`);
+  };
   const begin = (op: BusyOperation) => {
     const controller = new AbortController();
     operation.current = controller;
@@ -312,6 +383,11 @@ export function useSetup() {
       .filter(([name]) => /^[\w][\w./:-]*$/.test(name))
       .map(([name, efforts]) => ({ label: name, value: name, hint: efforts }));
     setModels(options);
+    if (options.length) {
+      setDiscoveredTargets((prev) => [
+        ...new Set([...prev, ...options.map((option) => `${harness}:${option.value}`)]),
+      ]);
+    }
     setScreen(options.length ? 'models' : step ? 'stepModel' : 'model');
     setNotice('Choose a model, or Esc to go back.');
   };
@@ -411,6 +487,8 @@ export function useSetup() {
     removeCouncil,
     trimUnusedCouncil,
     clearCouncil,
+    cycleSummaryItem,
+    cycleCouncilSlot,
     selectPickerHarness: (harness: Harness) => {
       setPickerHarness(harness);
       setScreen('picker');

@@ -179,6 +179,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
       : fieldDiff
         ? `Draft change: ${fieldDiff.before} → ${fieldDiff.after}`
         : '';
+    const canCycle =
+      ['harness', 'effort', 'parallel'].includes(item.value) ||
+      setup.steps.some((step) => step.id === item.value && step.editable);
     const actionLabel =
       item.value === 'confirm'
         ? 'Enter review & save'
@@ -186,7 +189,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
           ? 'Enter return home'
           : item.value === 'discover-default'
             ? 'Enter discover models'
-            : 'Enter edit';
+            : canCycle
+              ? '←→ cycle · Enter edit'
+              : 'Enter edit';
     return (
       <Box
         flexDirection="column"
@@ -308,6 +313,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
           initial={initialSummaryIndex}
           reservedRows={18}
           renderFooter={renderSummaryFooter}
+          onCycle={setup.cycleSummaryItem}
           onSelect={(value) => {
             setup.setLastMenuId(value);
             if (value === 'back') onBack();
@@ -554,6 +560,10 @@ export function Setup({ onBack }: { onBack: () => void }) {
                 ? setup.councilIndex
                 : 0
             }
+            onCycle={(value, delta) => {
+              if (value.startsWith('member:'))
+                setup.cycleCouncilSlot(Number(value.slice(7)), delta);
+            }}
             onSelect={(value) => {
               if (value.startsWith('member:')) setup.openCouncilItem(Number(value.slice(7)));
               else if (value === 'add') setup.startAddCouncilMember();

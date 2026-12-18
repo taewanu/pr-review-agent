@@ -276,6 +276,55 @@ export function uniqueEditableModels(
   return [...new Set(steps.filter((step) => step.editable).map((step) => step.model))];
 }
 
+export function cycleModelRing(
+  saved: Settings,
+  current: Settings,
+  defaultModel = '',
+  discovered: readonly string[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const add = (model: string) => {
+    const trimmed = model.trim();
+    if (trimmed && !trimmed.includes('(')) seen.add(trimmed);
+  };
+  for (const model of uniqueEditableModels(workflowModelSettings(saved, defaultModel))) add(model);
+  for (const model of uniqueEditableModels(workflowModelSettings(current, defaultModel)))
+    add(model);
+  for (const model of discovered) add(model);
+  return [...seen];
+}
+
+export function cycleStepModel(
+  saved: Settings,
+  current: Settings,
+  id: string,
+  delta: -1 | 1,
+  defaultModel = '',
+  discovered: readonly string[] = [],
+): { settings: Settings; changed: boolean } {
+  const ring = cycleModelRing(saved, current, defaultModel, discovered);
+  const isCouncil = id === 'code' || /^code-\d+$/.test(id);
+  const step = workflowModelSettings(current, defaultModel).find((entry) => entry.id === id);
+  if (!step?.editable) return { settings: current, changed: false };
+  if (isCouncil) {
+    if (ring.length < 2) return { settings: current, changed: false };
+    const idx = ring.indexOf(step.model);
+    const next = ring[(idx === -1 ? 0 : idx + delta + ring.length) % ring.length];
+    return { settings: chooseStepModel(current, id, next, defaultModel), changed: true };
+  }
+  const fallback = workflowModelSettings(
+    { ...current, steps: { ...current.steps, [id]: '' } },
+    defaultModel,
+  ).find((entry) => entry.id === id)?.model;
+  const options = ['', ...ring.filter((model) => model !== fallback)];
+  if (options.length < 2) return { settings: current, changed: false };
+  const currentOverride = current.steps?.[id as ModelStep] ?? '';
+  const currentValue = currentOverride && currentOverride !== fallback ? currentOverride : '';
+  const idx = options.indexOf(currentValue);
+  const next = options[(idx === -1 ? 0 : idx + delta + options.length) % options.length];
+  return { settings: chooseStepModel(current, id, next, defaultModel), changed: true };
+}
+
 export function chooseStepModel(
   settings: Settings,
   id: string,
