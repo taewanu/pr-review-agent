@@ -398,7 +398,7 @@ test('live dry-run workflow shows its saved results after review completion', as
       onBack={() => {}}
       dashboard={{
         state,
-        logs: [],
+        logs: { lines: [], first: 0 },
         exitCode: undefined,
         now: 2,
         stopping: false,
