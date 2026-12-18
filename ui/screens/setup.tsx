@@ -9,6 +9,7 @@ import {
   maxParallelMin,
   maxParallelPresets,
   normalizedMaxParallel,
+  type CatalogModel,
 } from '../domain/setup.js';
 import {
   codeFinderModelLimit,
@@ -20,6 +21,10 @@ import {
 import { SetupNavigation } from './setup-navigation.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+
+function catalogMenuItem({ label, value, hint }: CatalogModel): MenuItem<string> {
+  return { label, value, detail: hint && `· Supported efforts: ${hint.replaceAll(',', ', ')}` };
+}
 
 function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
   switch (origin) {
@@ -389,7 +394,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
                     !configuredModels.includes(model.value) && includePickerModel(model.value),
                 )
                 .map((model) => ({
-                  ...model,
+                  ...catalogMenuItem(model),
                   section: 'CLI models',
                   current: pickerCurrentModel === model.value,
                 })),
@@ -655,7 +660,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
           </Box>
           <Menu
             items={setup.models.map((item) => ({
-              ...item,
+              ...catalogMenuItem(item),
               current: setup.editingStep
                 ? pickerCurrentModel === `${setup.pickerHarness}:${item.value}` ||
                   pickerCurrentModel === item.value
