@@ -128,6 +128,37 @@ test('parallel council members are grouped in the Code Finder box, never shown a
   }
 });
 
+test('running Code Finders with opaque event IDs stay inside the CODE lane at every width', () => {
+  const events = demoEvents(100);
+  const lastFinderStart = events.findIndex(
+    (event) => event.event === 'agent-start' && event.name === 'security',
+  );
+  const review = events.slice(0, lastFinderStart + 1).reduce(reduceEvent, emptyState()).reviews[0];
+  for (const settings of [defaultSettings, { ...defaultSettings, council: 'claude:a,codex:b' }]) {
+    const steps = liveWorkflow(workflowSteps(settings), review);
+    for (const columns of [40, 60, 80, 99, 100, 118, 160]) {
+      const rows = buildWorkflowDiagram(steps, columns, 120, review.route);
+      const wide = columns >= 100;
+      const codeStart = rows.indexOf(rowByKey(rows, wide ? 'finder-header' : 'lane-code-head'));
+      const codeEnd = rows.indexOf(rowByKey(rows, wide ? 'finder-bottom' : 'lane-intent-head'));
+      const codeRight = wide ? rowText(rowByKey(rows, 'finder-top')).indexOf('╮') : Infinity;
+      for (const finder of ['Code Finder 1', 'Code Finder 2']) {
+        const matches = rows.flatMap((row, index) => {
+          const column = rowText(row).indexOf(`● ${finder}`);
+          return column < 0 ? [] : [{ index, column, key: row.key }];
+        });
+        const detail = `${columns} cols, council ${settings.council || '(default)'}, ${finder}`;
+        assert.equal(matches.length, 1, detail);
+        const [match] = matches;
+        assert.ok(
+          match.index > codeStart && match.index < codeEnd && match.column < codeRight,
+          `${detail}: rendered outside the CODE lane in ${match.key}`,
+        );
+      }
+    }
+  }
+});
+
 test('all route combinations render skipped lanes as inactive and stay within width bounds', () => {
   for (const codeModels of [1, 2]) {
     for (const intent of [true, false]) {

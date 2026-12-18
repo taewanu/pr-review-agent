@@ -120,7 +120,7 @@ function buildLanes(steps: WorkflowStep[]): {
     {
       id: 'code',
       title: 'CODE',
-      finders: steps.filter((step) => /^code(?:-\d+)?$/.test(step.id)),
+      finders: steps.filter((step) => /^code(?:-\d+)?$/.test(step.agent?.name ?? step.id)),
       verifier: byId('verifier-code'),
     },
     {

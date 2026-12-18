@@ -8,6 +8,7 @@ import {
   type DashboardState,
 } from '../domain/review.js';
 import { concurrentDemoFrames, demoIntervalMs } from '../domain/demo.js';
+import { appendLog, type LogBuffer } from '../domain/logs.js';
 import {
   readConfiguration,
   readReviewView,
@@ -52,7 +53,7 @@ export function useDashboard(mode: ReviewMode) {
     }
   });
   const [state, setState] = useState<DashboardState>(emptyState);
-  const [logs, setLogs] = useState<string[]>([]);
+  const [logs, setLogs] = useState<LogBuffer>({ lines: [], first: 0 });
   const [exitCode, setExitCode] = useState<number>();
   const [stopping, setStopping] = useState(false);
   const [now, setNow] = useState(Date.now() / 1000);
@@ -81,7 +82,7 @@ export function useDashboard(mode: ReviewMode) {
         [...(dryRun ? ['--dry-run'] : []), ...(kind === 'review' ? [url] : [])],
         {
           event,
-          log: (line) => setLogs((lines) => [...lines, clean(line)].slice(-40)),
+          log: (line) => setLogs((buffer) => appendLog(buffer, clean(line))),
           close: (code) => {
             setExitCode(code);
             setState((s) => interruptReviews(s, Date.now() / 1000));
