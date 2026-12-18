@@ -12,12 +12,12 @@ export function latestPerPullRequest(reviews: readonly Review[]): Review[] {
 
 export function reviewPage(
   reviews: readonly Review[],
-  selectedId: string | undefined,
+  selectedLabel: string | undefined,
   capacity: number,
 ) {
   const index = Math.max(
     0,
-    reviews.findIndex((review) => review.id === selectedId),
+    reviews.findIndex((review) => review.label === selectedLabel),
   );
   const start = Math.max(0, Math.min(index - Math.floor(capacity / 2), reviews.length - capacity));
   return { index, start, rows: reviews.slice(start, start + capacity) };

@@ -11,7 +11,7 @@ import { diagramRows } from './workflow-diagram.js';
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
   const { state, logs, exitCode, now, stopping, stop, steps, view, changeView, viewNotice } =
     useDashboard(mode);
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedLabel, setSelectedLabel] = useState<string>();
   const [openedId, setOpenedId] = useState<string>();
   const [showLogs, setShowLogs] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -19,14 +19,14 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const reviews = latestPerPullRequest(state.reviews);
   const opened = state.reviews.find((review) => review.id === openedId);
   const showReviewList = reviews.length > 1 && !opened;
-  const { index: selectedIndex } = reviewPage(reviews, selectedId, 1);
+  const { index: selectedIndex } = reviewPage(reviews, selectedLabel, 1);
   const review = opened ?? reviews[0];
   const index = review ? state.reviews.indexOf(review) : 0;
   useInput((input, key) => {
     if (stopping) return;
     if (input === 'q' || key.escape) {
       if (key.escape && !showReviewList && reviews.length > 1) {
-        setSelectedId(reviews.find((item) => item.label === review?.label)?.id);
+        setSelectedLabel(review?.label);
         setOpenedId(undefined);
       } else void stop().then(onBack);
       return;
@@ -35,9 +35,9 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
     if (showReviewList) {
       const direction = key.downArrow ? 1 : key.upArrow ? -1 : 0;
       if (direction) {
-        setSelectedId((id) => {
-          const { index } = reviewPage(reviews, id, 1);
-          return reviews[Math.max(0, Math.min(index + direction, reviews.length - 1))].id;
+        setSelectedLabel((label) => {
+          const { index } = reviewPage(reviews, label, 1);
+          return reviews[Math.max(0, Math.min(index + direction, reviews.length - 1))].label;
         });
       }
       if (key.return) {
@@ -119,7 +119,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
         {header}
         <ReviewList
           reviews={reviews}
-          selectedId={selectedId}
+          selectedLabel={selectedLabel}
           now={now}
           columns={terminal.columns}
           capacity={Math.max(1, terminal.rows - 11 - (displayLogs ? logRows + 3 : 0))}

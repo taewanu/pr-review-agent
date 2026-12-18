@@ -54,18 +54,18 @@ function ReviewColumns({
 
 export function ReviewList({
   reviews,
-  selectedId,
+  selectedLabel,
   now,
   capacity,
   columns,
 }: {
   reviews: Review[];
-  selectedId?: string;
+  selectedLabel?: string;
   now: number;
   capacity: number;
   columns: number;
 }) {
-  const { index, start, rows } = reviewPage(reviews, selectedId, capacity);
+  const { index, start, rows } = reviewPage(reviews, selectedLabel, capacity);
   const compact = columns < 64;
   const budgetStatusSlot = <Box height={1} />;
   return (
@@ -82,7 +82,7 @@ export function ReviewList({
         />
         {rows.map((review, offset) => (
           <ReviewColumns
-            key={review.id}
+            key={review.label}
             pr={review.label}
             stage={reviewStage(review)}
             time={`${elapsed(review, now)}s`}
