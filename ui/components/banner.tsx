@@ -116,7 +116,9 @@ function buildRows(): Span[][] {
 
 const sceneRows = buildRows();
 const sceneWidth = pixels[0].length;
-const minRows = sceneRows.length + 12;
+// Keep the full CLI launcher (<App> header + <Home> body + banner) strictly
+// shorter than stdout.rows so Ink redraws never trigger scrollback erasure.
+const minRows = sceneRows.length + 19;
 
 export function Banner() {
   const { columns, rows } = useTerminalSize();
