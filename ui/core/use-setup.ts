@@ -318,7 +318,7 @@ export function useSetup() {
     const active = uniqueEditableModels(steps).filter((model) => !model.includes('('));
     const merged = [...new Set([...rememberedModels, ...active])];
     if (merged.length !== rememberedModels.length) setRememberedModels(merged);
-    return [...merged, ...catalogs.models.map((model) => model.value)];
+    return [...catalogs.models.map((model) => model.value), ...merged];
   };
   const cycleSummaryItem = (id: string, delta: -1 | 1) => {
     if (id === 'effort') {

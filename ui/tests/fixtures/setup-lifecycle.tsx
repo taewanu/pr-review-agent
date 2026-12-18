@@ -422,6 +422,19 @@ await act(async () => current.selectPickerHarness('codex'));
 await act(async () => current.selectPickerHarness('agy'));
 writeFileSync(join(root, 'codex-ready'), '');
 await waitFor(() => current.catalogModels.some(({ value }) => value === 'codex:new-model'));
+for (const startingModel of ['', 'codex:new-model', 'codex:third-model']) {
+  assert.equal(current.settings.council, startingModel);
+  for (const [first, second] of [
+    [-1, 1],
+    [1, -1],
+  ] as const) {
+    await act(async () => current.cycleSummaryItem('code', first));
+    assert.notEqual(current.settings.council, startingModel);
+    await act(async () => current.cycleSummaryItem('code', second));
+    assert.equal(current.settings.council, startingModel, 'opposite arrows undo a model cycle');
+  }
+  await act(async () => current.cycleSummaryItem('code', 1));
+}
 for (const [direction, expected] of [
   [1, 'codex:new-model'],
   [1, 'codex:third-model'],
