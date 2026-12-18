@@ -7,10 +7,11 @@ import { BANNER_FRAME_COUNT, BANNER_INTERVAL_MS } from '../components/banner.js'
 import { Menu, Field, useTerminalSize } from '../components/primitives.js';
 import { Box, Text } from 'ink';
 import { Home } from '../screens/home.js';
-import { Dashboard } from '../screens/dashboard.js';
+import { Dashboard, DashboardView } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
+import { emptyState, reduceEvent } from '../domain/review.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -145,6 +146,82 @@ test('live polling cannot start from the home screen without confirmation', asyn
   assert.equal(started, true);
 });
 
+test('every home screen shows the way back and how to reach Workflow and models', async () => {
+  const app = await mount(<Home onRun={() => {}} onSetup={() => {}} onQuit={() => {}} />);
+  const frame = () => app.lastFrame() ?? '';
+  const back = async () => {
+    assert.match(frame(), /Esc returns home/);
+    assert.match(frame(), /Home → Workflow and models to edit models and the Code Finder council/);
+    await press(app, '\x1b');
+    assert.match(frame(), /Home \(no previous screen\).*Ctrl\+C quit/);
+    assert.match(frame(), /Choose Workflow and models to edit models and the Code Finder council/);
+  };
+
+  await press(app, '\x1b[A');
+  await press(app, '\x1b[A');
+  assert.match(frame(), /› Workflow and models/);
+  assert.match(frame(), /Change review models, CLI, effort, and Code Finder council members/);
+
+  await press(app, '\x1b[A');
+  await press(app, '\x1b[A');
+  await press(app, '\r');
+  assert.match(frame(), /reviews every open non-draft PR/);
+  await back();
+
+  async function openReview() {
+    await press(app, '\x1b[B');
+    await press(app, '\x1b[B');
+    await press(app, '\r');
+    assert.match(frame(), /GitHub pull request URL/);
+  }
+  await openReview();
+  await back();
+  await openReview();
+  await press(app, 'https://github.com/owner/repo/pull/42');
+  await press(app, '\r');
+  assert.match(frame(), /Dry run · do not post/);
+  await back();
+});
+
+test('dashboard navigation stays visible before, during, and after a review', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const onBack = t.mock.fn();
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={onBack} />);
+  const checkHints = (multiple = false) => {
+    const frame = app.lastFrame() ?? '';
+    assert.match(
+      frame,
+      multiple
+        ? /Esc returns to pull requests\. q stops reviews and returns home/
+        : /q\/Esc stops the review and returns home/,
+    );
+    assert.match(frame, /Home → Workflow and models to edit models and the Code Finder council/);
+    assert.match(frame, /Open directly: npm start -- setup/);
+  };
+  assert.match(app.lastFrame() ?? '', /Waiting for review activity/);
+  checkHints();
+  await act(async () => t.mock.timers.tick(1200));
+  assert.match(app.lastFrame() ?? '', /Now: Check access/);
+  checkHints();
+  await press(app, 'l');
+  assert.match(app.lastFrame() ?? '', /Daemon output/);
+  checkHints();
+  await press(app, 'v');
+  checkHints();
+  await press(app, 'v');
+  await act(async () => t.mock.timers.tick(demoIntervalMs * concurrentDemoFrames(0).length));
+  await press(app, '\r');
+  assert.match(app.lastFrame() ?? '', /Stopped · exit 0/);
+  checkHints(true);
+  await press(app, 'q');
+  assert.equal(onBack.mock.callCount(), 1);
+  await act(async () => app.unmount());
+
+  const replay = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={onBack} />);
+  await press(replay, '\x1b');
+  assert.equal(onBack.mock.callCount(), 2);
+});
+
 test('terminal dimensions react to resize without keyboard input and release listeners', async () => {
   function Size() {
     const { columns, rows } = useTerminalSize();
@@ -165,12 +242,94 @@ test('terminal dimensions react to resize without keyboard input and release lis
   assert.equal(app.stdout.listenerCount('resize'), 0);
 });
 
+test('short dashboard viewports keep review activity and navigation visible', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  const routeIndex = demoEvents(0).findIndex(({ event }) => event === 'route');
+  await act(async () => t.mock.timers.tick(600 * (routeIndex + 1)));
+  await press(app, '\r');
+  const originalView = app.lastFrame()?.includes('Workflow · list') ? 'list' : 'diagram';
+  for (const view of ['list', 'diagram'] as const) {
+    if (!app.lastFrame()?.includes(`Workflow · ${view}`)) await press(app, 'v');
+    for (const showLogs of [false, true]) {
+      if (showLogs) await press(app, 'l');
+      for (const rows of [15, 16]) {
+        await act(async () => {
+          Object.defineProperties(app.stdout, {
+            columns: { value: 80, configurable: true },
+            rows: { value: rows, configurable: true },
+          });
+          app.stdout.emit('resize');
+        });
+        const viewport = (app.lastFrame() ?? '').split('\n').slice(-rows).join('\n');
+        const context = `80×${rows}, ${view}, output ${showLogs ? 'open' : 'closed'}\n${viewport}`;
+        assert.match(viewport, /example\/payments#42\s+·\s+running/, context);
+        assert.match(viewport, /Now: Preparing next step/, context);
+        assert.ok(viewport.includes(`Workflow · ${view}`), context);
+        assert.equal(viewport.includes('Daemon output'), showLogs, context);
+        assert.match(viewport, /Esc PRs · q stop → home/i, context);
+        assert.match(viewport, /Workflow and models/, context);
+      }
+    }
+    await press(app, 'l');
+  }
+  if (originalView !== 'diagram') await press(app, 'v');
+});
+
+test('dashboard retains the polling error and failure summary when output has room', async () => {
+  const logs = ['Polling started', 'GitHub App could not read the repository', 'Poll cycle failed'];
+  const state = demoEvents(0).reduce(reduceEvent, emptyState());
+  const app = await mount(
+    <DashboardView
+      mode={{ kind: 'watch' }}
+      onBack={() => {}}
+      dashboard={{
+        state,
+        logs,
+        exitCode: undefined,
+        now: 30,
+        stopping: false,
+        stop: async () => {},
+        steps: workflowSteps(defaultSettings),
+        view: 'list',
+        changeView: () => {},
+        viewNotice: '',
+      }}
+    />,
+  );
+  await press(app, 'l');
+  for (const [rows, count] of [
+    [15, 1],
+    [21, 1],
+    [22, 2],
+    [23, 3],
+    [26, 3],
+    [27, 3],
+  ]) {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: 80, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+    const viewport = (app.lastFrame() ?? '').split('\n').slice(-rows).join('\n');
+    assert.ok(viewport.includes('Daemon output'), `rows=${rows}\n${viewport}`);
+    assert.deepEqual(
+      logs.filter((line) => viewport.includes(line)),
+      logs.slice(-count),
+      `rows=${rows}\n${viewport}`,
+    );
+    assert.match(viewport, /Workflow and models/);
+  }
+});
+
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
   await act(async () => {
     t.mock.timers.tick(1200);
-    Object.defineProperty(app.stdout, 'rows', { value: 20, configurable: true });
+    Object.defineProperty(app.stdout, 'rows', { value: 23, configurable: true });
     app.stdout.emit('resize');
   });
   if (!app.lastFrame()?.includes('Workflow · list')) await press(app, 'v');
@@ -180,7 +339,7 @@ test('workflow scrolling reverses immediately at boundaries and after terminal r
   await press(app, '\x1b[A');
   assert.match(app.lastFrame() ?? '', /12–14\/15/);
   await act(async () => {
-    Object.defineProperty(app.stdout, 'rows', { value: 24, configurable: true });
+    Object.defineProperty(app.stdout, 'rows', { value: 27, configurable: true });
     app.stdout.emit('resize');
   });
   assert.match(app.lastFrame() ?? '', /9–15\/15/);

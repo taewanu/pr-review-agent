@@ -189,7 +189,11 @@ data = open(src, "rb").read()
 for pair in pairs:
     line = pair.encode()
     key = line.split(b"=", 1)[0]
-    found = re.search(rb"^" + re.escape(key) + rb"=[^\r\n]*", data, re.M)
+    if key == b"MAX_PARALLEL":
+        matches = list(re.finditer(rb"^[ \t]*MAX_PARALLEL[ \t]*=[^\r\n]*", data, re.M))
+        found = matches[-1] if matches else None
+    else:
+        found = re.search(rb"^" + re.escape(key) + rb"=[^\r\n]*", data, re.M)
     if found:
         data = data[: found.start()] + line + data[found.end() :]
     else:

@@ -7,10 +7,23 @@ import { costSummary } from '../domain/review.js';
 import { latestPerPullRequest, reviewPage } from '../domain/review-list.js';
 import { ReviewList } from './review-list.js';
 import { diagramRows } from './workflow-diagram.js';
+import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
+  return <DashboardView mode={mode} onBack={onBack} dashboard={useDashboard(mode)} />;
+}
+
+export function DashboardView({
+  mode,
+  onBack,
+  dashboard,
+}: {
+  mode: ReviewMode;
+  onBack: () => void;
+  dashboard: ReturnType<typeof useDashboard>;
+}) {
   const { state, logs, exitCode, now, stopping, stop, steps, view, changeView, viewNotice } =
-    useDashboard(mode);
+    dashboard;
   const [selectedLabel, setSelectedLabel] = useState<string>();
   const [openedId, setOpenedId] = useState<string>();
   const [showLogs, setShowLogs] = useState(false);
@@ -64,12 +77,26 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   });
   const route = review?.route;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
+  const canSwitchReviews = state.reviews.length > 1;
   const displayLogs = showLogs || (exitCode !== undefined && exitCode !== 0);
-  const logRows = Math.max(1, Math.min(3, terminal.rows - 20));
-  const visibleSteps = Math.max(
-    1,
-    terminal.rows - (view === 'diagram' ? 15 : 17) - (displayLogs ? logRows + 3 : 0),
-  );
+  const output = logs.slice(-Math.max(1, Math.min(3, terminal.rows - 20)));
+  const narrow = terminal.columns < 74;
+  const splitFooter = terminal.columns < 50;
+  const compactFooterRows = splitFooter ? 2 : 1;
+  // Leave one row beyond the app heading so Ink can redraw without scrolling.
+  const appRows = 4;
+  const reviewRows = 5; // Borders, title, current activity, and workflow controls.
+  const sharedRows = appRows + reviewRows + Number(canSwitchReviews);
+  const detailRows = view === 'list' ? 4 : 2;
+  const compactOutputRows = displayLogs ? 1 + output.length : 0;
+  const fullOutputRows = compactOutputRows + (displayLogs ? 2 : 0);
+  const fullFixedRows =
+    sharedRows + 2 + detailRows + 1 + fullOutputRows + (narrow ? compactFooterRows : 4);
+  const compact = terminal.rows <= fullFixedRows;
+  const fixedRows = compact
+    ? sharedRows + 1 + compactOutputRows + compactFooterRows
+    : fullFixedRows;
+  const visibleSteps = Math.max(1, terminal.rows - fixedRows);
   const workflow = review ? liveWorkflow(steps, review) : steps;
   const publishDetail =
     mode.kind === 'demo'
@@ -88,6 +115,17 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
     : exitCode === undefined
       ? 'Running'
       : `Stopped · exit ${exitCode}`;
+  const shortBack = stopping
+    ? 'Returning home…'
+    : reviews.length > 1
+      ? 'Esc PRs · q stop → home'
+      : 'q/Esc stop → home';
+  const shortControls = 'v view · l logs · ↑↓ scroll';
+  const logLines = output.map((line, i) => (
+    <Text key={i} wrap="truncate-end">
+      {line}
+    </Text>
+  ));
   const header = (
     <>
       <Text bold color="cyan" wrap="truncate-end">
@@ -98,29 +136,29 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
             : mode.dryRun
               ? 'Dry run · no review posted'
               : 'Live review · posts to GitHub'}
+        {!showReviewList && compact && ` · ${status}`}
       </Text>
-      <Text wrap="truncate-end">
-        {status} · {reviews.filter((r) => r.status === 'running').length} active reviews
-      </Text>
+      {(showReviewList || !compact) && (
+        <Text wrap="truncate-end">
+          {status} · {reviews.filter((r) => r.status === 'running').length} active reviews
+        </Text>
+      )}
     </>
   );
-  const output = displayLogs && (
+  const listOutput = (
     <Panel title="Daemon output">
       {!logs.length && (
         <Text dimColor wrap="truncate-end">
           No daemon output yet.
         </Text>
       )}
-      {logs.slice(-logRows).map((line, i) => (
-        <Text key={i} wrap="truncate-end">
-          {line}
-        </Text>
-      ))}
+      {logLines}
     </Panel>
   );
   if (showReviewList) {
-    const height = Math.max(0, terminal.rows - 4);
-    const logHeight = displayLogs && height >= logRows + 7 ? logRows + 3 : 0;
+    const height = Math.max(0, terminal.rows - appRows);
+    const outputRows = Math.max(1, output.length);
+    const logHeight = displayLogs && height >= outputRows + 7 ? outputRows + 3 : 0;
     return (
       <Box flexDirection="column" height={height < 2 ? height : undefined} overflow="hidden">
         {header}
@@ -131,7 +169,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
           columns={Math.max(0, terminal.columns - 2)}
           height={Math.max(0, height - 2 - logHeight)}
         />
-        {logHeight > 0 && output}
+        {logHeight > 0 && listOutput}
       </Box>
     );
   }
@@ -153,14 +191,14 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
             <Text bold color="cyan" wrap="truncate-end">
               Now: {currentActivity(review, now)}
             </Text>
-            {view === 'list' && (
+            {!compact && view === 'list' && (
               <Text wrap="truncate-end">
                 {route
                   ? `Router: ${route.pr_kind} · ${route.risky ? 'risky' : 'standard'} · ${route.code_finder_models} Code Finder(s)`
                   : 'Router: pending'}
               </Text>
             )}
-            {view === 'list' && route && (
+            {!compact && view === 'list' && route && (
               <Text dimColor wrap="truncate-end">
                 Intent Finder {route.run_intent_finder ? 'enabled' : 'skipped'} · Security Finder{' '}
                 {route.run_security_finder ? 'enabled' : 'skipped'}
@@ -205,29 +243,73 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
                     </Text>
                   );
                 })}
-            <Text bold wrap="truncate-end">
-              Tokens {tokens.toLocaleString()} · Cost {costSummary(review.agents)}
-            </Text>
-            <Text dimColor wrap="truncate-end">
-              Reported at call end; missing usage —.
-            </Text>
+            {!compact && (
+              <>
+                <Text bold wrap="truncate-end">
+                  Tokens {tokens.toLocaleString()} · Cost {costSummary(review.agents)}
+                </Text>
+                <Text dimColor wrap="truncate-end">
+                  Reported at call end; missing usage —.
+                </Text>
+              </>
+            )}
           </>
         )}
       </Panel>
-      <Text wrap="truncate-end">
-        Latest: {review?.message ?? logs.at(-1) ?? state.messages.at(-1) ?? 'No activity yet.'}
-      </Text>
-      {state.reviews.length > 1 && (
+      {!compact && (
+        <Text wrap="truncate-end">
+          Latest: {review?.message ?? logs.at(-1) ?? state.messages.at(-1) ?? 'No activity yet.'}
+        </Text>
+      )}
+      {canSwitchReviews && (
         <Text dimColor wrap="truncate-end">
           Review {index + 1}/{state.reviews.length} · ←→ switch
           {reviews.length > 1 && ' · Esc pull requests'}
         </Text>
       )}
-      {output}
-      <Text dimColor wrap="truncate-end">
-        {viewNotice ||
-          'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · q/Esc back · Ctrl+C quit'}
-      </Text>
+      {displayLogs &&
+        (compact ? (
+          <>
+            <Text bold wrap="truncate-end">
+              Daemon output
+            </Text>
+            {logLines}
+          </>
+        ) : (
+          <Panel title="Daemon output">{logLines}</Panel>
+        ))}
+      {compact || narrow ? (
+        <>
+          <Text dimColor wrap="truncate-end">
+            {shortBack}
+            {!splitFooter && ` · ${workflowAndModels} on home`}
+            {' · '}
+            {shortControls}
+          </Text>
+          {splitFooter && (
+            <Text dimColor wrap="truncate-end">
+              Home → {workflowAndModels}
+            </Text>
+          )}
+        </>
+      ) : (
+        <>
+          <Text dimColor wrap="truncate-end">
+            {viewNotice || 'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · Ctrl+C quit'}
+          </Text>
+          <NavigationHints
+            back={
+              stopping
+                ? 'Returning home once the review stops…'
+                : reviews.length > 1
+                  ? 'Esc returns to pull requests. q stops reviews and returns home.'
+                  : 'q/Esc stops the review and returns home.'
+            }
+            settings="via-home"
+            showSetupCommand
+          />
+        </>
+      )}
     </Box>
   );
 }

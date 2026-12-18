@@ -4,6 +4,8 @@ import {
   changeHarness,
   harnesses,
   isSettingsRecord,
+  isValidMaxParallel,
+  normalizedMaxParallel,
   saveArguments,
   type Settings,
 } from '../domain/setup.js';
@@ -62,8 +64,35 @@ test('malformed and oversized saved drafts cannot restore UI state', () => {
     {},
     { ...settings, council: [] },
     { ...settings, model: 'a'.repeat(2001) },
+    { ...settings, maxParallel: 3 },
+    { ...settings, maxParallel: '1'.repeat(17) },
   ])
     assert.equal(isSettingsRecord(value), false);
   assert.equal(isSettingsRecord(settings), true);
+  assert.equal(isSettingsRecord({ ...settings, maxParallel: '4' }), true);
   assert.equal(isSettingsRecord({ ...settings, harness: 'needs-repair' }), true);
+});
+
+test('parallel review count validates integer range 1..16 and passes --max-parallel', () => {
+  for (const [input, canonical] of [
+    ['1', '1'],
+    ['3', '3'],
+    ['16', '16'],
+    [' 4 ', '4'],
+    ['04', '4'],
+    ['01', '1'],
+  ]) {
+    assert.equal(isValidMaxParallel(input), true);
+    const args = saveArguments({ ...settings, maxParallel: input }, false);
+    const idx = args.indexOf('--max-parallel');
+    assert.ok(idx !== -1);
+    assert.equal(args[idx + 1], canonical);
+  }
+  for (const invalid of ['', '0', '00', '-1', '17', '3.5', 'abc']) {
+    assert.equal(isValidMaxParallel(invalid), false);
+    if (invalid !== '')
+      assert.throws(() => saveArguments({ ...settings, maxParallel: invalid }, false));
+  }
+  assert.equal(normalizedMaxParallel(settings), '1');
+  assert.equal(normalizedMaxParallel({ ...settings, maxParallel: ' 06 ' }), '6');
 });

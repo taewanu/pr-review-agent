@@ -12,7 +12,7 @@ usage() {
 Usage:
   bash bin/setup-model.sh [ENV_FILE]
   bash bin/setup-model.sh [--harness claude|codex|agy] [--model NAME] [--effort LEVEL]
-                          [--council-models LIST] [--no-test-call] [ENV_FILE]
+                          [--council-models LIST] [--max-parallel N] [--no-test-call] [ENV_FILE]
                           [--step-model STEP MODEL]...
   bash bin/setup-model.sh --check [--test-call] [ENV_FILE]
   bash bin/setup-model.sh --list-models [--harness claude|codex|agy] [ENV_FILE]
@@ -38,6 +38,7 @@ leave unspecified settings alone. Changing harness requires a new model.
   --council-models LIST
                    ordered comma-separated model or harness:model entries;
                    pass an empty string to clear the council
+  --max-parallel N concurrent PR reviews per polling cycle (integer 1 to 16)
   --no-test-call   skip test calls with the prompt "Reply with OK"
   --step-model STEP MODEL
                    set one workflow step to a model or harness:model; empty
@@ -75,6 +76,7 @@ model_arg=""
 effort_arg=""
 council_arg=""
 council_write=0
+max_parallel_arg=""
 step_keys=() step_values=()
 test_call=1
 check_test_call=0
@@ -92,13 +94,14 @@ while (($# > 0)); do
       usage
       exit 0
       ;;
-    --harness | --model | --effort | --council-models)
+    --harness | --model | --effort | --council-models | --max-parallel)
       [[ $# -ge 2 && (-n "$2" || "$1" == --council-models) ]] || usage_error "$1 needs a value"
       case "$1" in
         --harness) harness_arg="$2" ;;
         --model) model_arg="$2" write_flags=1 ;;
         --effort) effort_arg="$2" write_flags=1 ;;
         --council-models) council_arg="$2" council_write=1 write_flags=1 ;;
+        --max-parallel) max_parallel_arg="$2" write_flags=1 ;;
       esac
       shift
       ;;
@@ -1101,6 +1104,11 @@ else
     fail "a model name holds only letters, digits, and . _ : / @ [ ] -; nothing was written"
   [[ -z "$effort_arg" || " $REVIEW_EFFORT_LEVELS " == *" $effort_arg "* ]] ||
     fail "--effort takes one of: ${REVIEW_EFFORT_LEVELS}; nothing was written"
+  if [[ -n "$max_parallel_arg" ]]; then
+    if [[ ! "$max_parallel_arg" =~ ^[1-9][0-9]*$ ]] || ((max_parallel_arg < 1 || max_parallel_arg > 16)); then
+      fail "--max-parallel takes an integer from 1 to 16; nothing was written"
+    fi
+  fi
   if ((configured)); then
     partial=1
     current_effort="$(REVIEW_EFFORT='' resolve_review_effort "$DOTENV" 2>/dev/null)"
@@ -1343,6 +1351,7 @@ settings=()
 if [[ "$council_write" == 1 ]]; then
   settings+=("CODE_FINDER_COUNCIL_MODELS=${council//$'\n'/,}")
 fi
+[[ -z "$max_parallel_arg" ]] || settings+=("MAX_PARALLEL=$max_parallel_arg")
 for step_i in "${!step_keys[@]}"; do
   settings+=("${step_keys[$step_i]}=${step_values[$step_i]}")
 done

@@ -17,10 +17,20 @@ export function useTerminalSize() {
   return { columns, rows };
 }
 
-export function Panel({ title, children }: { title: string; children: ReactNode }) {
+export function Panel({
+  title,
+  borderColor = 'gray',
+  titleColor = 'cyan',
+  children,
+}: {
+  title: string;
+  borderColor?: string;
+  titleColor?: string;
+  children: ReactNode;
+}) {
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
-      <Text bold color="cyan" wrap="truncate-end">
+    <Box flexDirection="column" borderStyle="round" borderColor={borderColor} paddingX={1}>
+      <Text bold color={titleColor} wrap="truncate-end">
         {title}
       </Text>
       {children}
@@ -28,21 +38,39 @@ export function Panel({ title, children }: { title: string; children: ReactNode 
   );
 }
 
+export type BadgeColor = 'cyan' | 'green' | 'yellow' | 'gray' | 'magenta' | 'red';
+
+export type MenuItem<Value extends string> = {
+  label: string;
+  value: Value;
+  hint?: string;
+  section?: string;
+  detail?: string;
+  badge?: string;
+  badgeColor?: BadgeColor;
+  current?: boolean;
+};
+
 export function Menu<Value extends string>({
   items,
   onSelect,
   initial = 0,
+  reservedRows = 14,
+  renderFooter,
 }: {
-  items: readonly { label: string; value: Value; hint?: string; section?: string }[];
+  items: readonly MenuItem<Value>[];
   onSelect: (value: NoInfer<Value>) => void;
   initial?: number;
+  reservedRows?: number;
+  renderFooter?: (item: MenuItem<Value>) => ReactNode;
 }) {
   const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
+  const clamped = Math.max(0, Math.min(selected, Math.max(0, items.length - 1)));
   const { rows } = useTerminalSize();
-  const visibleCount = Math.max(3, rows - 14);
+  const visibleCount = Math.max(3, rows - reservedRows);
   let start = Math.max(
     0,
-    Math.min(selected - Math.floor(visibleCount / 2), items.length - visibleCount),
+    Math.min(clamped - Math.floor(visibleCount / 2), items.length - visibleCount),
   );
   let end = Math.min(items.length, start + visibleCount);
   const rowCount = () =>
@@ -56,39 +84,71 @@ export function Menu<Value extends string>({
         0,
       );
   while (rowCount() > visibleCount) {
-    if (end - 1 > selected) end--;
+    if (end - 1 > clamped) end--;
     else start++;
   }
   useInput((input, key) => {
     if (key.upArrow) setSelected((i) => (i - 1 + items.length) % items.length);
     if (key.downArrow) setSelected((i) => (i + 1) % items.length);
-    if (key.return && items[selected]) onSelect(items[selected].value);
+    if (key.return && items[clamped]) onSelect(items[clamped].value);
   });
+  const active = items[clamped];
   return (
     <Box flexDirection="column" marginY={1}>
       {start > 0 && <Text dimColor> ↑ {start} more</Text>}
       {items.slice(start, end).map((item, offset) => {
         const i = start + offset;
+        const isSelected = i === clamped;
+        const suffix = [
+          item.detail ? ` ${item.detail}` : '',
+          item.current ? '  ✓ current' : '',
+          item.badge ? `  [${item.badge}]` : '',
+        ].join('');
         return (
           <Box key={item.value} flexDirection="column">
             {item.section && (offset === 0 || item.section !== items[i - 1]?.section) && (
-              <Text bold color="cyan" wrap="truncate-end">
-                {item.section}
+              <Text bold dimColor wrap="truncate-end">
+                ── {item.section} ──
               </Text>
             )}
-            <Text color={i === selected ? 'cyan' : undefined} wrap="truncate-end">
-              {i === selected ? '› ' : '  '}
-              {item.label}
-            </Text>
+            {isSelected ? (
+              <Text bold inverse color="cyan" wrap="truncate-end">
+                {'› '}
+                {item.label}
+                {suffix}{' '}
+              </Text>
+            ) : (
+              <Text wrap="truncate-end">
+                {'  '}
+                {item.label}
+                {item.detail && <Text dimColor> {item.detail}</Text>}
+                {item.current && (
+                  <Text bold color="green">
+                    {'  ✓ current'}
+                  </Text>
+                )}
+                {item.badge && (
+                  <Text
+                    color={item.badgeColor === 'gray' ? undefined : item.badgeColor}
+                    dimColor={!item.badgeColor || item.badgeColor === 'gray'}
+                  >
+                    {`  [${item.badge}]`}
+                  </Text>
+                )}
+              </Text>
+            )}
           </Box>
         );
       })}
       {end < items.length && <Text dimColor> ↓ {items.length - end} more</Text>}
-      {items[selected]?.hint && (
-        <Text dimColor wrap="truncate-end">
-          {items[selected]?.hint}
-        </Text>
-      )}
+      {active &&
+        (renderFooter ? (
+          renderFooter(active)
+        ) : active.hint ? (
+          <Text dimColor wrap="truncate-end">
+            {active.hint}
+          </Text>
+        ) : null)}
     </Box>
   );
 }

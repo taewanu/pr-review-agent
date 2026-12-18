@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { render, cleanup } from 'ink-testing-library';
 import { useSetup } from '../../core/use-setup.js';
 import { Setup } from '../../screens/setup.js';
+import { SetupNavigation } from '../../screens/setup-navigation.js';
 import { root } from '../../services/backend.js';
 import { readReviewView, writeReviewView } from '../../services/settings.js';
 
@@ -46,6 +47,68 @@ await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
 await unmount();
 
+const setupBack = {
+  summary: 'home',
+  harness: 'summary',
+  effort: 'summary',
+  parallel: 'summary',
+  parallelCustom: 'parallel',
+  model: 'summary',
+  council: 'summary',
+  models: 'picker',
+  confirm: 'summary',
+  saving: 'cancel',
+  done: 'summary',
+  picker: 'summary',
+  stepHarness: 'picker',
+  stepModel: 'picker',
+} satisfies Record<typeof current.screen, 'home' | 'summary' | 'picker' | 'parallel' | 'cancel'>;
+const backHints = {
+  home: 'Esc returns home',
+  summary: 'Esc returns to Workflow and models summary',
+  picker: 'Esc returns to the model picker',
+  parallel: 'Esc returns to Parallel reviews',
+  cancel: 'Esc cancels the operation',
+};
+for (const { screen, editingStep, busy, back } of [
+  ...Object.entries(setupBack).map(([screen, back]) => ({
+    screen: screen as typeof current.screen,
+    editingStep: 'risk-check',
+    busy: screen === 'saving',
+    back,
+  })),
+  { screen: 'models', editingStep: '', busy: false, back: 'summary' },
+  { screen: 'summary', editingStep: '', busy: true, back: 'cancel' },
+  { screen: 'picker', editingStep: 'risk-check', busy: true, back: 'cancel' },
+] as const) {
+  let destination = '';
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(
+      <SetupNavigation
+        setup={{
+          ...current,
+          screen,
+          editingStep,
+          busy,
+          cancel: () => (destination = 'cancel'),
+          setScreen: (target) =>
+            (destination = typeof target === 'function' ? target(screen) : target),
+        }}
+        onBack={() => (destination = 'home')}
+      />,
+    );
+  });
+  assert.ok(view.lastFrame()?.includes(backHints[back]), screen);
+  assert.match(
+    view.lastFrame() ?? '',
+    /You’re in Workflow and models · edit models and the Code Finder council/,
+  );
+  await act(async () => view.stdin.write('\x1b'));
+  assert.equal(destination, back, screen);
+  await unmount();
+}
+
 saveConfig('claude', 'base');
 await mount();
 await act(async () => current.pickStep('risk-check'));
@@ -53,7 +116,7 @@ await act(async () => current.chooseModel('claude:drafted'));
 await unmount();
 writeFileSync(
   join(root, '.env'),
-  readFileSync(join(root, '.env'), 'utf8') + 'SECURITY_FINDER_MODEL=codex:newer\n',
+  readFileSync(join(root, '.env'), 'utf8') + 'SECURITY_FINDER_MODEL=codex:newer\nMAX_PARALLEL=6\n',
 );
 await mount();
 assert.equal(current.settings.steps?.['risk-check'], 'claude:drafted');
@@ -62,8 +125,34 @@ assert.equal(
   'codex:newer',
   'a draft cannot overwrite an unedited step',
 );
-await act(async () => current.pickStep('risk-check'));
-await act(async () => current.chooseModel(''));
+assert.equal(
+  current.settings.maxParallel,
+  '6',
+  'a model-only draft cannot overwrite a newer MAX_PARALLEL in .env',
+);
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+);
+await act(async () => current.save(false));
+assert.doesNotMatch(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--max-parallel/,
+  'saving an unchanged parallel limit must not pass --max-parallel',
+);
+await unmount();
+
+// An invalid saved MAX_PARALLEL cannot silently bypass save validation on model-only edits.
+saveConfig('claude', 'base');
+writeFileSync(join(root, '.env'), readFileSync(join(root, '.env'), 'utf8') + 'MAX_PARALLEL=17\n');
+await mount();
+await act(async () => current.update('model', 'updated'));
+await act(async () => current.save(false));
+assert.equal(current.screen, 'summary');
+assert.match(current.notice, /1 to 16/);
+await act(async () => current.selectMaxParallel('4'));
+await act(async () => current.save(false));
+assert.equal(current.screen, 'done');
 await unmount();
 
 saveConfig('claude', 'newer');
@@ -118,6 +207,25 @@ assert.match(
 assert.equal(drafts().length, 0);
 await unmount();
 
+// Saving a bare council model normalizes its CLI prefix so a later Edit more + CLI switch keeps it.
+saveConfig('codex', 'gpt-base');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+);
+await mount();
+await act(async () => current.update('council', 'bare-council'));
+await act(async () => current.save(false));
+assert.equal(current.settings.council, 'codex:bare-council');
+await act(async () => current.editMore());
+await act(async () => current.selectHarness('claude'));
+await act(async () => current.save(false));
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--council-models\ncodex:bare-council/,
+);
+await unmount();
+
 // Exercise the rendered Ink controls against isolated files and the stub writer.
 saveConfig('codex', 'old-default');
 writeFileSync(
@@ -158,14 +266,19 @@ await act(async () => {
 });
 assert.match(app.lastFrame() ?? '', /Risk Check/);
 assert.match(app.lastFrame() ?? '', /Router.*rules.*no model/);
+assert.match(app.lastFrame() ?? '', /Esc returns home/);
+assert.match(app.lastFrame() ?? '', /You’re in Workflow and models/);
+assert.match(app.lastFrame() ?? '', /Selected:.*Risk Check/);
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Use workflow default/);
+assert.match(app.lastFrame() ?? '', /✓ current/);
 await act(async () => app.stdin.write('\x1b[A'));
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /model for claude/);
 await act(async () => app.stdin.write('chosen-risk'));
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Risk Check.*claude:chosen-risk/);
+assert.match(app.lastFrame() ?? '', /Draft change:.*→.*claude:chosen-risk/);
 await unmount();
 await mount();
 assert.equal(
@@ -173,9 +286,41 @@ assert.equal(
   'claude:chosen-risk',
   'step edits survive unmount',
 );
+await act(async () => current.selectMaxParallel('0'));
+assert.match(current.notice, /1 to 16/);
+await act(async () => current.selectMaxParallel('4'));
+assert.equal(current.settings.maxParallel, '4');
 await act(async () => current.save(false));
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--step-model\nrisk-check\nclaude:chosen-risk/,
 );
+assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--max-parallel\n4/);
+await unmount();
+
+// Waiting state during save shows progress panel, models being tested, and cancels cleanly on Esc.
+saveConfig('claude', 'rendered');
+writeFileSync(join(root, 'bin/setup-model.sh'), '#!/usr/bin/env bash\nsleep 5\n');
+await act(async () => {
+  app = render(<Setup onBack={() => {}} />);
+});
+await act(async () => {
+  Object.defineProperties(app.stdout, {
+    columns: { value: 110, configurable: true },
+    rows: { value: 40, configurable: true },
+  });
+  app.stdout.emit('resize');
+});
+// Move up twice from row 0: wraps to Back, then Save settings…
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Send test calls, then save/);
+// Choose "Send test calls, then save" (second option)
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Testing models & saving to \.env/);
+assert.match(app.lastFrame() ?? '', /claude:rendered/);
+assert.match(app.lastFrame() ?? '', /Esc cancels the operation/);
+await act(async () => app.stdin.write('\x1b'));
 await unmount();

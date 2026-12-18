@@ -1,5 +1,5 @@
 import { agentLabel, type Agent, type Phase, type Review } from './review.js';
-import { type ModelStep, type Settings } from './setup.js';
+import { normalizedMaxParallel, stepModelKeys, type ModelStep, type Settings } from './setup.js';
 
 export type WorkflowStep = {
   id: string;
@@ -130,6 +130,15 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
   ];
 }
 
+export type StepOrigin = 'default' | 'custom' | 'council' | 'unused';
+
+export type SettingChange = {
+  id: string;
+  label: string;
+  before: string;
+  after: string;
+};
+
 export function workflowModelSettings(settings: Settings, defaultModel = '') {
   const steps = workflowSteps(settings, defaultModel);
   const sections = [
@@ -144,10 +153,16 @@ export function workflowModelSettings(settings: Settings, defaultModel = '') {
     { section: 'Intent review · Finder → Verifier', ids: ['intent', 'verifier-intent'] },
     { section: 'Security review · Finder → Verifier', ids: ['security', 'verifier-security'] },
   ];
+  const originFor = (id: string): StepOrigin => {
+    if (id === 'code' || /^code-\d+$/.test(id)) return settings.council ? 'council' : 'default';
+    return settings.steps?.[id as ModelStep] ? 'custom' : 'default';
+  };
   return [
     ...sections.flatMap(({ section, ids }) =>
       ids.flatMap((id) =>
-        steps.filter((step) => step.id === id).map((step) => ({ ...step, section })),
+        steps
+          .filter((step) => step.id === id)
+          .map((step) => ({ ...step, section, origin: originFor(step.id) })),
       ),
     ),
     ...codeModels(settings, defaultModel)
@@ -160,8 +175,75 @@ export function workflowModelSettings(settings: Settings, defaultModel = '') {
         condition:
           'Not run: the router uses only the first two Code Finder models. Edit or remove this entry.',
         editable: true,
+        origin: 'unused' as StepOrigin,
       })),
   ];
+}
+
+export function draftChanges(saved: Settings, draft: Settings, defaultModel = ''): SettingChange[] {
+  const changes: SettingChange[] = [];
+  if (saved.harness !== draft.harness)
+    changes.push({
+      id: 'harness',
+      label: 'Default CLI',
+      before: saved.harness,
+      after: draft.harness,
+    });
+  if (saved.model !== draft.model)
+    changes.push({
+      id: 'model',
+      label: 'Default model',
+      before: saved.model || defaultModel || '(daemon default)',
+      after: draft.model || defaultModel || '(daemon default)',
+    });
+  if (saved.effort !== draft.effort)
+    changes.push({ id: 'effort', label: 'Effort', before: saved.effort, after: draft.effort });
+  const savedParallel = normalizedMaxParallel(saved);
+  const draftParallel = normalizedMaxParallel(draft);
+  if (savedParallel !== draftParallel)
+    changes.push({
+      id: 'parallel',
+      label: 'Parallel reviews',
+      before: savedParallel,
+      after: draftParallel,
+    });
+  if (saved.council !== draft.council)
+    changes.push({
+      id: 'council',
+      label: 'Code Finder council',
+      before: saved.council || '(default)',
+      after: draft.council || '(default)',
+    });
+  for (const step of Object.keys(stepModelKeys) as ModelStep[]) {
+    const before = saved.steps?.[step] ?? '';
+    const after = draft.steps?.[step] ?? '';
+    if (before !== after)
+      changes.push({
+        id: step,
+        label: agentLabel(step),
+        before: before ? modelTarget(before, saved.harness) : '(default)',
+        after: after ? modelTarget(after, draft.harness) : '(default)',
+      });
+  }
+  return changes;
+}
+
+export function stepDraftDiff(
+  saved: Settings,
+  draft: Settings,
+  stepId: string,
+  defaultModel = '',
+): { before: string; after: string } | undefined {
+  const before = workflowModelSettings(saved, defaultModel).find((s) => s.id === stepId)?.model;
+  const after = workflowModelSettings(draft, defaultModel).find((s) => s.id === stepId)?.model;
+  if (before === after) return undefined;
+  return { before: before ?? '(none)', after: after ?? '(removed)' };
+}
+
+export function uniqueEditableModels(
+  steps: readonly { editable: boolean; model: string }[],
+): string[] {
+  return [...new Set(steps.filter((step) => step.editable).map((step) => step.model))];
 }
 
 export function chooseStepModel(

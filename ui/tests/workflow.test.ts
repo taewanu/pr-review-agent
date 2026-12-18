@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import {
   chooseStepModel,
   defaultSettings,
+  draftChanges,
   liveWorkflow,
+  stepDraftDiff,
+  uniqueEditableModels,
   workflowSteps,
   workflowModelSettings,
   currentActivity,
@@ -172,4 +175,46 @@ test('code finders are numbered 1 and 2 when a council is configured, and unnumb
     ],
   };
   assert.equal(currentActivity(running, 5), 'Code Finder 1 · 4s | Code Finder 2 · 3s');
+});
+
+test('step origins and draft diffs distinguish default, custom, council, unused, and edited state', () => {
+  const saved = {
+    ...defaultSettings,
+    harness: 'agy',
+    model: 'gemini-4-neon',
+    effort: 'high',
+    maxParallel: '1',
+    council: 'agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol',
+    steps: { security: 'claude:opus' },
+  };
+  const steps = workflowModelSettings(saved);
+  assert.equal(steps.find((s) => s.id === 'risk-check')?.origin, 'default');
+  assert.equal(steps.find((s) => s.id === 'code')?.origin, 'council');
+  assert.equal(steps.find((s) => s.id === 'code-2')?.origin, 'council');
+  assert.equal(steps.find((s) => s.id === 'code-3')?.origin, 'unused');
+  assert.equal(steps.find((s) => s.id === 'security')?.origin, 'custom');
+  assert.deepEqual(draftChanges(saved, saved), []);
+  assert.equal(stepDraftDiff(saved, saved, 'risk-check'), undefined);
+
+  const edited = {
+    ...chooseStepModel(saved, 'risk-check', 'codex:fast'),
+    effort: 'medium',
+    maxParallel: '4',
+  };
+  const changes = draftChanges(saved, edited);
+  assert.deepEqual(
+    changes.map((c) => c.id),
+    ['effort', 'parallel', 'risk-check'],
+  );
+  assert.deepEqual(stepDraftDiff(saved, edited, 'risk-check'), {
+    before: 'agy:gemini-4-neon',
+    after: 'codex:fast',
+  });
+  assert.deepEqual(uniqueEditableModels(workflowModelSettings(edited)), [
+    'codex:fast',
+    'agy:gemini-4-neon',
+    'agy:claude-opus-5-5',
+    'claude:opus',
+    'codex:gpt-6.2-sol',
+  ]);
 });

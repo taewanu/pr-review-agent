@@ -16,7 +16,8 @@ The demo is an explicitly labeled replay of three concurrent PRs through the sam
 state reducer as live reviews. It never starts a daemon, calls a provider, accesses GitHub, or changes
 settings. Example model names and usage are illustrative, not model recommendations.
 
-Run `npm start` for the home screen or `npm start -- setup` for setup prompts.
+Run `npm start` for the home screen or `npm start -- setup` to open
+**Workflow and models** directly.
 Use an interactive terminal; redirected stdin/stdout prints an actionable error.
 Scripts and automation can keep using the existing bash entry points without Node.js.
 `npm run build` also creates a runnable entry point at `ui/dist/cli.js`.
@@ -45,8 +46,9 @@ starting the TUI. The TUI does not install or sign in to providers for you.
 | `l` in a review | Toggle bounded daemon output. Failures open it automatically. |
 | `v` in a review | Switch between the workflow diagram and detailed list. The last choice is remembered. |
 | Esc in a workflow with multiple PRs | Return to the PR overview without stopping reviews. |
-| `q` / Esc in the PR overview or a single-PR workflow | Stop the TUI-owned process group, then return home. (`q` also works from a multi-PR workflow.) |
-| Esc in setup | Back to the summary/home; cancel an active operation. |
+| `q` in a review, or Esc in the overview or a single-PR workflow | Stop the TUI-owned process group, then return home. Choose **Workflow and models** there to change models or the Code Finder council. |
+| Esc in a home prompt | Return home. |
+| Esc in **Workflow and models** | Return to the model picker, summary, or home, depending on the screen; cancel an active operation. |
 | Ctrl+U in a text field | Clear the field. Backspace edits from the end. |
 | Ctrl+C | Stop owned processes and exit. |
 
