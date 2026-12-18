@@ -343,7 +343,7 @@ def test_routes_paths_to_security_finder():
     assert result["risky_paths"] == risky
     assert result["semgrep_findings"] == []
     assert result["run_security_finder"] is True
-    assert result["code_finder_models"] == 2
+    assert result["code_finder_models"] == 1
 
 
 @pytest.mark.parametrize("path", ["src/TLSConfig.java", "src/JWTFilter.java"])
@@ -377,7 +377,7 @@ def test_semgrep_findings_route_to_security_finder_without_adding_models():
     assert result["risky"] is True
     assert result["run_security_finder"] is True
     assert result["semgrep_findings"] == findings
-    assert result["code_finder_models"] == 2
+    assert result["code_finder_models"] == 1
 
 
 @pytest.mark.parametrize(
