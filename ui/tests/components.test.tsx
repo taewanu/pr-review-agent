@@ -234,6 +234,33 @@ test('terminal dimensions react to resize without keyboard input and release lis
   assert.equal(app.stdout.listenerCount('resize'), 0);
 });
 
+test('a routed review with output open keeps navigation in an 80×16 viewport', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  const rows = 16;
+  const routeIndex = demoEvents(0).findIndex(({ event }) => event === 'route');
+  await act(async () => {
+    Object.defineProperties(app.stdout, {
+      columns: { value: 80, configurable: true },
+      rows: { value: rows, configurable: true },
+    });
+    app.stdout.emit('resize');
+    t.mock.timers.tick(600 * (routeIndex + 1));
+  });
+  const wasDiagram = !app.lastFrame()?.includes('Workflow · list');
+  if (wasDiagram) await press(app, 'v');
+  await press(app, 'l');
+  const frame = app.lastFrame() ?? '';
+  if (wasDiagram) await press(app, 'v');
+  assert.match(frame, /Router: code · risky · 2 Code Finder/);
+  assert.match(frame, /Workflow · list/);
+  const viewport = frame.split('\n').slice(-rows).join('\n');
+  assert.match(viewport, /Daemon output/);
+  assert.match(viewport, /q\/Esc stops the review and returns home/);
+  assert.match(viewport, /Home → Workflow and models to edit models and the Code Finder council/);
+  assert.match(viewport, /Open directly: npm start -- setup/);
+});
+
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);

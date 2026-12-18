@@ -73,15 +73,6 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       <Text wrap="truncate-end">
         {status} · {state.reviews.filter((r) => r.status === 'running').length} active reviews
       </Text>
-      <NavigationHints
-        back={
-          stopping
-            ? 'Returning home once the review stops…'
-            : 'q/Esc stops the review and returns home.'
-        }
-        settings="via-home"
-        showSetupCommand
-      />
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
       >
@@ -179,6 +170,15 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       <Text dimColor wrap="truncate-end">
         {viewNotice || 'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · Ctrl+C quit'}
       </Text>
+      <NavigationHints
+        back={
+          stopping
+            ? 'Returning home once the review stops…'
+            : 'q/Esc stops the review and returns home.'
+        }
+        settings="via-home"
+        showSetupCommand
+      />
     </Box>
   );
 }
