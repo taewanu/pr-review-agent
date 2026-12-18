@@ -1,15 +1,16 @@
 import React, { act } from 'react';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 import { cleanup, render } from 'ink-testing-library';
 import { BANNER_FRAME_COUNT, BANNER_INTERVAL_MS } from '../components/banner.js';
 import { Menu, Field, useTerminalSize } from '../components/primitives.js';
-import { Text } from 'ink';
+import { Box, Text } from 'ink';
 import { Home } from '../screens/home.js';
 import { Dashboard, DashboardView } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
-import { demoEvents } from '../domain/demo.js';
+import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
 import { emptyState, reduceEvent } from '../domain/review.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -186,9 +187,14 @@ test('dashboard navigation stays visible before, during, and after a review', as
   t.mock.timers.enable({ apis: ['setInterval'] });
   const onBack = t.mock.fn();
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={onBack} />);
-  const checkHints = () => {
+  const checkHints = (multiple = false) => {
     const frame = app.lastFrame() ?? '';
-    assert.match(frame, /q\/Esc stops the review and returns home/);
+    assert.match(
+      frame,
+      multiple
+        ? /Esc returns to pull requests\. q stops reviews and returns home/
+        : /q\/Esc stops the review and returns home/,
+    );
     assert.match(frame, /Home → Workflow and models to edit models and the Code Finder council/);
     assert.match(frame, /Open directly: npm start -- setup/);
   };
@@ -203,9 +209,10 @@ test('dashboard navigation stays visible before, during, and after a review', as
   await press(app, 'v');
   checkHints();
   await press(app, 'v');
-  await act(async () => t.mock.timers.tick(600 * demoEvents(0).length));
+  await act(async () => t.mock.timers.tick(demoIntervalMs * concurrentDemoFrames(0).length));
+  await press(app, '\r');
   assert.match(app.lastFrame() ?? '', /Stopped · exit 0/);
-  checkHints();
+  checkHints(true);
   await press(app, 'q');
   assert.equal(onBack.mock.callCount(), 1);
   await act(async () => app.unmount());
@@ -240,6 +247,7 @@ test('short dashboard viewports keep review activity and navigation visible', as
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
   const routeIndex = demoEvents(0).findIndex(({ event }) => event === 'route');
   await act(async () => t.mock.timers.tick(600 * (routeIndex + 1)));
+  await press(app, '\r');
   const originalView = app.lastFrame()?.includes('Workflow · list') ? 'list' : 'diagram';
   for (const view of ['list', 'diagram'] as const) {
     if (!app.lastFrame()?.includes(`Workflow · ${view}`)) await press(app, 'v');
@@ -259,7 +267,7 @@ test('short dashboard viewports keep review activity and navigation visible', as
         assert.match(viewport, /Now: Preparing next step/, context);
         assert.ok(viewport.includes(`Workflow · ${view}`), context);
         assert.equal(viewport.includes('Daemon output'), showLogs, context);
-        assert.match(viewport, /q\/Esc.*home/i, context);
+        assert.match(viewport, /Esc PRs · q stop → home/i, context);
         assert.match(viewport, /Workflow and models/, context);
       }
     }
@@ -284,7 +292,7 @@ test('dashboard retains the polling error and failure summary when output has ro
         stop: async () => {},
         steps: workflowSteps(defaultSettings),
         view: 'list',
-        toggleView: () => {},
+        changeView: () => {},
         viewNotice: '',
       }}
     />,
@@ -377,5 +385,79 @@ test('dashboard never presents partial reported costs as the full review cost', 
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
   await act(async () => t.mock.timers.tick(600 * demoEvents(0).length));
+  await press(app, '\r');
   assert.match(app.lastFrame() ?? '', /Tokens 68,140 · Cost unknown \(\$0\.362 reported\)/);
+});
+
+test('overview opens the selected PR diagram and Escape returns without stopping the replay', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let backs = 0;
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => backs++} />);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  let frame = app.lastFrame() ?? '';
+  assert.match(frame, /3 active reviews/);
+  assert.match(frame, /Pull request\s+Stage\s+Elapsed\s+Tokens/);
+  assert.match(frame, /example\/payments#42\s+Finders\s+\d+s\s+840/);
+  assert.match(frame, /example\/web#108\s+Preparing next step\s+\d+s\s+630/);
+  assert.match(frame, /example\/platform#7\s+Checkout PR commit\s+\d+s\s+—/);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  frame = app.lastFrame() ?? '';
+  assert.match(frame, /example\/web#108\s+·\s+running/);
+  assert.match(frame, /Workflow · diagram/);
+  await press(app, '\x1b[C');
+  assert.match(app.lastFrame() ?? '', /example\/platform#7\s+·\s+running/);
+  await press(app, '\x1b');
+  assert.match(app.lastFrame() ?? '', /› example\/platform#7/);
+  assert.equal(backs, 0);
+  await act(async () => t.mock.timers.tick(concurrentDemoFrames(0).length * demoIntervalMs));
+  assert.match(app.lastFrame() ?? '', /0 active reviews/);
+  assert.match(app.lastFrame() ?? '', /› example\/platform#7\s+done/);
+  await press(app, 'q');
+  assert.equal(backs, 1);
+});
+
+test('review overview fits inside the terminal after shrinking width and height', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(
+    <Box flexDirection="column" paddingX={1}>
+      <Box marginY={1}>
+        <Text>pr-review-agent / local review TUI</Text>
+      </Box>
+      <Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />
+    </Box>,
+  );
+  const resize = async (columns: number, rows: number) => {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: columns, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+  };
+  await resize(124, 39);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  for (const logs of [false, true]) {
+    if (logs) await press(app, 'l');
+    for (const [columns, rows] of [
+      [54, 39],
+      [36, 14],
+      [36, 12],
+      [24, 10],
+    ]) {
+      await resize(columns, rows);
+      const frame = stripVTControlCharacters(app.lastFrame() ?? '');
+      const lines = frame.split('\n');
+      assert.match(frame, /Pull requests/);
+      assert.match(frame, /› e\S*/, `${columns}×${rows}: selected PR label`);
+      if (logs && rows >= 12) {
+        assert.match(frame, /Daemon output/, `${columns}×${rows}`);
+        assert.match(frame, /No daemon output yet\./);
+      }
+      assert.ok(lines.length <= rows, `${columns}×${rows}: ${lines.length} rows`);
+      for (const line of lines)
+        assert.ok(line.length <= columns, `${columns}×${rows}: ${line.length} columns: ${line}`);
+    }
+  }
 });

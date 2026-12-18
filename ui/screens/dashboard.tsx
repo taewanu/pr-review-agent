@@ -4,6 +4,8 @@ import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
 import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
 import { costSummary } from '../domain/review.js';
+import { latestPerPullRequest, reviewPage } from '../domain/review-list.js';
+import { ReviewList } from './review-list.js';
 import { diagramRows } from './workflow-diagram.js';
 import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 
@@ -20,31 +22,59 @@ export function DashboardView({
   onBack: () => void;
   dashboard: ReturnType<typeof useDashboard>;
 }) {
-  const { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice } =
+  const { state, logs, exitCode, now, stopping, stop, steps, view, changeView, viewNotice } =
     dashboard;
-  const [index, setIndex] = useState(0);
+  const [selectedLabel, setSelectedLabel] = useState<string>();
+  const [openedId, setOpenedId] = useState<string>();
   const [showLogs, setShowLogs] = useState(false);
   const [offset, setOffset] = useState(0);
   const terminal = useTerminalSize();
+  const reviews = latestPerPullRequest(state.reviews);
+  const opened = state.reviews.find((review) => review.id === openedId);
+  const showReviewList = reviews.length > 1 && !opened;
+  const { index: selectedIndex } = reviewPage(reviews, selectedLabel, 1);
+  const review = opened ?? reviews[0];
+  const index = review ? state.reviews.indexOf(review) : 0;
   useInput((input, key) => {
-    if ((input === 'q' || key.escape) && !stopping) void stop().then(onBack);
+    if (stopping) return;
+    if (input === 'q' || key.escape) {
+      if (key.escape && !showReviewList && reviews.length > 1) {
+        setSelectedLabel(review?.label);
+        setOpenedId(undefined);
+      } else void stop().then(onBack);
+      return;
+    }
     if (input === 'l') setShowLogs((s) => !s);
+    if (showReviewList) {
+      const direction = key.downArrow ? 1 : key.upArrow ? -1 : 0;
+      if (direction) {
+        setSelectedLabel((label) => {
+          const { index } = reviewPage(reviews, label, 1);
+          return reviews[Math.max(0, Math.min(index + direction, reviews.length - 1))].label;
+        });
+      }
+      if (key.return) {
+        setOpenedId(reviews[selectedIndex].id);
+        setOffset(0);
+        changeView('diagram', false);
+      }
+      return;
+    }
     if (input === 'v') {
-      toggleView();
+      changeView(view === 'diagram' ? 'list' : 'diagram', true);
       setOffset(0);
     }
-    if (key.rightArrow) {
-      setIndex((i) => Math.min(i + 1, state.reviews.length - 1));
-      setOffset(0);
-    }
-    if (key.leftArrow) {
-      setIndex((i) => Math.max(0, i - 1));
+    if (state.reviews.length && (key.rightArrow || key.leftArrow)) {
+      const next = Math.max(
+        0,
+        Math.min(index + (key.rightArrow ? 1 : -1), state.reviews.length - 1),
+      );
+      if (next !== index) setOpenedId(state.reviews[next].id);
       setOffset(0);
     }
     if (key.downArrow) setOffset((i) => Math.min(i + 1, maxOffset));
     if (key.upArrow) setOffset((i) => Math.max(0, Math.min(i, maxOffset) - 1));
   });
-  const review = state.reviews[Math.max(0, Math.min(index, state.reviews.length - 1))];
   const route = review?.route;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
   const canSwitchReviews = state.reviews.length > 1;
@@ -85,15 +115,19 @@ export function DashboardView({
     : exitCode === undefined
       ? 'Running'
       : `Stopped · exit ${exitCode}`;
-  const shortBack = stopping ? 'Returning home…' : 'q/Esc stop → home';
+  const shortBack = stopping
+    ? 'Returning home…'
+    : reviews.length > 1
+      ? 'Esc PRs · q stop → home'
+      : 'q/Esc stop → home';
   const shortControls = 'v view · l logs · ↑↓ scroll';
   const logLines = output.map((line, i) => (
     <Text key={i} wrap="truncate-end">
       {line}
     </Text>
   ));
-  return (
-    <Box flexDirection="column">
+  const header = (
+    <>
       <Text bold color="cyan" wrap="truncate-end">
         {mode.kind === 'demo'
           ? 'DEMO · no network calls, no settings changed'
@@ -102,13 +136,46 @@ export function DashboardView({
             : mode.dryRun
               ? 'Dry run · no review posted'
               : 'Live review · posts to GitHub'}
-        {compact && ` · ${status}`}
+        {!showReviewList && compact && ` · ${status}`}
       </Text>
-      {!compact && (
+      {(showReviewList || !compact) && (
         <Text wrap="truncate-end">
-          {status} · {state.reviews.filter((r) => r.status === 'running').length} active reviews
+          {status} · {reviews.filter((r) => r.status === 'running').length} active reviews
         </Text>
       )}
+    </>
+  );
+  const listOutput = (
+    <Panel title="Daemon output">
+      {!logs.length && (
+        <Text dimColor wrap="truncate-end">
+          No daemon output yet.
+        </Text>
+      )}
+      {logLines}
+    </Panel>
+  );
+  if (showReviewList) {
+    const height = Math.max(0, terminal.rows - appRows);
+    const outputRows = Math.max(1, output.length);
+    const logHeight = displayLogs && height >= outputRows + 7 ? outputRows + 3 : 0;
+    return (
+      <Box flexDirection="column" height={height < 2 ? height : undefined} overflow="hidden">
+        {header}
+        <ReviewList
+          reviews={reviews}
+          selectedLabel={selectedLabel}
+          now={now}
+          columns={Math.max(0, terminal.columns - 2)}
+          height={Math.max(0, height - 2 - logHeight)}
+        />
+        {logHeight > 0 && listOutput}
+      </Box>
+    );
+  }
+  return (
+    <Box flexDirection="column">
+      {header}
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
       >
@@ -196,8 +263,8 @@ export function DashboardView({
       )}
       {canSwitchReviews && (
         <Text dimColor wrap="truncate-end">
-          Review {Math.max(0, Math.min(index, state.reviews.length - 1)) + 1}/{state.reviews.length}{' '}
-          · ←→ switch
+          Review {index + 1}/{state.reviews.length} · ←→ switch
+          {reviews.length > 1 && ' · Esc pull requests'}
         </Text>
       )}
       {displayLogs &&
@@ -234,7 +301,9 @@ export function DashboardView({
             back={
               stopping
                 ? 'Returning home once the review stops…'
-                : 'q/Esc stops the review and returns home.'
+                : reviews.length > 1
+                  ? 'Esc returns to pull requests. q stops reviews and returns home.'
+                  : 'q/Esc stops the review and returns home.'
             }
             settings="via-home"
             showSetupCommand
