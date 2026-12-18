@@ -1,8 +1,14 @@
 import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
-import { Banner } from '../components/banner.js';
-import { Field, Menu, Panel } from '../components/primitives.js';
+import {
+  BANNER_FRAME_COUNT,
+  BANNER_INTERVAL_MS,
+  Banner,
+  bannerFits,
+} from '../components/banner.js';
+import { Field, Menu, Panel, useTerminalSize } from '../components/primitives.js';
 import type { ReviewMode } from '../core/use-dashboard.js';
+import { useFrame } from '../core/use-frame.js';
 
 export function Home({
   onRun,
@@ -16,6 +22,8 @@ export function Home({
   const [screen, setScreen] = useState<'menu' | 'watch' | 'review' | 'confirm'>('menu');
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
+  const { columns, rows } = useTerminalSize();
+  const bannerFrame = useFrame(BANNER_FRAME_COUNT, BANNER_INTERVAL_MS, bannerFits(columns, rows));
   useInput((input, key) => {
     if (key.escape) {
       setScreen('menu');
@@ -24,7 +32,7 @@ export function Home({
   });
   return (
     <Box flexDirection="column">
-      <Banner />
+      <Banner frame={bannerFrame} />
       <Panel title="Reviews from your machine">
         <Text>Follow the router, Finders, and Verifiers as they run.</Text>
         <Text dimColor>React + Ink interface · your existing Python/bash review engine</Text>
