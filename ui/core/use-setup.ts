@@ -34,11 +34,13 @@ import {
   normalizedMaxParallel,
   parseMaxParallel,
   saveArguments,
+  type CatalogModel,
   type Effort,
   type Harness,
   type Settings,
   type ModelStep,
 } from '../domain/setup.js';
+import { useModelCatalogs } from './use-model-catalogs.js';
 
 export type SetupScreen =
   | 'summary'
@@ -59,6 +61,10 @@ export type SetupScreen =
 
 export type BusyOperation =
   { kind: 'saving'; probe: boolean; models: string[] } | { kind: 'discover'; harness: string };
+
+const noAlternative = 'No other model to cycle to — press Enter to pick or enter a model.';
+const waitingForCatalog =
+  'Still discovering CLI models in the background. Try ←→ again shortly, or press Enter to edit.';
 
 export function useSetup() {
   const [configuration] = useState(() => {
@@ -93,7 +99,7 @@ export function useSetup() {
         ? 'Resumed unsaved draft. Nothing has been written to .env yet.'
         : 'Changes stay in a draft until you save.'),
   );
-  const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
+  const [models, setModels] = useState<CatalogModel[]>([]);
   const [rememberedModels, setRememberedModels] = useState<string[]>([]);
   const [editingStep, setEditingStep] = useState('');
   const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
@@ -106,6 +112,12 @@ export function useSetup() {
 
   const busy = busyOperation !== undefined;
   const changes = draftChanges(savedSettings, settings, configuration.defaultModel);
+  const steps = workflowModelSettings(settings, configuration.defaultModel);
+  const catalogs = useModelCatalogs([
+    settings.harness,
+    pickerHarness,
+    ...uniqueEditableModels(steps).map((model) => model.split(':')[0]),
+  ]);
 
   useEffect(() => {
     if (!busyOperation) return;
@@ -178,7 +190,6 @@ export function useSetup() {
         : 'Code Finder council updated in draft. Save settings to apply.',
     );
   };
-  const steps = workflowModelSettings(settings, configuration.defaultModel);
   const pickStep = (id: string) => {
     const step = steps.find((step) => step.id === id);
     if (!step?.editable) {
@@ -307,7 +318,7 @@ export function useSetup() {
     const active = uniqueEditableModels(steps).filter((model) => !model.includes('('));
     const merged = [...new Set([...rememberedModels, ...active])];
     if (merged.length !== rememberedModels.length) setRememberedModels(merged);
-    return merged;
+    return [...merged, ...catalogs.models.map((model) => model.value)];
   };
   const cycleSummaryItem = (id: string, delta: -1 | 1) => {
     if (id === 'effort') {
@@ -337,9 +348,7 @@ export function useSetup() {
     );
     if (!result.changed) {
       if (steps.some((step) => step.id === id && step.editable)) {
-        setNotice(
-          'Only 1 model available to cycle here — press Enter to choose another CLI or discover models.',
-        );
+        setNotice(catalogs.loading ? waitingForCatalog : noAlternative);
       }
       return;
     }
@@ -361,9 +370,7 @@ export function useSetup() {
       extraModels,
     ).filter((model) => !otherMembers.has(model));
     if (ring.length < 2) {
-      setNotice(
-        'No other distinct model available to cycle — press Enter to pick or discover another model.',
-      );
+      setNotice(catalogs.loading ? waitingForCatalog : noAlternative);
       return;
     }
     const idx = ring.indexOf(current);
@@ -373,8 +380,7 @@ export function useSetup() {
     setCouncilIndex(index);
     setNotice(`Council member #${index + 1} set to ${next} in draft. Save settings to apply.`);
   };
-  const begin = (op: BusyOperation) => {
-    const controller = new AbortController();
+  const begin = (op: BusyOperation, controller = new AbortController()) => {
     operation.current = controller;
     setBusyElapsed(0);
     setBusyOperation(op);
@@ -387,36 +393,23 @@ export function useSetup() {
   };
   const discover = async (step = editingStep) => {
     const harness = step ? pickerHarness : settings.harness;
-    const controller = begin({ kind: 'discover', harness });
+    const { controller, result } = catalogs.discover(harness);
+    begin({ kind: 'discover', harness }, controller);
     setNotice(`Asking ${harness} for its available models…`);
-    const result = await capture(
-      'bin/setup-model.sh',
-      ['--list-models', '--harness', harness],
-      controller.signal,
-    );
+    const catalog = await result;
     end();
     if (controller.signal.aborted) {
       setNotice('Model discovery cancelled.');
       setScreen('summary');
       return;
     }
-    if (result.code !== 0) {
-      setNotice(clean(result.output) || 'Could not list models. Enter a model name instead.');
+    if ('error' in catalog) {
+      setNotice(clean(catalog.error) || 'Could not list models. Enter a model name instead.');
       setScreen(step ? 'stepModel' : 'model');
       return;
     }
-    const options = result.output
-      .trim()
-      .split('\n')
-      .map((line) => line.split('\t'))
-      .filter(([name]) => /^[\w][\w./:-]*$/.test(name))
-      .map(([name, efforts]) => ({ label: name, value: name, hint: efforts }));
+    const { options } = catalog;
     setModels(options);
-    if (options.length) {
-      setRememberedModels((prev) => [
-        ...new Set([...prev, ...options.map((option) => `${harness}:${option.value}`)]),
-      ]);
-    }
     setScreen(options.length ? 'models' : step ? 'stepModel' : 'model');
     setNotice('Choose a model, or Esc to go back.');
   };
@@ -491,9 +484,14 @@ export function useSetup() {
     changes,
     screen,
     setScreen,
-    notice,
+    notice:
+      notice === waitingForCatalog && !catalogs.loading
+        ? 'Press ←→ to try cycling again, or Enter to pick or enter a model.'
+        : notice,
     setNotice,
     models,
+    catalogModels: catalogs.models,
+    catalogLoading: catalogs.loading,
     busy,
     busyOperation,
     busyElapsed,

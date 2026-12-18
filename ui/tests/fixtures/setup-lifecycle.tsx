@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { render, cleanup } from 'ink-testing-library';
 import { useSetup } from '../../core/use-setup.js';
 import { Setup } from '../../screens/setup.js';
 import { SetupNavigation } from '../../screens/setup-navigation.js';
 import { root } from '../../services/backend.js';
-import { readReviewView, writeReviewView } from '../../services/settings.js';
+import { clearDraft, readReviewView, writeReviewView } from '../../services/settings.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let current!: ReturnType<typeof useSetup>;
@@ -23,6 +24,11 @@ async function mount() {
 }
 async function unmount() {
   await act(async () => cleanup());
+}
+async function waitFor(check: () => boolean) {
+  const deadline = Date.now() + 3000;
+  while (!check() && Date.now() < deadline) await act(async () => delay(10));
+  assert.ok(check(), 'expected catalog state did not arrive');
 }
 const stateDir = join(homedir(), '.pr-review-agent');
 const drafts = () =>
@@ -139,7 +145,7 @@ assert.equal(
 );
 writeFileSync(
   join(root, 'bin/setup-model.sh'),
-  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+  '#!/usr/bin/env bash\n[[ "$1" == --list-models ]] || printf "%s\\n" "$@" > save-argv.txt\n',
 );
 await act(async () => current.save(false));
 assert.doesNotMatch(
@@ -183,7 +189,7 @@ writeFileSync(
 );
 writeFileSync(
   join(root, 'bin/setup-model.sh'),
-  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+  '#!/usr/bin/env bash\n[[ "$1" == --list-models ]] || printf "%s\\n" "$@" > save-argv.txt\n',
 );
 await mount();
 assert.match(current.notice, /invalid/);
@@ -218,7 +224,7 @@ await unmount();
 saveConfig('codex', 'gpt-base');
 writeFileSync(
   join(root, 'bin/setup-model.sh'),
-  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+  '#!/usr/bin/env bash\n[[ "$1" == --list-models ]] || printf "%s\\n" "$@" > save-argv.txt\n',
 );
 await mount();
 await act(async () => current.update('council', 'bare-council'));
@@ -336,7 +342,7 @@ await unmount();
 saveConfig('agy', 'gemini-4-neon');
 writeFileSync(
   join(root, 'bin/setup-model.sh'),
-  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+  '#!/usr/bin/env bash\n[[ "$1" == --list-models ]] || printf "%s\\n" "$@" > save-argv.txt\n',
 );
 await mount();
 await act(async () => current.startAddCouncilMember());
@@ -378,6 +384,119 @@ await act(async () => current.cycleSummaryItem('risk-check', 1));
 await act(async () => current.save(false));
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--council-models\n\n/);
 await unmount();
+
+saveConfig('codex', 'old-default');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  `#!/usr/bin/env bash
+[[ "$1" == --list-models ]] || exit 0
+printf '%s\\n' "$3" >> catalog-queries
+trap 'touch "$3-cancelled"; exit 143' TERM
+for ((i=0; i<120; i++)); do
+  [[ -e "$3-ready" ]] && break
+  sleep 0.05
+done
+if [[ "$3" == agy ]]; then
+  printf 'Antigravity is not available\\n' >&2
+  exit 1
+fi
+printf 'old-default\\thigh\\nnew-model\\tlow,high\\nthird-model\\tmedium\\n'
+`,
+);
+const queries = () =>
+  existsSync(join(root, 'catalog-queries'))
+    ? readFileSync(join(root, 'catalog-queries'), 'utf8').trim().split('\n')
+    : [];
+await mount();
+await waitFor(() => queries().includes('codex'));
+assert.equal(current.screen, 'summary');
+assert.equal(current.busy, false, 'background discovery must keep controls available');
+assert.equal(current.notice, 'Changes stay in a draft until you save.');
+await act(async () => current.cycleSummaryItem('code', 1));
+assert.match(current.notice, /discovering CLI models in the background/);
+assert.equal(drafts().length, 0);
+await act(async () => current.pickStep('code'));
+await act(async () => current.selectPickerHarness('agy'));
+await waitFor(() => queries().includes('agy'));
+await act(async () => current.selectPickerHarness('codex'));
+await act(async () => current.selectPickerHarness('agy'));
+writeFileSync(join(root, 'codex-ready'), '');
+await waitFor(() => current.catalogModels.some(({ value }) => value === 'codex:new-model'));
+for (const [direction, expected] of [
+  [1, 'codex:new-model'],
+  [1, 'codex:third-model'],
+  [1, ''],
+  [-1, 'codex:third-model'],
+] as const) {
+  await act(async () => current.cycleSummaryItem('code', direction));
+  assert.equal(current.settings.council, expected);
+}
+await act(async () => current.update('council', 'codex:old-default,codex:new-model'));
+await act(async () => current.cycleCouncilSlot(0, 1));
+assert.equal(current.settings.council, 'codex:third-model,codex:new-model');
+const priorNotice = current.notice;
+writeFileSync(join(root, 'agy-ready'), '');
+await waitFor(() => !current.catalogLoading);
+assert.equal(current.notice, priorNotice, 'background failures cannot replace edit notices');
+assert.ok(current.catalogModels.every(({ value }) => value.startsWith('codex:')));
+await act(async () => current.selectHarness('agy'));
+await act(async () => current.selectHarness('codex'));
+assert.equal(current.catalogLoading, false, 'returning to a tried CLI must not re-query it');
+assert.deepEqual(queries(), ['codex', 'agy']);
+await unmount();
+clearDraft();
+
+// Open with both catalog CLIs in the council, then pick a discovered option using the keyboard.
+saveConfig('claude', 'base');
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8').replace(
+    'CODE_FINDER_COUNCIL_MODELS=',
+    'CODE_FINDER_COUNCIL_MODELS=codex:old-default,agy:configured',
+  ),
+);
+await act(async () => {
+  app = render(<Setup onBack={() => {}} />);
+  Object.defineProperties(app.stdout, {
+    columns: { value: 110, configurable: true },
+    rows: { value: 40, configurable: true },
+  });
+  app.stdout.emit('resize');
+});
+await waitFor(() => queries().length === 4);
+assert.deepEqual(queries().slice(2).sort(), ['agy', 'codex']);
+await act(async () => app.stdin.write('\r'));
+await waitFor(() => app.lastFrame()?.includes('codex:new-model') ?? false);
+assert.match(app.lastFrame() ?? '', /CLI models/);
+assert.match(app.lastFrame() ?? '', /codex:new-model/);
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Draft change:.*→.*codex:third-model/);
+await unmount();
+clearDraft();
+
+saveConfig('codex', 'old-default');
+await mount();
+await act(async () => current.selectHarness('agy'));
+await waitFor(() => !current.catalogLoading);
+assert.equal(current.settings.harness, 'agy');
+assert.ok(queries().slice(4).includes('agy'), 'changing the default CLI triggers discovery');
+await unmount();
+clearDraft();
+
+saveConfig('codex', 'old-default');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  `#!/usr/bin/env bash
+trap 'touch catalog-cancelled; exit 143' TERM
+touch catalog-started
+sleep 5
+`,
+);
+await mount();
+await waitFor(() => existsSync(join(root, 'catalog-started')));
+await unmount();
+await waitFor(() => existsSync(join(root, 'catalog-cancelled')));
 
 // Rendered Ink council editor shows slots, active/unused badges, and member actions,
 // and ←/→ cycles models directly on the Workflow & models screen and in the council list.

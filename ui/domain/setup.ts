@@ -29,9 +29,21 @@ export const maxParallelMax = 16;
 export const maxParallelPresets = ['1', '2', '3', '4', '6', '8', '12', '16'] as const;
 export type Harness = (typeof harnesses)[number];
 export type Effort = (typeof efforts)[number];
+export type CatalogModel = { label: string; value: string; hint?: string };
 
 export const isHarness = (value: string): value is Harness =>
   harnesses.some((harness) => harness === value);
+
+export function parseModelCatalog(output: string): CatalogModel[] {
+  const models = new Map<string, CatalogModel>();
+  for (const line of output.split(/\r?\n/)) {
+    const [name, levels] = line.split('\t');
+    if (!/^[\w][\w./:-]*$/.test(name) || models.has(name)) continue;
+    const hint = levels?.split(',').filter((level) => efforts.some((effort) => effort === level));
+    models.set(name, { label: name, value: name, hint: hint?.length ? hint.join(',') : undefined });
+  }
+  return [...models.values()];
+}
 
 export function parseMaxParallel(value: string): string | undefined {
   const trimmed = value.trim();
