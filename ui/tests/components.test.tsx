@@ -522,9 +522,16 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
     <ReviewRail reviews={entries} index={index} columns={columns} steps={steps} />
   );
   const app = await mount(view(60, 0));
+  const renderAt = async (columns: number, index: number, entries = reviews) => {
+    await act(async () => {
+      Object.defineProperty(app.stdout, 'columns', { value: columns, configurable: true });
+      app.stdout.emit('resize');
+      app.rerender(view(columns, index, entries));
+    });
+  };
   for (const columns of [14, 34, 58, 78, 98]) {
     for (let index = 0; index < reviews.length; index++) {
-      await act(async () => app.rerender(view(columns, index)));
+      await renderAt(columns, index);
       const line = stripVTControlCharacters(app.lastFrame() ?? '');
       assert.match(line, /^←.* →$/);
       assert.ok(line.length <= columns, line);
@@ -538,12 +545,25 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
       }
     }
   }
-  await act(async () => app.rerender(view(98, 1, demos.reviews)));
-  assert.match(app.lastFrame() ?? '', /payments#42 · Finders/);
-  await act(async () => app.rerender(view(58, 1, demos.reviews)));
-  const compact = app.lastFrame() ?? '';
-  assert.match(compact, /payments#42 \d+%.*web#108 \d+%.*platform#7 \d+%/);
-  assert.doesNotMatch(compact, /Finders/);
+  for (const index of [0, 1, 2]) {
+    await renderAt(116, index, demos.reviews);
+    assert.equal(
+      stripVTControlCharacters(app.lastFrame() ?? ''),
+      '← ● payments#42 · Finders · 46% │ ● web#108 · Preparing next step · 42% │ ● platform#7 · Checkout PR commit · 21% →',
+    );
+  }
+  for (const columns of [78, 58]) {
+    await renderAt(columns, 1, demos.reviews);
+    assert.equal(
+      stripVTControlCharacters(app.lastFrame() ?? ''),
+      '← ● payments#42 46% │ ● web#108 42% │ ● platform#7 21% →',
+    );
+  }
+  await renderAt(49, 1, demos.reviews);
+  assert.equal(
+    stripVTControlCharacters(app.lastFrame() ?? ''),
+    '← ● #42 46% │ ● #108 42% │ ● #7 21% →',
+  );
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {
