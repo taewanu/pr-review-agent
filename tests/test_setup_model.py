@@ -1636,6 +1636,31 @@ def test_targeted_effort_draft_resumes_without_entering_full_setup(base):
     assert not draft.exists()
 
 
+def test_step_model_draft_resumes_and_can_clear_only_the_selected_override(base):
+    dotenv = _dotenv(base)
+    body = "REVIEW_HARNESS=claude\nREVIEW_MODEL=strong\nCODE_VERIFIER_MODEL=existing\n"
+    dotenv.write_text(body)
+    env = _env(base, PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    args = ["bash", str(SETUP), str(dotenv)]
+    stopped = _on_terminal(args, env, "verifier-code\ncodex:chosen\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert "Setup progress saved." in stopped.stderr
+    assert dotenv.read_text() == body
+
+    resumed = _on_terminal(args, env, "resume\nskip\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert resumed.stdout == "CODE_VERIFIER_MODEL=codex:chosen\n"
+    assert dotenv.read_text() == body.replace("existing", "codex:chosen")
+
+    cleared = _on_terminal(args, env, "verifier-code\n:default\nskip\n")
+    assert cleared.returncode == 0, cleared.stderr
+    assert cleared.stdout == "CODE_VERIFIER_MODEL=\n"
+    assert dotenv.read_text() == body.replace("existing", "")
+    checked = _run(base, ["--check"], dotenv, env)
+    assert checked.returncode == 0, checked.stderr
+    assert "verifier-code model: claude:haiku\n" in checked.stdout
+
+
 @pytest.mark.parametrize(
     ("args", "old", "new"),
     [

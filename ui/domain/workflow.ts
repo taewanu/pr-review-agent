@@ -143,6 +143,12 @@ export function codeModels(settings: Settings, defaultModel: string): string[] {
 
 export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowStep[] {
   const reviewModel = modelTarget(settings.model || defaultModel || '(default)', settings.harness);
+  const smallStepModels: Record<string, string> = {
+    claude: 'claude:haiku',
+    codex: 'codex:gpt-5-mini',
+    agy: 'agy:gemini-4-flash',
+  };
+  const smallStepModel = smallStepModels[settings.harness] ?? reviewModel;
   const step = (id: ModelStep, condition: string, fallback = reviewModel): WorkflowStep => ({
     id,
     label: agentLabel(id),
@@ -152,11 +158,7 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
   });
   const codeSteps = codeModels(settings, defaultModel).slice(0, codeFinderModelLimit);
   return [
-    step(
-      'risk-check',
-      'when path/Semgrep risk is absent; not tidying',
-      settings.harness === 'claude' ? 'claude:haiku' : reviewModel,
-    ),
+    step('risk-check', 'when path/Semgrep risk is absent; not tidying', smallStepModel),
     {
       id: 'router',
       label: 'Router',
@@ -173,9 +175,9 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
     })),
     step('intent', 'when description or linked issue exists'),
     step('security', 'when risk is detected'),
-    step('verifier-code', 'when Code Finder has findings'),
-    step('verifier-intent', 'when Intent Finder has findings'),
-    step('verifier-security', 'when Security Finder has findings'),
+    step('verifier-code', 'when Code Finder has findings', smallStepModel),
+    step('verifier-intent', 'when Intent Finder has findings', smallStepModel),
+    step('verifier-security', 'when Security Finder has findings', smallStepModel),
     {
       id: 'publish',
       label: 'Publish',

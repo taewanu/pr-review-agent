@@ -37,6 +37,8 @@ bash bin/setup-model.sh
 
 After setup, run the same command in a terminal and choose which setting to change: harness, model, effort, or council. You can also re-run full setup. Changing the harness asks you to choose a model and only asks for effort if the existing effort is incompatible.
 
+Risk Check and the three Verifiers default to a cheaper model on the review CLI: `claude:haiku`, `codex:gpt-5-mini`, or `agy:gemini-4-flash`. Code Finders still use the review model or the configured council. To override one of the cheaper defaults, select that step in setup or pass `--step-model STEP MODEL` (for example, `--step-model verifier-code agy:gemini-4-flash`). Use `:default` in the prompt or pass `--step-model STEP ''` to restore the default.
+
 Use Up/Down (or `j`/`k`) to move and Enter to select. The picker starts on the current value when it is still available. Colors appear only in a terminal with room for the picker; set `NO_COLOR` to turn them off. At the Code Finder council step, choose **Use only the review model**, **Keep the existing council** (if configured), or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
 
 Without a large enough interactive terminal, fixed choices use plain numbered lists and Enter accepts the value shown in brackets. For the council, enter a comma-separated list of numbers or model names in order (for example, `4,2,codex:my-model`), or add them one at a time. Choose `keep` to retain an existing council, or `done` without adding any models to use only the review model. Setup shows a summary before saving.
