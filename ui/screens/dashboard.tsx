@@ -106,10 +106,9 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
                   return (
                     <Text
                       key={step.id}
-                      dimColor={inactive}
                       color={
                         inactive
-                          ? 'gray'
+                          ? '#808080'
                           : step.status === 'failed'
                             ? 'red'
                             : step.status === 'done'
