@@ -236,7 +236,9 @@ def test_read_only_sends_the_sandboxed_argv_with_the_prompt_on_stdin(base):
     result, raw = _run_agent(base)
     assert result.returncode == 0, result.stderr
     [call] = _calls(base)
-    clone = str((base / "clone").resolve())
+    workspace = Path(call["cwd"])
+    assert workspace != (base / "clone").resolve()
+    assert not workspace.parent.exists()
     fake = (base / "bin" / "codex").resolve()
     assert call["exe"] == str(fake)
     assert call["stdin"] == PROMPT
@@ -254,7 +256,7 @@ def test_read_only_sends_the_sandboxed_argv_with_the_prompt_on_stdin(base):
         "--ephemeral",
         "--skip-git-repo-check",
         "-C",
-        clone,
+        str(workspace),
         "-m",
         MODEL,
         "-c",
@@ -269,6 +271,10 @@ def test_read_only_sends_the_sandboxed_argv_with_the_prompt_on_stdin(base):
         "model_reasoning_effort",
         "-c",
         "developer_instructions",
+        "--disable",
+        "shell_tool",
+        "--disable",
+        "unified_exec",
         "-c",
         "project_doc_max_bytes",
         "-c",

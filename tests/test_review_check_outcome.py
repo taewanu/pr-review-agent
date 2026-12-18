@@ -173,7 +173,8 @@ def _run_review(
         original = good["comments"][0]
         diff = (
             "diff --git a/src/main.py b/src/main.py\n"
-            "--- a/src/main.py\n+++ b/src/main.py\n@@ -42 +42 @@\n-sync(row)\n+show(row)\n"
+            "--- a/src/main.py\n+++ b/src/main.py\n"
+            "@@ -42,2 +42,2 @@\n-sync(row)\n+show(row)\n next()\n"
         )
         changed_path = {
             "path": "src/main.py",
@@ -321,6 +322,7 @@ if [[ "$scenario" == unset-council ]]; then
   CODE_FINDER_MODELS=2
 elif [[ "$scenario" == council* ]]; then
   CODE_FINDER_MODELS=2 CODE_FINDER_COUNCIL_MODELS=model-one,codex:model-two
+  PRA_CONTEXT_MAP=1 CONTEXT_HINT='Context map must stay out of Verifier prompts.'
   if [[ "$REVIEW_HARNESS" == agy ]]; then
     CODE_FINDER_COUNCIL_MODELS=claude:model-one,agy:model-two
   fi
@@ -706,6 +708,7 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     assert sorted(calls[:2]) == ["code", "code-2"]
     assert calls[2:] == ["editor"]
     prompt = (tmp_path / "verifier-input").read_text()
+    assert "Context map must stay out of Verifier prompts." not in prompt
     assert "model-one" not in prompt
     assert "model-two" not in prompt
     assert "Second model's summary." not in prompt

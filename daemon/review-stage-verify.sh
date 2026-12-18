@@ -47,7 +47,7 @@ log_degradation_warnings "$EXTRACT_ERR"
 TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 
 # Do not leak the PR description into non-Intent verification.
-EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --truncated-count "$TRUNCATED_COUNT")
+EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --checkout "$SCRATCH" --truncated-count "$TRUNCATED_COUNT")
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   EDIT_ARGS+=(--cap-findings)
 fi
@@ -59,6 +59,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   verifier_prompt_args=(
     --author "$AUTHOR_FILE"
     --diff "$DIFF_FILE"
+    --checkout "$SCRATCH"
     --out-dir "$INTENT_DIR"
     --prefix ".pr-review-verifier-prompt"
   )
@@ -73,9 +74,6 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   batch_pids=()
   while IFS=$'\t' read -r batch_finder batch_prompt; do
     [[ -n "$batch_prompt" ]] || continue
-    if context_map_enabled; then
-      print_context_hint "$batch_finder" >>"$batch_prompt"
-    fi
     batch_idx="${#batch_pids[@]}"
     batch_raw="$INTENT_DIR/.pr-review-edit-raw-${batch_idx}.txt"
     log_step "verifier (${batch_finder}): running"

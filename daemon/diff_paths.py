@@ -135,29 +135,31 @@ def _same_name_header_path(line: str) -> str | None:
     return None
 
 
-def metadata_changed_paths(text: str) -> set[str]:
-    paths = set()
+def file_metadata_changes(text: str) -> dict[str, list[str]]:
+    changes: dict[str, list[str]] = {}
     for header, *lines in _file_blocks(text):
-        old_mode = new_mode = None
+        modes = {}
         renamed = []
+        metadata = []
         for line in lines:
             if line.startswith("@@"):
                 break
-            if line.startswith("old mode "):
-                old_mode = line.removeprefix("old mode ")
-            elif line.startswith("new mode "):
-                new_mode = line.removeprefix("new mode ")
+            if line.startswith(("old mode ", "new mode ")):
+                key, _, mode = line.rpartition(" ")
+                modes[key] = mode
+                metadata.append(line)
             elif (path := parse_rename_path(line)) is not None:
                 renamed.append(path)
-        paths.update(renamed)
+                metadata.append(line)
+        for path in renamed:
+            changes[path] = metadata
         if (
-            old_mode
-            and new_mode
-            and old_mode != new_mode
+            len(modes) == 2
+            and modes["old mode"] != modes["new mode"]
             and (path := _same_name_header_path(header)) is not None
         ):
-            paths.add(path)
-    return paths
+            changes[path] = metadata
+    return changes
 
 
 def paths_in_diff(text: str) -> list[str]:

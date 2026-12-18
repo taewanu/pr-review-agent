@@ -72,6 +72,13 @@ def _site(script: Path, phase: str) -> CallSite:
     return matches[0]
 
 
+def _verifier_argv(raw: Path) -> list[str]:
+    argv = _read_only_argv(raw)
+    tools_at = argv.index("--tools") + 1
+    argv[tools_at : tools_at + 4] = [""]
+    return argv
+
+
 def _definition(path: Path) -> tuple[dict[str, str], str]:
     """An agent file's frontmatter fields and its body."""
     _, frontmatter, body = path.read_text().split("---\n", 2)
@@ -93,7 +100,13 @@ _READ_ONLY_SITES = [
     ("script", "phase", "mode", "agent", "argv"),
     [
         *(
-            (script, phase, "read-only", agent, _read_only_argv)
+            (
+                script,
+                phase,
+                "read-only",
+                agent,
+                _verifier_argv if phase == "editor" else _read_only_argv,
+            )
             for script, phase, agent in _READ_ONLY_SITES
         ),
     ],
@@ -206,10 +219,10 @@ def test_claude_review_role_github_isolation(tmp_path, role, monkeypatch):
     if role == "editor":
         fs = settings["sandbox"]["filesystem"]
         assert str(Path("/tmp").resolve()) in denies
-        assert fs["allowRead"] == [
-            str(clone_dir(tmp_path).resolve()),
-            str(Path(run.env["CLAUDE_CODE_TMPDIR"]).resolve()),
-        ]
+        workspace, agent_tmp = map(Path, fs["allowRead"])
+        assert workspace != clone_dir(tmp_path).resolve()
+        assert not workspace.parent.exists()
+        assert agent_tmp == Path(run.env["CLAUDE_CODE_TMPDIR"]).resolve()
     assert (str(shim) in denies) == (role != "intent")
     assert (str(real) in denies) == (role != "intent")
     assert ("WebFetch" in argv) == (role == "intent")
@@ -392,7 +405,7 @@ def test_a_clone_sharing_its_directory_refuses_without_running_claude(tmp_path):
     # The sandbox denies writes to the clone's directory, so a neighbour there
     # would be denied too, and a shared temp root would deny the agent its own.
     (clone_dir(tmp_path).parent / "another-clone").mkdir(parents=True)
-    run = run_agent(tmp_path, "read-only", agent="review-agent-editor")
+    run = run_agent(tmp_path, "read-only", agent="review-agent-reply")
     assert run.rc == 1
     assert run.argv is None
     assert "make_clone_dir" in run.stderr

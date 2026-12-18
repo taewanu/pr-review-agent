@@ -708,6 +708,7 @@ def test_decision_reason_only_completes_an_otherwise_valid_keep(
     tmp_path, action, path, reason, kept
 ):
     author = _author("**Removed guard breaks requests.**")
+    author["comments"][0].update(path="trigger.py", line=8)
     decision = {"index": 0, "action": action, "changed_path": path, "reason": reason}
     edits = _fence({"summary": "Guard removed.", "decisions": [decision]})
     result = _run_main(tmp_path, author, edits)
@@ -717,7 +718,7 @@ def test_decision_reason_only_completes_an_otherwise_valid_keep(
 
 def test_main_accepts_multiple_edits_flags(tmp_path):
     author = _author("**A.** one", "**B.** two")
-    author["comments"][0]["finder"] = "code"
+    author["comments"][0].update(finder="code", path="trigger.py", line=8)
     author["comments"][1]["finder"] = "intent"
     e0 = _fence(
         {
@@ -735,6 +736,8 @@ def test_main_accepts_multiple_edits_flags(tmp_path):
 
 def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
     author = _author("**The check misses null.**", "**Missing fallback.**")
+    for comment in author["comments"]:
+        comment.update(path="trigger.py", line=8)
     edits = _fence(
         {
             "summary": "Two findings confirmed.",
@@ -770,6 +773,8 @@ def test_cli_malformed_voice_correction_does_not_abort_batch(tmp_path):
 )
 def test_cli_drops_unsubstantiated_keeps_without_dropping_other_findings(tmp_path, invalid):
     author = _author("**Unsupported bug.**", "**Removed guard breaks requests.**")
+    for comment in author["comments"]:
+        comment.update(path="trigger.py", line=8)
     edits = _fence(
         {
             "summary": "Unsupported bug is present.",
@@ -807,6 +812,8 @@ def test_cli_drops_unsubstantiated_keeps_without_dropping_other_findings(tmp_pat
 )
 def test_cli_keeps_file_level_evidence_only_for_metadata_changes(tmp_path, diff, filename):
     author = _author("**Metadata regression.**", "**Unrelated content change.**")
+    author["comments"][0]["path"] = filename
+    author["comments"][1]["path"] = "content.py"
     edits = _fence(
         {
             "summary": "Two findings confirmed.",
@@ -836,7 +843,7 @@ def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
     intent.write_text(f"## PR description\n\n{claim}\n")
     author = _author("**CSV export is missing.**", "**Invented promise.**", "**Code bug.**")
     for comment in author["comments"][:2]:
-        comment.update(finder="intent", type="intent")
+        comment.update(finder="intent", type="intent", path="trigger.py", line=8)
     edits = _fence(
         {
             "summary": "Three findings confirmed.",
@@ -850,6 +857,25 @@ def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
     assert result.stderr.count("has no valid changed-path evidence") == 2
+
+
+def test_cli_rejects_a_keep_borrowing_evidence_from_another_candidate(tmp_path):
+    author = _author("**Validated regression.**", "**Unconfirmed regression.**")
+    author["comments"][0].update(path="trigger.py", line=8)
+    author["comments"][1].update(path="trigger.py", line=500)
+    edits = _fence(
+        {
+            "summary": "Two regressions.",
+            "decisions": [
+                {"index": index, "action": "keep", "changed_path": _changed_path()}
+                for index in range(2)
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["comments"] == author["comments"][:1]
+    assert "editor-drop: finding 1 has no valid changed-path evidence" in result.stderr
 
 
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):

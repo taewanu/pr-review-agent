@@ -94,6 +94,8 @@ def build_argv(
     effort: str,
     system: str | None,
     gh_denies: tuple[str, ...] = (),
+    *,
+    no_tools: bool = False,
 ) -> list[str]:
     codex_bin = real_codex(codex_on_path)
     # Codex re-execs in the sandbox, so grant the install root, not just its launcher.
@@ -124,6 +126,8 @@ def build_argv(
         argv += ["-c", f"model_reasoning_effort={_toml_string(effort)}"]
     if system:
         argv += ["-c", f"developer_instructions={_toml_string(Path(system).read_text())}"]
+    if no_tools:
+        argv += ["--disable", "shell_tool", "--disable", "unified_exec"]
     argv += [
         # Codex loads AGENTS.md and AGENTS.override.md from the clone, which
         # would let the PR author instruct the reviewer; a zero byte budget loads
@@ -428,6 +432,7 @@ def main() -> int:
     argv_p.add_argument("--effort", required=True)
     argv_p.add_argument("--system")
     argv_p.add_argument("--gh-denies", default="[]")
+    argv_p.add_argument("--no-tools", action="store_true")
     fmt_p = sub.add_parser("format")
     fmt_p.add_argument("--events", type=Path, required=True)
     fmt_p.add_argument("--while-pid", type=int, required=True)
@@ -461,6 +466,7 @@ def main() -> int:
         args.effort,
         args.system,
         tuple(json.loads(args.gh_denies)),
+        no_tools=args.no_tools,
     )
     sys.stdout.write("".join(f"{a}\0" for a in argv))
     return 0

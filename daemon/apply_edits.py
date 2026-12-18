@@ -60,12 +60,12 @@ class ChangedPath(BaseModel):
     line: StrictInt | None = Field(default=None, gt=0)
     reason: str
 
-    def matches(self, diff: Diff) -> bool:
-        if not self.reason.strip():
-            return False
-        if self.side == "file":
-            return self.line is None and self.path in diff.metadata_paths
-        return self.line is not None and (self.path, self.side, self.line) in diff.changed_lines
+    def matches(self, diff: Diff, comment: dict) -> bool:
+        return bool(self.reason.strip()) and (
+            self.path,
+            self.side,
+            self.line,
+        ) in verifier_prompt.cited_changes(diff, comment)
 
 
 class EditDecision(BaseModel):
@@ -188,6 +188,7 @@ def apply_edits(
     *,
     diff: Diff | None = None,
     intent_text: str = "",
+    head: verifier_prompt.HeadSource | None = None,
 ) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -261,8 +262,14 @@ def apply_edits(
                 and comment.get("type") == "intent"
                 and bool(requirement)
                 and requirement in intent_claims
+                and (
+                    verifier_prompt.cited_range(diff, comment) is not None
+                    or (head is not None and head.excerpt(comment) is not None)
+                )
             )
-            if not has_intent_evidence and (evidence is None or not evidence.matches(diff)):
+            if not has_intent_evidence and (
+                evidence is None or not evidence.matches(diff, comment)
+            ):
                 print(
                     f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
                 )
@@ -314,6 +321,7 @@ def finalize(
     *,
     diff: Diff | None = None,
     intent_text: str = "",
+    head: verifier_prompt.HeadSource | None = None,
 ) -> dict:
     """Return the gated final payload.
 
@@ -337,7 +345,7 @@ def finalize(
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
-    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text)
+    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text, head=head)
     _check_summary(final["summary"], check_fidelity=True)
     return final
 
@@ -382,6 +390,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, help="path to the author payload JSON")
     parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
+    parser.add_argument(
+        "--checkout", type=Path, help="PR checkout for citations outside diff hunks"
+    )
     parser.add_argument("--intent", type=Path, help="claims used to check missing requirements")
     parser.add_argument(
         "--edits",
@@ -416,6 +427,7 @@ def main() -> int:
     edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
     diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
     intent_text = args.intent.read_text() if edits_raw and args.intent else ""
+    head = verifier_prompt.HeadSource(args.checkout) if edits_raw and args.checkout else None
 
     def emit(payload: dict) -> int:
         truncated = args.truncated_count
@@ -428,7 +440,7 @@ def main() -> int:
         return 0
 
     try:
-        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text))
+        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text, head=head))
     except ApplyError as exc:
         # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:

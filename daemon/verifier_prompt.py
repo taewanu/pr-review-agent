@@ -19,17 +19,168 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # daemon/ is not a package and this script is run by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
-from anchor_findings import numbered_diff  # noqa: E402
-from diff_paths import diff_for_paths  # noqa: E402
+from anchor_findings import LINE_NUM_SEP, Diff  # noqa: E402
 
 INTENT_FINDER = "intent"
+CONTEXT_ROWS = 3
+
+
+class Cite(NamedTuple):
+    hunk: int
+    start: int
+    stop: int
+
+
+class HeadSource:
+    def __init__(self, checkout: Path) -> None:
+        self.checkout = checkout
+        self.files: dict[str, list[str]] = {}
+
+    def excerpt(self, comment: dict) -> tuple[int, list[str]] | None:
+        path, line = comment.get("path", ""), comment.get("line")
+        end = comment.get("end_line")
+        end = line if end is None else end
+        if (
+            not path
+            or "\0" in path
+            or type(line) is not int
+            or type(end) is not int
+            or not 0 < line <= end
+        ):
+            return None
+        if path not in self.files:
+            result = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.checkout),
+                    "--no-replace-objects",
+                    "cat-file",
+                    "blob",
+                    f"HEAD:{path}",
+                ],
+                capture_output=True,
+            )
+            source = result.stdout
+            self.files[path] = (
+                source.decode("utf-8", errors="replace").removesuffix("\n").split("\n")
+                if result.returncode == 0 and source and b"\0" not in source
+                else []
+            )
+        rows = self.files[path]
+        if end > len(rows) or (comment.get("quote") or "").strip() not in {
+            "",
+            rows[line - 1].strip(),
+        }:
+            return None
+        start = max(0, line - 1 - CONTEXT_ROWS)
+        return start + 1, rows[start : end + CONTEXT_ROWS]
+
+
+def cited_range(diff: Diff, comment: dict) -> Cite | None:
+    path, line = comment.get("path"), comment.get("line")
+    end = comment.get("end_line")
+    end = line if end is None else end
+    if type(line) is not int or type(end) is not int or not 0 < line <= end:
+        return None
+    if quote := (comment.get("quote") or "").strip():
+        matches = diff.match_quote(path, quote)
+        if len(matches) == 1:
+            end += matches[0] - line
+            line = matches[0]
+        elif line not in matches:
+            return None
+    for i, hunk in enumerate(diff.snippet_hunks.get(path, ())):
+        positions = [
+            j
+            for j, row in enumerate(hunk.rows)
+            if (number := row.new_lineno if hunk.new_path else row.removed_lineno) is not None
+            and line <= number <= end
+        ]
+        if len(positions) == end - line + 1:
+            return Cite(
+                i,
+                max(0, positions[0] - CONTEXT_ROWS),
+                min(len(hunk.rows), positions[-1] + 1 + CONTEXT_ROWS),
+            )
+    return None
+
+
+def cited_changes(diff: Diff, comment: dict) -> set[tuple[str, str, int | None]]:
+    path = comment.get("path", "")
+    changes: set[tuple[str, str, int | None]] = set()
+    if path in diff.metadata:
+        changes.add((path, "file", None))
+    if cite := cited_range(diff, comment):
+        hunk = diff.snippet_hunks[path][cite.hunk]
+        for row in hunk.rows[cite.start : cite.stop]:
+            if row.raw.startswith("+") and hunk.new_path is not None:
+                changes.add((hunk.new_path, "new", row.new_lineno))
+            if row.removed_lineno is not None and hunk.old_path is not None:
+                changes.add((hunk.old_path, "old", row.removed_lineno))
+    return changes
+
+
+def merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, stop in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
+        else:
+            merged.append((start, stop))
+    return merged
+
+
+def cited_snippets(diff: Diff, comments: list[dict], head: HeadSource | None = None) -> str:
+    ranges: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    head_ranges: dict[str, list[tuple[int, int]]] = {}
+    metadata: set[str] = set()
+    missing = []
+    for comment in comments:
+        path = comment.get("path", "")
+        has_metadata = path in diff.metadata
+        if has_metadata:
+            metadata.add(path)
+        if cite := cited_range(diff, comment):
+            ranges.setdefault((path, cite.hunk), []).append((cite.start, cite.stop))
+        elif head is not None and (excerpt := head.excerpt(comment)) is not None:
+            start, rows = excerpt
+            head_ranges.setdefault(path, []).append((start, start + len(rows)))
+        elif not has_metadata:
+            missing.append(str(comment["index"]))
+
+    blocks = [
+        f"File metadata for {json.dumps(path)}:\n" + "\n".join(diff.metadata[path])
+        for path in sorted(metadata)
+    ]
+    for (path, i), intervals in ranges.items():
+        hunk = diff.snippet_hunks[path][i]
+        for start, stop in merge_intervals(intervals):
+            lines = [f"old: {json.dumps(hunk.old_path)}, new: {json.dumps(hunk.new_path)}"]
+            for row in hunk.rows[start:stop]:
+                number = row.new_lineno if row.new_lineno is not None else row.removed_lineno
+                lines.append(f"{number}{LINE_NUM_SEP}{row.raw}")
+            blocks.append("\n".join(lines))
+    if head is not None:
+        for path, intervals in head_ranges.items():
+            for start, stop in merge_intervals(intervals):
+                rows = head.files[path][start - 1 : stop - 1]
+                blocks.append(
+                    f"HEAD: {json.dumps(path)}\n"
+                    + "\n".join(f"{n}{LINE_NUM_SEP}{row}" for n, row in enumerate(rows, start))
+                )
+    if missing:
+        blocks.append(f"No cited code or file metadata available for indices: {', '.join(missing)}")
+    return "\n\n".join(blocks)
 
 
 def finder_of(comment: dict) -> str:
@@ -66,16 +217,16 @@ def partition_batches(author: dict) -> list[tuple[str, dict]]:
 def build_prompt(
     finder: str,
     batch_payload: dict,
-    numbered_diff: str,
+    diff: Diff,
     *,
     intent_text: str | None = None,
-    full_diff_path: str | None = None,
+    head: HeadSource | None = None,
 ) -> str:
     """Render one Verifier batch prompt.
 
     `intent_text` (PR title, description, commit messages, linked issues) is
     included ONLY when `finder == "intent"` and the text is non-empty. Every
-    other Finder type verifies strictly against the diff and the code at HEAD.
+    other Finder type verifies strictly against the cited excerpts.
     """
     parts = [
         (
@@ -95,12 +246,9 @@ def build_prompt(
     ]
     if violations:
         parts.append("=== INLINE COMMENT VOICE VIOLATIONS ===\n" + "\n".join(violations))
-    parts.append(f"=== DIFF (line-numbered) ===\n{numbered_diff}")
-    if full_diff_path:
-        parts.append(
-            "The inline diff focuses on candidate files. Check the full diff at "
-            f"`{full_diff_path}` for related changes or omitted SVG coordinates."
-        )
+    parts.append(
+        "=== CITED CODE EXCERPTS ===\n" + cited_snippets(diff, batch_payload["comments"], head)
+    )
     if finder == INTENT_FINDER and intent_text and intent_text.strip():
         parts.append(f"=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n{intent_text}")
     return "\n\n".join(parts) + "\n"
@@ -108,27 +256,19 @@ def build_prompt(
 
 def write_batch_prompts(
     author: dict,
-    diff: str,
+    diff: Diff,
     out_dir: Path,
     *,
     prefix: str = ".pr-review-verifier-prompt",
     intent_text: str | None = None,
-    full_diff_path: str | None = None,
+    head: HeadSource | None = None,
 ) -> list[tuple[str, Path]]:
     written: list[tuple[str, Path]] = []
     for i, (finder, batch_payload) in enumerate(partition_batches(author)):
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", finder).strip("-") or "batch"
         path = out_dir / f"{prefix}-{i}-{safe}.txt"
-        paths = {comment.get("path", "") for comment in batch_payload["comments"]}
-        rendered = numbered_diff(diff_for_paths(diff, paths), include_removed=True)
         path.write_text(
-            build_prompt(
-                finder,
-                batch_payload,
-                rendered,
-                intent_text=intent_text,
-                full_diff_path=full_diff_path,
-            )
+            build_prompt(finder, batch_payload, diff, intent_text=intent_text, head=head)
         )
         written.append((finder, path))
     return written
@@ -138,6 +278,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, type=Path, help="merged author payload JSON")
     parser.add_argument("--diff", required=True, type=Path, help="unified diff file")
+    parser.add_argument(
+        "--checkout", type=Path, help="PR checkout for citations outside diff hunks"
+    )
     parser.add_argument(
         "--intent",
         type=Path,
@@ -153,7 +296,7 @@ def main() -> int:
     args = parser.parse_args()
 
     author = json.loads(args.author.read_text())
-    diff = args.diff.read_text()
+    diff = Diff.parse(args.diff.read_text())
     intent_text: str | None = None
     if args.intent is not None and args.intent.is_file():
         raw_intent = args.intent.read_text()
@@ -166,7 +309,7 @@ def main() -> int:
         args.out_dir,
         prefix=args.prefix,
         intent_text=intent_text,
-        full_diff_path=args.diff.name,
+        head=HeadSource(args.checkout) if args.checkout else None,
     ):
         print(f"{finder}\t{path}")
     return 0
