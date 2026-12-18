@@ -33,13 +33,22 @@ export type Effort = (typeof efforts)[number];
 export const isHarness = (value: string): value is Harness =>
   harnesses.some((harness) => harness === value);
 
+export function parseMaxParallel(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const numeric = Number(trimmed);
+  if (!Number.isInteger(numeric) || numeric < maxParallelMin || numeric > maxParallelMax)
+    return undefined;
+  return String(numeric);
+}
+
 export function isValidMaxParallel(value: string): boolean {
-  return (
-    /^[1-9]\d*$/.test(value) && Number(value) >= maxParallelMin && Number(value) <= maxParallelMax
-  );
+  return parseMaxParallel(value) !== undefined;
 }
 
 export function normalizedMaxParallel(settings: Settings): string {
+  const parsed = parseMaxParallel(settings.maxParallel ?? '');
+  if (parsed) return parsed;
   const value = settings.maxParallel?.trim();
   return value || '1';
 }
@@ -79,11 +88,9 @@ export function saveArguments(settings: Settings, probe: boolean): string[] {
     throw new Error('Choose a model for Codex or Antigravity before saving.');
   if (!efforts.some((effort) => effort === settings.effort))
     throw new Error('Choose a supported effort level.');
-  if (
-    settings.maxParallel !== undefined &&
-    settings.maxParallel !== '' &&
-    !isValidMaxParallel(settings.maxParallel)
-  )
+  const rawMaxParallel = settings.maxParallel?.trim();
+  const parsedMaxParallel = rawMaxParallel ? parseMaxParallel(rawMaxParallel) : undefined;
+  if (rawMaxParallel && !parsedMaxParallel)
     throw new Error(`Choose a parallel review count from ${maxParallelMin} to ${maxParallelMax}.`);
   const args = [
     '--harness',
@@ -93,7 +100,7 @@ export function saveArguments(settings: Settings, probe: boolean): string[] {
     '--council-models',
     settings.council,
   ];
-  if (settings.maxParallel) args.push('--max-parallel', settings.maxParallel);
+  if (parsedMaxParallel) args.push('--max-parallel', parsedMaxParallel);
   if (settings.model) args.push('--model', settings.model);
   for (const step of Object.keys(stepModelKeys) as ModelStep[])
     if (settings.steps?.[step] !== undefined)

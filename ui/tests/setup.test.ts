@@ -74,18 +74,25 @@ test('malformed and oversized saved drafts cannot restore UI state', () => {
 });
 
 test('parallel review count validates integer range 1..16 and passes --max-parallel', () => {
-  for (const valid of ['1', '3', '16']) {
-    assert.equal(isValidMaxParallel(valid), true);
-    const args = saveArguments({ ...settings, maxParallel: valid }, false);
+  for (const [input, canonical] of [
+    ['1', '1'],
+    ['3', '3'],
+    ['16', '16'],
+    [' 4 ', '4'],
+    ['04', '4'],
+    ['01', '1'],
+  ]) {
+    assert.equal(isValidMaxParallel(input), true);
+    const args = saveArguments({ ...settings, maxParallel: input }, false);
     const idx = args.indexOf('--max-parallel');
     assert.ok(idx !== -1);
-    assert.equal(args[idx + 1], valid);
+    assert.equal(args[idx + 1], canonical);
   }
-  for (const invalid of ['', '0', '-1', '17', '3.5', 'abc', '01']) {
+  for (const invalid of ['', '0', '00', '-1', '17', '3.5', 'abc']) {
     assert.equal(isValidMaxParallel(invalid), false);
     if (invalid !== '')
       assert.throws(() => saveArguments({ ...settings, maxParallel: invalid }, false));
   }
   assert.equal(normalizedMaxParallel(settings), '1');
-  assert.equal(normalizedMaxParallel({ ...settings, maxParallel: '6' }), '6');
+  assert.equal(normalizedMaxParallel({ ...settings, maxParallel: ' 06 ' }), '6');
 });

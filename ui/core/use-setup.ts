@@ -18,10 +18,10 @@ import {
 import {
   changeHarness,
   isHarness,
-  isValidMaxParallel,
   maxParallelMax,
   maxParallelMin,
   normalizedMaxParallel,
+  parseMaxParallel,
   saveArguments,
   type Effort,
   type Harness,
@@ -142,16 +142,16 @@ export function useSetup() {
     setNotice(`Effort set to ${effort} in draft. Save settings to apply.`);
   };
   const selectMaxParallel = (value: string) => {
-    const trimmed = value.trim();
-    if (!isValidMaxParallel(trimmed)) {
+    const parsed = parseMaxParallel(value);
+    if (!parsed) {
       setNotice(`Enter a whole number from ${maxParallelMin} to ${maxParallelMax}.`);
       return;
     }
     setSaved(false);
-    setSettings((s) => ({ ...s, maxParallel: trimmed }));
+    setSettings((s) => ({ ...s, maxParallel: parsed }));
     setLastMenuId('parallel');
     setScreen('summary');
-    setNotice(`Parallel reviews set to ${trimmed} in draft. Save settings to apply.`);
+    setNotice(`Parallel reviews set to ${parsed} in draft. Save settings to apply.`);
   };
   const update = (field: 'model' | 'council', value: string) => {
     setSaved(false);
