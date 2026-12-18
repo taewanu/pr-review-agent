@@ -316,6 +316,18 @@ export function cycleStepModel(
   if (!step?.editable) return { settings: current, changed: false };
   if (isCouncil) {
     const members = councilMembers(current);
+    if (id === 'code' && members.length <= 1) {
+      const fallback = modelTarget(current.model || defaultModel || '(default)', current.harness);
+      const options = ['', ...ring.filter((model) => model !== fallback)];
+      if (options.length < 2) return { settings: current, changed: false };
+      const currentValue = members.length === 1 && members[0] !== fallback ? members[0] : '';
+      const idx = options.indexOf(currentValue);
+      const next = options[(idx === -1 ? 0 : idx + delta + options.length) % options.length];
+      return {
+        settings: next ? { ...current, council: next } : { ...current, council: '' },
+        changed: true,
+      };
+    }
     const index = id === 'code' ? 0 : Number(id.slice(5)) - 1;
     const otherMembers = new Set(members.filter((_, i) => i !== index));
     const available = ring.filter((model) => !otherMembers.has(model));

@@ -292,8 +292,14 @@ test('cycleStepModel cycles council slots and step overrides cleanly with left/r
   const riskBackToDefault = cycleStepModel(saved, risk2.settings, 'risk-check', 1);
   assert.equal(riskBackToDefault.settings.steps?.['risk-check'], '');
 
-  // Single-model workflow with no discovered models reports changed=false
+  // Single-model workflow with no discovered models reports changed=false;
+  // cycling away from inherited Code Finder and back restores empty council (default inheritance)
   const single = { ...defaultSettings, harness: 'agy', model: 'only-model', council: '' };
   assert.equal(cycleStepModel(single, single, 'code', 1).changed, false);
-  assert.equal(cycleStepModel(single, single, 'code', 1, '', ['codex:discovered']).changed, true);
+  const codeAway = cycleStepModel(single, single, 'code', 1, '', ['codex:discovered']);
+  assert.equal(codeAway.changed, true);
+  assert.equal(codeAway.settings.council, 'codex:discovered');
+  const codeBack = cycleStepModel(single, codeAway.settings, 'code', -1, '', ['codex:discovered']);
+  assert.equal(codeBack.changed, true);
+  assert.equal(codeBack.settings.council, '');
 });
