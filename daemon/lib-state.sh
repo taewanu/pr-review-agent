@@ -175,18 +175,12 @@ _session_pause_path() {
 SESSION_PAUSE_FALLBACK_SECONDS="${SESSION_PAUSE_FALLBACK_SECONDS:-3600}"
 
 session_pause_write() {
-  local deadline="${1:-}" dir tmp
+  local deadline="${1:-}"
   if ! [[ "$deadline" =~ ^[0-9]+$ ]]; then
     deadline="$(($(date +%s) + SESSION_PAUSE_FALLBACK_SECONDS))"
   fi
-  dir="$(_state_dir)"
-  mkdir -p "$dir" || return 1
-  tmp="$(mktemp "$dir/.session-pause.XXXXXX")" || return 1
-  if ! { printf '%s\n' "$deadline" >"$tmp" && mv "$tmp" "$(_session_pause_path)"; }; then
-    rm -f "$tmp"
-    return 1
-  fi
-  printf '%s\n' "$deadline"
+  mkdir -p "$(_state_dir)" || return 1
+  python3 "$(dirname "${BASH_SOURCE[0]}")/session_pause.py" "$(_session_pause_path)" "$deadline"
 }
 
 session_pause_active() {
@@ -199,8 +193,8 @@ session_pause_active() {
     printf '%s\n' "$deadline"
     return 0
   fi
-  [[ "${1:-}" == --read-only ]] || rm -f "$path"
-  return 1
+  [[ "${1:-}" != --read-only ]] || return 1
+  python3 "$(dirname "${BASH_SOURCE[0]}")/session_pause.py" "$path"
 }
 
 # Fall back across BSD and GNU date, then keep the raw epoch rather than drop the log.

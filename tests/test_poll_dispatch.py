@@ -173,6 +173,7 @@ def _run_poll(
         DAEMON / "run.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
+        DAEMON / "session_pause.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         shutil.copy(script, daemon / script.name)

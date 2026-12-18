@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -381,6 +382,26 @@ def test_a_resolved_deadline_is_stored_verbatim(tmp_path: Path):
     assert int(r.stdout.strip()) == deadline
 
 
+def test_writing_a_pause_never_shortens_an_active_deadline(tmp_path: Path):
+    now = int(time.time())
+    for candidate, expected in [(600, 600), (90, 600), (1800, 1800), (300, 1800)]:
+        result = _sh(tmp_path, f"session_pause_write {now + candidate}")
+        assert result.returncode == 0, result.stderr
+        assert int(result.stdout) == now + expected
+        assert int(_pause_file(tmp_path).read_text()) == now + expected
+
+
+def test_concurrent_pause_writes_keep_the_latest_deadline(tmp_path: Path):
+    now = int(time.time())
+    deadlines = [now + offset for offset in (900, 90, 600, 300, 120, 180)]
+    with ThreadPoolExecutor(max_workers=len(deadlines)) as pool:
+        results = list(
+            pool.map(lambda deadline: _sh(tmp_path, f"session_pause_write {deadline}"), deadlines)
+        )
+    assert all(result.returncode == 0 for result in results)
+    assert int(_pause_file(tmp_path).read_text()) == max(deadlines)
+
+
 def test_passed_pause_reads_inactive_and_clears_the_file(tmp_path: Path):
     _pause_file(tmp_path).write_text("1\n")
     r = _sh(tmp_path, "session_pause_active")
@@ -420,6 +441,7 @@ def _poll_setup(tmp_path: Path) -> tuple[Path, Path, Path]:
         DAEMON / "poll.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
+        DAEMON / "session_pause.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         (daemon / script.name).write_bytes(script.read_bytes())
