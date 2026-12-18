@@ -11,7 +11,7 @@ import { ReviewList } from './review-list.js';
 import { diagramRows } from './workflow-diagram.js';
 import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 import { DaemonOutput } from './daemon-output.js';
-import { ReviewRail, reviewRailRows } from './review-rail.js';
+import { ReviewRail } from './review-rail.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
   return <DashboardView mode={mode} onBack={onBack} dashboard={useDashboard(mode)} />;
@@ -139,10 +139,7 @@ export function DashboardView({
       ? buildWorkflowDiagram(workflow, terminal.columns, now, route, publishDetail)
       : [];
   const totalRows = view === 'diagram' ? diagram.length : workflow.length;
-  const showThumbnails =
-    terminal.columns >= 28 &&
-    terminal.rows >= appRows + reviewRows + detailAndFooterRows + reviewRailRows + totalRows;
-  const sharedRows = appRows + reviewRows + (showRail ? (showThumbnails ? reviewRailRows : 1) : 0);
+  const sharedRows = appRows + reviewRows + Number(showRail);
   const fullFixedRows = sharedRows + detailAndFooterRows;
   const compact = terminal.rows <= fullFixedRows;
   const fixedRows = compact ? sharedRows + 1 + compactFooterRows : fullFixedRows;
@@ -203,14 +200,7 @@ export function DashboardView({
     <Box flexDirection="column">
       {header}
       {showRail && (
-        <ReviewRail
-          reviews={attempts}
-          index={index}
-          columns={terminal.columns - 2}
-          steps={steps}
-          publishDetail={publishDetail}
-          showThumbnails={showThumbnails}
-        />
+        <ReviewRail reviews={attempts} index={index} columns={terminal.columns - 2} steps={steps} />
       )}
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}

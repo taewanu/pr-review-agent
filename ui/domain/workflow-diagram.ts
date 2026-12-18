@@ -8,7 +8,6 @@ export type DiagramSegment = {
   text: string;
   tone?: DiagramTone;
   bold?: boolean;
-  node?: boolean;
 };
 
 export type DiagramRow = {
@@ -172,52 +171,6 @@ function buildLanes(steps: WorkflowStep[]): {
   return { preparation, preReview, lanes, publish, extra };
 }
 
-export type ThumbnailCell = { upper?: DiagramTone; lower?: DiagramTone };
-
-export function downsampleDiagram(
-  rows: DiagramRow[],
-  width: number,
-  height: number,
-): ThumbnailCell[][] {
-  const source = rows.map(({ segments }) =>
-    segments.flatMap(({ text, tone, node }) => {
-      const color =
-        node && (tone === 'done' || tone === 'running' || tone === 'failed' || tone === 'default')
-          ? tone
-          : undefined;
-      return Array.from(text, (character) => (/\s/u.test(character) ? undefined : color));
-    }),
-  );
-  const sourceWidth = source.reduce((max, row) => Math.max(max, row.length), 0);
-  const pixel = (x: number, y: number) => {
-    const left = Math.floor((x * sourceWidth) / width);
-    const right = Math.max(left + 1, Math.floor(((x + 1) * sourceWidth) / width));
-    const top = Math.floor((y * source.length) / (height * 2));
-    const bottom = Math.max(top + 1, Math.floor(((y + 1) * source.length) / (height * 2)));
-    const counts = new Map<DiagramTone, number>();
-    for (let row = top; row < bottom; row++) {
-      for (let column = left; column < right; column++) {
-        const tone = source[row]?.[column];
-        if (tone) counts.set(tone, (counts.get(tone) ?? 0) + 1);
-      }
-    }
-    let dominant: DiagramTone | undefined;
-    let count = 0;
-    for (const [tone, occurrences] of counts)
-      if (occurrences > count) {
-        dominant = tone;
-        count = occurrences;
-      }
-    return dominant;
-  };
-  return Array.from({ length: height }, (_, y) =>
-    Array.from({ length: width }, (_, x) => ({
-      upper: pixel(x, y * 2),
-      lower: pixel(x, y * 2 + 1),
-    })),
-  );
-}
-
 function laneTitle(lane: Lane): string {
   const activeFinders = lane.finders.filter((step) => !isInactive(step));
   const laneSkipped =
@@ -234,7 +187,7 @@ function prepSegments(preparation: WorkflowStep[], maxWidth: number): DiagramSeg
   preparation.forEach((step, index) => {
     if (index > 0) raw.push({ text: ' → ', tone: 'muted' });
     const name = prepLabels[index] ?? step.label;
-    raw.push({ text: `${symbol(step)} ${name}`, tone: stepTone(step), node: true });
+    raw.push({ text: `${symbol(step)} ${name}`, tone: stepTone(step) });
   });
   return truncateSegments(raw, maxWidth);
 }
@@ -286,7 +239,7 @@ function buildNarrowDiagram(
       segments: truncateSegments(
         [
           { text: '  ▼ ', tone: 'muted' },
-          { text, tone: stepTone(step), bold: step.status === 'running', node: true },
+          { text, tone: stepTone(step), bold: step.status === 'running' },
         ],
         innerWidth,
       ),
@@ -328,7 +281,6 @@ function buildNarrowDiagram(
               text: stepLabel(finder, now),
               tone: stepTone(finder),
               bold: finder.status === 'running',
-              node: true,
             },
           ],
           innerWidth,
@@ -347,7 +299,6 @@ function buildNarrowDiagram(
               text: stepLabel(lane.verifier, now),
               tone: verifierInactive ? 'inactive' : stepTone(lane.verifier),
               bold: lane.verifier.status === 'running',
-              node: true,
             },
           ],
           innerWidth,
@@ -368,7 +319,6 @@ function buildNarrowDiagram(
             text: publishLabel(publish, now, publishDetail),
             tone: stepTone(publish),
             bold: publish.status === 'running',
-            node: true,
           },
         ],
         innerWidth,
@@ -380,7 +330,7 @@ function buildNarrowDiagram(
       key: `extra-${index}-${step.id}`,
       groupEnd: true,
       segments: truncateSegments(
-        [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step), node: true }],
+        [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
         innerWidth,
       ),
     });
@@ -468,7 +418,6 @@ function buildWideDiagram(
             text: fit(text, topInner),
             tone: stepTone(step),
             bold: step.status === 'running',
-            node: true,
           },
           { text: ' │', tone: topBorderTone },
         ],
@@ -574,7 +523,6 @@ function buildWideDiagram(
                   text: fit(stepLabel(finder, now), boxInner - prefix.length),
                   tone: stepTone(finder),
                   bold: finder.status === 'running',
-                  node: true,
                 },
               ]
             : [
@@ -582,7 +530,6 @@ function buildWideDiagram(
                   text: fit(stepLabel(finder, now), boxInner),
                   tone: stepTone(finder),
                   bold: finder.status === 'running',
-                  node: true,
                 },
               ]),
           { text: ' │', tone: meta.finderTone },
@@ -623,7 +570,6 @@ function buildWideDiagram(
           text: fit(verifier ? stepLabel(verifier, now) : '—', boxInner),
           tone: meta.inactive ? 'inactive' : stepTone(verifier),
           bold: verifier?.status === 'running',
-          node: true,
         },
         { text: ' │', tone },
       ];
@@ -683,7 +629,6 @@ function buildWideDiagram(
           text: fit(publishLabel(publish, now, publishDetail), topInner),
           tone: stepTone(publish),
           bold: publish.status === 'running',
-          node: true,
         },
         { text: ' │', tone: publishBorderTone },
       ],
@@ -703,7 +648,7 @@ function buildWideDiagram(
       key: `extra-${index}-${step.id}`,
       groupEnd: true,
       segments: truncateSegments(
-        [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step), node: true }],
+        [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
         innerWidth,
       ),
     });
