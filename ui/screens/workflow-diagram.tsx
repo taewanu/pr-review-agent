@@ -8,7 +8,7 @@ import {
   type DiagramTone,
 } from '../domain/workflow-diagram.js';
 
-function segmentProps(tone?: DiagramTone, bold?: boolean) {
+export function segmentProps(tone?: DiagramTone, bold?: boolean) {
   switch (tone) {
     case 'done':
       return { color: 'green' as const, bold };

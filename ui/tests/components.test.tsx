@@ -496,7 +496,7 @@ test('overview opens the selected PR diagram and Escape returns without stopping
   frame = app.lastFrame() ?? '';
   assert.match(frame, /example\/web#108\s+·\s+running/);
   assert.match(frame, /Workflow · diagram/);
-  assert.match(frame, /← .*payments#42.*web#108.*platform#7.* →/);
+  assert.match(frame, /‹ .*payments#42.*web#108.*platform#7.* ›/);
   await press(app, '\x1b[C');
   assert.match(app.lastFrame() ?? '', /example\/platform#7\s+·\s+running/);
   await press(app, '\x1b[C');
@@ -572,7 +572,13 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
     label: `owner/repo#${100 + index}`,
   }));
   const view = (columns: number, index: number, entries = reviews) => (
-    <ReviewRail reviews={entries} index={index} columns={columns} steps={steps} />
+    <ReviewRail
+      reviews={entries}
+      index={index}
+      columns={columns}
+      steps={steps}
+      publishDetail="demo"
+    />
   );
   const app = await mount(view(60, 0));
   const renderAt = async (columns: number, index: number, entries = reviews) => {
@@ -585,38 +591,83 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
   for (const columns of [14, 34, 58, 78, 98]) {
     for (let index = 0; index < reviews.length; index++) {
       await renderAt(columns, index);
-      const line = stripVTControlCharacters(app.lastFrame() ?? '');
-      assert.match(line, /^←.* →$/);
-      assert.ok(line.length <= columns, line);
-      const prs = [...line.matchAll(/#(\d+)/g)].map((match) => Number(match[1]) - 100);
-      assert.ok(prs.includes(index), line);
+      const lines = stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+      const arrows = lines.find((line) => line.includes('‹')) ?? '';
+      assert.match(arrows, /^‹.* ›$/);
+      assert.ok(
+        lines.every((line) => line.length <= columns),
+        lines.join('\n'),
+      );
+      const prs = [...lines.join('\n').matchAll(/#(\d+)/g)].map((match) => Number(match[1]) - 100);
+      assert.ok(prs.includes(index), lines.join('\n'));
       if (columns >= 34) {
         const before = prs[0];
         const after = reviews.length - 1 - prs[prs.length - 1];
-        if (before) assert.ok(line.startsWith(`← +${before} `), line);
-        if (after) assert.ok(line.endsWith(` +${after} →`), line);
+        if (before) assert.ok(arrows.startsWith(`‹ +${before} `), arrows);
+        if (after) assert.ok(arrows.endsWith(` +${after} ›`), arrows);
       }
     }
   }
-  for (const index of [0, 1, 2]) {
-    await renderAt(116, index, demos.reviews);
-    assert.equal(
-      stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 · Finders · 46% │ ● web#108 · Preparing next step · 42% │ ● platform#7 · Checkout PR commit · 21% →',
-    );
-  }
-  for (const columns of [78, 58]) {
+  for (const [columns, count] of [
+    [116, 3],
+    [78, 3],
+    [58, 2],
+  ]) {
     await renderAt(columns, 1, demos.reviews);
-    assert.equal(
-      stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 46% │ ● web#108 42% │ ● platform#7 21% →',
+    const lines = stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+    assert.equal(lines.length, 8);
+    assert.equal([...lines[0].matchAll(/┌─{20}┐/g)].length, count);
+    assert.match(lines[1], /payments#42\s+46%.*web#108\s+42%/);
+    if (count === 3) assert.match(lines[1], /platform#7\s+21%/);
+    assert.ok(
+      lines.slice(2, 7).every((line) => /[▀▄█]/u.test(line)),
+      lines.join('\n'),
     );
   }
-  await renderAt(49, 1, demos.reviews);
-  assert.equal(
-    stripVTControlCharacters(app.lastFrame() ?? ''),
-    '← ● #42 46% │ ● #108 42% │ ● #7 21% →',
-  );
+});
+
+test('review rail labels and column positions stay fixed as workflows progress', async () => {
+  const frames = concurrentDemoFrames(0);
+  const reviewsAt = frames
+    .map(
+      (_, i) =>
+        frames
+          .slice(0, i + 1)
+          .flat()
+          .reduce(reduceEvent, emptyState()).reviews,
+    )
+    .filter((reviews) => reviews.length === 3);
+  for (const columns of [34, 45, 58, 78, 116]) {
+    const steps = workflowSteps(defaultSettings);
+    const view = (reviews: (typeof reviewsAt)[number]) => (
+      <ReviewRail
+        reviews={reviews}
+        index={1}
+        columns={columns}
+        steps={steps}
+        publishDetail="demo"
+      />
+    );
+    const initial = reviewsAt[0].map((review) => ({ ...review, agents: [], phases: [] }));
+    const app = await mount(view(initial));
+    const snapshot = () => stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+    const [top, labels] = snapshot();
+    const normalize = (line: string) => line.replace(/[ 0-9]{3}%/g, 'xxxx');
+    const percentages = new Set<string>();
+    const thumbnails = new Set<string>();
+    for (const reviews of [initial, ...reviewsAt]) {
+      await act(async () => app.rerender(view(reviews)));
+      const [border, line, ...thumbnail] = snapshot();
+      assert.equal(border, top);
+      assert.equal(thumbnail.length, 6);
+      assert.equal(normalize(line), normalize(labels), `${columns} cols: ${line}`);
+      for (const percent of line.matchAll(/[ 0-9]{3}%/g)) percentages.add(percent[0]);
+      thumbnails.add(thumbnail.join('\n'));
+    }
+    assert.ok(thumbnails.size > 1);
+    assert.ok(percentages.has('  0%'));
+    assert.ok(percentages.has('100%'));
+  }
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {

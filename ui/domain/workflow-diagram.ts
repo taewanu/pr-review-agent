@@ -150,6 +150,48 @@ function buildLanes(steps: WorkflowStep[]): {
   return { preparation, preReview, lanes, publish, extra };
 }
 
+export type ThumbnailCell = { upper?: DiagramTone; lower?: DiagramTone };
+
+export function downsampleDiagram(
+  rows: DiagramRow[],
+  width: number,
+  height: number,
+): ThumbnailCell[][] {
+  const source = rows.map(({ segments }) =>
+    segments.flatMap(({ text, tone }) =>
+      Array.from(text, (character) => (/\s/u.test(character) ? undefined : (tone ?? 'default'))),
+    ),
+  );
+  const sourceWidth = source.reduce((max, row) => Math.max(max, row.length), 0);
+  const pixel = (x: number, y: number) => {
+    const left = Math.floor((x * sourceWidth) / width);
+    const right = Math.max(left + 1, Math.floor(((x + 1) * sourceWidth) / width));
+    const top = Math.floor((y * source.length) / (height * 2));
+    const bottom = Math.max(top + 1, Math.floor(((y + 1) * source.length) / (height * 2)));
+    const counts = new Map<DiagramTone, number>();
+    for (let row = top; row < bottom; row++) {
+      for (let column = left; column < right; column++) {
+        const tone = source[row]?.[column];
+        if (tone) counts.set(tone, (counts.get(tone) ?? 0) + 1);
+      }
+    }
+    let dominant: DiagramTone | undefined;
+    let count = 0;
+    for (const [tone, occurrences] of counts)
+      if (occurrences > count) {
+        dominant = tone;
+        count = occurrences;
+      }
+    return dominant;
+  };
+  return Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => ({
+      upper: pixel(x, y * 2),
+      lower: pixel(x, y * 2 + 1),
+    })),
+  );
+}
+
 function laneTitle(lane: Lane): string {
   const activeFinders = lane.finders.filter((step) => !isInactive(step));
   const laneSkipped =

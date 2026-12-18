@@ -3,7 +3,12 @@ import { test } from 'node:test';
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent, type Review } from '../domain/review.js';
 import { defaultSettings, liveWorkflow, workflowSteps } from '../domain/workflow.js';
-import { buildWorkflowDiagram, rowText, type DiagramRow } from '../domain/workflow-diagram.js';
+import {
+  buildWorkflowDiagram,
+  rowText,
+  downsampleDiagram,
+  type DiagramRow,
+} from '../domain/workflow-diagram.js';
 
 function indicesOf(line: string, char: string): number[] {
   const found: number[] = [];
@@ -21,6 +26,43 @@ function completedDemoReview(): Review {
   const state = demoEvents(100).reduce(reduceEvent, emptyState());
   return state.reviews[0];
 }
+
+test('diagram thumbnails keep a fixed pixel grid and use the dominant non-blank tone', () => {
+  const rows: DiagramRow[] = [
+    {
+      key: 'a',
+      segments: [
+        { text: '    ' },
+        { text: 'xx', tone: 'done' },
+        { text: 'x', tone: 'failed' },
+        { text: ' ' },
+      ],
+    },
+    {
+      key: 'b',
+      segments: [{ text: 'x', tone: 'running' }, { text: '   ' }, { text: 'x', tone: 'inactive' }],
+    },
+  ];
+  assert.deepEqual(downsampleDiagram(rows, 2, 1), [
+    [
+      { upper: undefined, lower: 'running' },
+      { upper: 'done', lower: 'inactive' },
+    ],
+  ]);
+  assert.deepEqual(
+    downsampleDiagram([], 3, 2),
+    Array.from({ length: 2 }, () =>
+      Array.from({ length: 3 }, () => ({ upper: undefined, lower: undefined })),
+    ),
+  );
+  for (const width of [1, 10, 20]) {
+    for (const height of [1, 3, 5]) {
+      const image = downsampleDiagram(rows, width, height);
+      assert.equal(image.length, height);
+      assert.ok(image.every((row) => row.length === width));
+    }
+  }
+});
 
 test('wide diagram aligns every connector, box border, and lane center across widths', () => {
   const review = completedDemoReview();
