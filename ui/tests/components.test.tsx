@@ -8,6 +8,7 @@ import { Menu, Field, useTerminalSize } from '../components/primitives.js';
 import { Box, Text } from 'ink';
 import { Home } from '../screens/home.js';
 import { Dashboard, DashboardView } from '../screens/dashboard.js';
+import { ReviewRail } from '../screens/review-rail.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
@@ -220,6 +221,8 @@ test('dashboard navigation stays visible before, during, and after a review', as
   checkHints();
   await press(app, 'l');
   assert.match(app.lastFrame() ?? '', /Daemon output/);
+  assert.match(app.lastFrame() ?? '', /l\/Esc back · q stop/);
+  await press(app, 'l');
   checkHints();
   await press(app, 'v');
   checkHints();
@@ -278,12 +281,17 @@ test('short dashboard viewports keep review activity and navigation visible', as
         });
         const viewport = (app.lastFrame() ?? '').split('\n').slice(-rows).join('\n');
         const context = `80×${rows}, ${view}, output ${showLogs ? 'open' : 'closed'}\n${viewport}`;
-        assert.match(viewport, /example\/payments#42\s+·\s+running/, context);
-        assert.match(viewport, /Now: Preparing next step/, context);
-        assert.ok(viewport.includes(`Workflow · ${view}`), context);
         assert.equal(viewport.includes('Daemon output'), showLogs, context);
-        assert.match(viewport, /Esc PRs · q stop → home/i, context);
-        assert.match(viewport, /Workflow and models/, context);
+        if (showLogs) {
+          assert.match(viewport, /No daemon output yet\./, context);
+          assert.match(viewport, /l\/Esc back · q stop/, context);
+        } else {
+          assert.match(viewport, /example\/payments#42\s+·\s+running/, context);
+          assert.match(viewport, /Now: Preparing next step/, context);
+          assert.ok(viewport.includes(`Workflow · ${view}`), context);
+          assert.match(viewport, /Esc PRs · q stop → home/i, context);
+          assert.match(viewport, /Workflow and models/, context);
+        }
       }
     }
     await press(app, 'l');
@@ -291,17 +299,25 @@ test('short dashboard viewports keep review activity and navigation visible', as
   if (originalView !== 'diagram') await press(app, 'v');
 });
 
-test('dashboard retains the polling error and failure summary when output has room', async () => {
-  const logs = ['Polling started', 'GitHub App could not read the repository', 'Poll cycle failed'];
+test('daemon output uses the available height, scrolls independently, and follows new output', async () => {
+  const lines = [
+    ...Array.from(
+      { length: 27 },
+      (_, index) => `Poll message ${String(index + 1).padStart(2, '0')}`,
+    ),
+    'Polling started',
+    'GitHub App could not read the repository',
+    'Poll cycle failed',
+  ];
   const state = demoEvents(0).reduce(reduceEvent, emptyState());
-  const app = await mount(
+  const dashboard = (output = lines, exitCode?: number) => (
     <DashboardView
       mode={{ kind: 'watch', dryRun: true }}
       onBack={() => {}}
       dashboard={{
         state,
-        logs,
-        exitCode: undefined,
+        logs: { lines: output, first: 0 },
+        exitCode,
         now: 30,
         stopping: false,
         stop: async () => {},
@@ -310,18 +326,11 @@ test('dashboard retains the polling error and failure summary when output has ro
         changeView: () => {},
         viewNotice: '',
       }}
-    />,
+    />
   );
+  const app = await mount(dashboard());
   await press(app, 'l');
-  assert.match(app.lastFrame() ?? '', /Live polling loop · dry run · nothing posted to GitHub/);
-  for (const [rows, count] of [
-    [15, 1],
-    [21, 1],
-    [22, 2],
-    [23, 3],
-    [26, 3],
-    [27, 3],
-  ]) {
+  for (const rows of [9, 10, 15, 21, 22, 23, 26, 27]) {
     await act(async () => {
       Object.defineProperties(app.stdout, {
         columns: { value: 80, configurable: true },
@@ -329,15 +338,38 @@ test('dashboard retains the polling error and failure summary when output has ro
       });
       app.stdout.emit('resize');
     });
-    const viewport = (app.lastFrame() ?? '').split('\n').slice(-rows).join('\n');
+    const viewport = app.lastFrame() ?? '';
+    assert.ok(viewport.split('\n').length <= rows - 4, `rows=${rows}\n${viewport}`);
     assert.ok(viewport.includes('Daemon output'), `rows=${rows}\n${viewport}`);
     assert.deepEqual(
-      logs.filter((line) => viewport.includes(line)),
-      logs.slice(-count),
+      lines.filter((line) => viewport.includes(line)),
+      lines.slice(-(rows - (rows >= 10 ? 9 : 7))),
       `rows=${rows}\n${viewport}`,
     );
-    assert.match(viewport, /Workflow and models/);
+    assert.match(viewport, /l\/Esc back · q stop/);
   }
+  await press(app, '\x1b[A');
+  assert.match(app.lastFrame() ?? '', /Paused/);
+  assert.doesNotMatch(app.lastFrame() ?? '', /Poll cycle failed/);
+  const updated = [...lines, 'New daemon output'];
+  await act(async () => app.rerender(dashboard(updated)));
+  assert.doesNotMatch(app.lastFrame() ?? '', /Poll cycle failed|New daemon output/);
+  await press(app, '\x1b[B');
+  assert.match(app.lastFrame() ?? '', /Poll cycle failed/);
+  assert.doesNotMatch(app.lastFrame() ?? '', /New daemon output/);
+  await press(app, '\x1b[F');
+  assert.match(app.lastFrame() ?? '', /Following/);
+  assert.match(app.lastFrame() ?? '', /New daemon output/);
+  await act(async () => app.rerender(dashboard([...updated, 'Another daemon line'])));
+  assert.match(app.lastFrame() ?? '', /Another daemon line/);
+  await press(app, '\x1b');
+  assert.match(app.lastFrame() ?? '', /Live polling loop · dry run · nothing posted to GitHub/);
+  assert.match(app.lastFrame() ?? '', /Workflow and models/);
+  await act(async () => app.rerender(dashboard(updated, 1)));
+  assert.match(app.lastFrame() ?? '', /Stopped · exit 1/);
+  assert.match(app.lastFrame() ?? '', /New daemon output/);
+  await press(app, 'l');
+  assert.match(app.lastFrame() ?? '', /Workflow · list/);
 });
 
 test('live dry-run workflow shows its saved results after review completion', async () => {
@@ -464,6 +496,9 @@ test('overview opens the selected PR diagram and Escape returns without stopping
   frame = app.lastFrame() ?? '';
   assert.match(frame, /example\/web#108\s+·\s+running/);
   assert.match(frame, /Workflow · diagram/);
+  assert.match(frame, /← .*payments#42.*web#108.*platform#7.* →/);
+  await press(app, '\x1b[C');
+  assert.match(app.lastFrame() ?? '', /example\/platform#7\s+·\s+running/);
   await press(app, '\x1b[C');
   assert.match(app.lastFrame() ?? '', /example\/platform#7\s+·\s+running/);
   await press(app, '\x1b');
@@ -474,6 +509,41 @@ test('overview opens the selected PR diagram and Escape returns without stopping
   assert.match(app.lastFrame() ?? '', /› example\/platform#7\s+done/);
   await press(app, 'q');
   assert.equal(backs, 1);
+});
+
+test('review rail keeps the selected PR visible and accounts for hidden neighbors', async () => {
+  const demos = concurrentDemoFrames(0).slice(0, 19).flat().reduce(reduceEvent, emptyState());
+  const steps = workflowSteps(defaultSettings);
+  const reviews = Array.from({ length: 12 }, (_, index) => ({
+    ...demos.reviews[0],
+    label: `owner/repo#${100 + index}`,
+  }));
+  const view = (columns: number, index: number, entries = reviews) => (
+    <ReviewRail reviews={entries} index={index} columns={columns} steps={steps} />
+  );
+  const app = await mount(view(60, 0));
+  for (const columns of [14, 34, 58, 78, 98]) {
+    for (let index = 0; index < reviews.length; index++) {
+      await act(async () => app.rerender(view(columns, index)));
+      const line = stripVTControlCharacters(app.lastFrame() ?? '');
+      assert.match(line, /^←.* →$/);
+      assert.ok(line.length <= columns, line);
+      const prs = [...line.matchAll(/#(\d+)/g)].map((match) => Number(match[1]) - 100);
+      assert.ok(prs.includes(index), line);
+      if (columns >= 34) {
+        const before = prs[0];
+        const after = reviews.length - 1 - prs[prs.length - 1];
+        if (before) assert.ok(line.startsWith(`← +${before} `), line);
+        if (after) assert.ok(line.endsWith(` +${after} →`), line);
+      }
+    }
+  }
+  await act(async () => app.rerender(view(98, 1, demos.reviews)));
+  assert.match(app.lastFrame() ?? '', /payments#42 · Finders/);
+  await act(async () => app.rerender(view(58, 1, demos.reviews)));
+  const compact = app.lastFrame() ?? '';
+  assert.match(compact, /payments#42 \d+%.*web#108 \d+%.*platform#7 \d+%/);
+  assert.doesNotMatch(compact, /Finders/);
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {
@@ -508,11 +578,12 @@ test('review overview fits inside the terminal after shrinking width and height'
       await resize(columns, rows);
       const frame = stripVTControlCharacters(app.lastFrame() ?? '');
       const lines = frame.split('\n');
-      assert.match(frame, /Pull requests/);
-      assert.match(frame, /› e\S*/, `${columns}×${rows}: selected PR label`);
-      if (logs && rows >= 12) {
+      if (logs) {
         assert.match(frame, /Daemon output/, `${columns}×${rows}`);
         assert.match(frame, /No daemon output yet\./);
+      } else {
+        assert.match(frame, /Pull requests/);
+        assert.match(frame, /› e\S*/, `${columns}×${rows}: selected PR label`);
       }
       assert.ok(lines.length <= rows, `${columns}×${rows}: ${lines.length} rows`);
       for (const line of lines)
