@@ -11,7 +11,7 @@ import { Dashboard, DashboardView } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
-import { emptyState, reduceEvent } from '../domain/review.js';
+import { emptyState, parseEvent, reduceEvent } from '../domain/review.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -338,6 +338,49 @@ test('dashboard retains the polling error and failure summary when output has ro
     );
     assert.match(viewport, /Workflow and models/);
   }
+});
+
+test('live dry-run workflow shows its saved results after review completion', async () => {
+  const path = '/state/dry-run-results/example/payments/42/latest';
+  const state = ['review-start', 'dry-run-results', 'message', 'review-end'].reduce(
+    (current, event) => {
+      const parsed = parseEvent(
+        JSON.stringify({
+          version: 1,
+          time: 1,
+          event,
+          review: 'example/payments#42',
+          run: 'saved',
+          code: 0,
+          message: event === 'dry-run-results' ? path : 'done',
+        }),
+      );
+      assert.ok(parsed);
+      return reduceEvent(current, parsed);
+    },
+    emptyState(),
+  );
+  const app = await mount(
+    <DashboardView
+      mode={{ kind: 'watch', dryRun: true }}
+      onBack={() => {}}
+      dashboard={{
+        state,
+        logs: [],
+        exitCode: undefined,
+        now: 2,
+        stopping: false,
+        stop: async () => {},
+        steps: workflowSteps(defaultSettings),
+        view: 'diagram',
+        changeView: () => {},
+        viewNotice: '',
+      }}
+    />,
+  );
+  const frame = app.lastFrame() ?? '';
+  assert.ok(frame.includes(`Dry-run results: ${path}`));
+  assert.match(frame, /example\/payments#42\s+·\s+done/);
 });
 
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
