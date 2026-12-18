@@ -10,6 +10,7 @@ import { Home } from '../screens/home.js';
 import { Dashboard, DashboardView } from '../screens/dashboard.js';
 import { ReviewRail } from '../screens/review-rail.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
+import { buildWorkflowDiagram } from '../domain/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
 import { emptyState, parseEvent, reduceEvent, type ProgressEvent } from '../domain/review.js';
@@ -459,7 +460,7 @@ test('diagram connects each Verifier to its own branch at wide and narrow sizes'
     const app = await mount(<Text />);
     await act(async () => {
       Object.defineProperty(app.stdout, 'columns', { value: columns, configurable: true });
-      app.rerender(<>{diagramRows(workflow, columns, 10)}</>);
+      app.rerender(<>{diagramRows(buildWorkflowDiagram(workflow, columns, 10))}</>);
     });
     const frame = app.lastFrame() ?? '';
     assert.match(frame, /Risk Check/);
@@ -682,18 +683,32 @@ test('workflow thumbnails leave room for the diagram and collapse when the termi
       app.stdout.emit('resize');
     });
   };
-  await resize(40);
+  await resize(52);
   await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
   await press(app, '\x1b[B');
   await press(app, '\r');
   const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
   assert.match(frame(), /┌─{20}┐/);
-  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–14\/\d+/);
-  assert.match(frame(), /Code Finder/);
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–20\/20/);
+  assert.match(frame(), /Publish/);
+  await resize(40);
+  assert.doesNotMatch(frame(), /┌─{20}┐/);
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–20\/20/);
+  assert.match(frame(), /Publish/);
   await resize(34);
   assert.doesNotMatch(frame(), /┌─{20}┐/);
   assert.match(frame(), /‹ .*payments#42.*web#108.*platform#7.* ›/);
-  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–15\/\d+/);
+  const top = frame();
+  assert.match(top, /↓ \d+ more · ↑↓ scroll/);
+  assert.doesNotMatch(top, /Verifier · code/);
+  await press(app, '\x1b[B');
+  assert.doesNotMatch(frame(), /Prep\s+✓ Access/);
+  await press(app, '\x1b[A');
+  assert.equal(frame(), top);
+  for (let i = 0; i < 8; i++) await press(app, '\x1b[B');
+  assert.match(frame(), /Verifier · code/);
+  assert.match(frame(), /Publish/);
+  assert.match(frame(), /↑ \d+ above · ↑↓ scroll/);
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {

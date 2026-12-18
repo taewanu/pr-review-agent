@@ -14,7 +14,28 @@ export type DiagramSegment = {
 export type DiagramRow = {
   key: string;
   segments: DiagramSegment[];
+  groupEnd?: boolean;
 };
+
+export function diagramPage(rows: DiagramRow[], offset: number, capacity: number) {
+  const boundaries = [
+    0,
+    ...rows.flatMap((row, index) => (row.groupEnd || index === rows.length - 1 ? [index + 1] : [])),
+  ];
+  if (rows.length <= capacity) return { start: 0, end: rows.length, maxOffset: 0 };
+  const room = Math.max(0, capacity - 1);
+  const lastGroup = boundaries.length - 2;
+  const maxOffset = Math.min(
+    lastGroup,
+    boundaries.findIndex((start) => rows.length - start <= room),
+  );
+  const pageOffset = Math.min(offset, maxOffset);
+  const start = boundaries[pageOffset];
+  let end = start;
+  for (let i = pageOffset + 1; i < boundaries.length && boundaries[i] <= start + room; i++)
+    end = boundaries[i];
+  return { start, end, maxOffset };
+}
 
 const prepLabels = ['Access', 'PR', 'Clone', 'Checkout', 'Diff'] as const;
 
@@ -250,7 +271,7 @@ function buildNarrowDiagram(
   const { preparation, preReview, lanes, publish, extra } = buildLanes(steps);
   const rows: DiagramRow[] = [];
   if (preparation.length) {
-    rows.push({ key: 'prep', segments: prepSegments(preparation, innerWidth) });
+    rows.push({ key: 'prep', segments: prepSegments(preparation, innerWidth), groupEnd: true });
   }
   for (const step of preReview) {
     if (rows.length)
@@ -261,6 +282,7 @@ function buildNarrowDiagram(
         : `${stepLabel(step, now)} · ${step.model}`;
     rows.push({
       key: step.id,
+      groupEnd: true,
       segments: truncateSegments(
         [
           { text: '  ▼ ', tone: 'muted' },
@@ -332,11 +354,13 @@ function buildNarrowDiagram(
         ),
       });
     }
+    rows[rows.length - 1].groupEnd = true;
   });
   if (publish) {
     rows.push({ key: 'publish-stem', segments: [{ text: '  │', tone: 'muted' }] });
     rows.push({
       key: publish.id,
+      groupEnd: true,
       segments: truncateSegments(
         [
           { text: '  ▼ ', tone: 'muted' },
@@ -354,6 +378,7 @@ function buildNarrowDiagram(
   extra.forEach((step, index) => {
     rows.push({
       key: `extra-${index}-${step.id}`,
+      groupEnd: true,
       segments: truncateSegments(
         [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step), node: true }],
         innerWidth,
@@ -391,6 +416,7 @@ function buildWideDiagram(
     const prepPad = Math.max(0, Math.min(innerWidth - prepLen, c1 - Math.floor(prepLen / 2)));
     rows.push({
       key: 'prep',
+      groupEnd: true,
       segments: prepPad > 0 ? [{ text: ' '.repeat(prepPad) }, ...prep] : prep,
     });
     if (preReview.length) {
@@ -450,6 +476,7 @@ function buildWideDiagram(
     });
     rows.push({
       key: 'pre-bottom',
+      groupEnd: true,
       segments: [
         { text: topPad },
         { text: borderLine('╰', '╯', topWidth, topCenterLocal, '┬'), tone: topBorderTone },
@@ -493,13 +520,14 @@ function buildWideDiagram(
   const joinColumns = (
     key: string,
     renderCol: (meta: (typeof laneMeta)[number]) => DiagramSegment[],
+    groupEnd = false,
   ): DiagramRow => {
     const segments: DiagramSegment[] = [];
     laneMeta.forEach((meta, index) => {
       if (index > 0) segments.push(gapSeg);
       segments.push(...renderCol(meta));
     });
-    return { key, segments };
+    return { key, segments, groupEnd };
   };
 
   const boxInner = colWidth - 4;
@@ -564,12 +592,16 @@ function buildWideDiagram(
   }
 
   rows.push(
-    joinColumns('finder-bottom', (meta) => [
-      {
-        text: borderLine('╰', '╯', colWidth, localCenter, '┬'),
-        tone: meta.finderTone,
-      },
-    ]),
+    joinColumns(
+      'finder-bottom',
+      (meta) => [
+        {
+          text: borderLine('╰', '╯', colWidth, localCenter, '┬'),
+          tone: meta.finderTone,
+        },
+      ],
+      true,
+    ),
   );
 
   rows.push(
@@ -599,12 +631,16 @@ function buildWideDiagram(
   );
 
   rows.push(
-    joinColumns('verifier-bottom', (meta) => [
-      {
-        text: borderLine('╰', '╯', colWidth, publish ? localCenter : undefined, '┬'),
-        tone: meta.inactive ? 'inactive' : meta.verifierTone,
-      },
-    ]),
+    joinColumns(
+      'verifier-bottom',
+      (meta) => [
+        {
+          text: borderLine('╰', '╯', colWidth, publish ? localCenter : undefined, '┬'),
+          tone: meta.inactive ? 'inactive' : meta.verifierTone,
+        },
+      ],
+      true,
+    ),
   );
 
   if (publish) {
@@ -654,6 +690,7 @@ function buildWideDiagram(
     });
     rows.push({
       key: 'publish-bottom',
+      groupEnd: true,
       segments: [
         { text: topPad },
         { text: borderLine('╰', '╯', topWidth), tone: publishBorderTone },
@@ -664,6 +701,7 @@ function buildWideDiagram(
   extra.forEach((step, index) => {
     rows.push({
       key: `extra-${index}-${step.id}`,
+      groupEnd: true,
       segments: truncateSegments(
         [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step), node: true }],
         innerWidth,
