@@ -8,6 +8,7 @@ export type DiagramSegment = {
   text: string;
   tone?: DiagramTone;
   bold?: boolean;
+  node?: boolean;
 };
 
 export type DiagramRow = {
@@ -158,9 +159,13 @@ export function downsampleDiagram(
   height: number,
 ): ThumbnailCell[][] {
   const source = rows.map(({ segments }) =>
-    segments.flatMap(({ text, tone }) =>
-      Array.from(text, (character) => (/\s/u.test(character) ? undefined : (tone ?? 'default'))),
-    ),
+    segments.flatMap(({ text, tone, node }) => {
+      const color =
+        node && (tone === 'done' || tone === 'running' || tone === 'failed' || tone === 'default')
+          ? tone
+          : undefined;
+      return Array.from(text, (character) => (/\s/u.test(character) ? undefined : color));
+    }),
   );
   const sourceWidth = source.reduce((max, row) => Math.max(max, row.length), 0);
   const pixel = (x: number, y: number) => {
@@ -208,7 +213,7 @@ function prepSegments(preparation: WorkflowStep[], maxWidth: number): DiagramSeg
   preparation.forEach((step, index) => {
     if (index > 0) raw.push({ text: ' → ', tone: 'muted' });
     const name = prepLabels[index] ?? step.label;
-    raw.push({ text: `${symbol(step)} ${name}`, tone: stepTone(step) });
+    raw.push({ text: `${symbol(step)} ${name}`, tone: stepTone(step), node: true });
   });
   return truncateSegments(raw, maxWidth);
 }
@@ -259,7 +264,7 @@ function buildNarrowDiagram(
       segments: truncateSegments(
         [
           { text: '  ▼ ', tone: 'muted' },
-          { text, tone: stepTone(step), bold: step.status === 'running' },
+          { text, tone: stepTone(step), bold: step.status === 'running', node: true },
         ],
         innerWidth,
       ),
@@ -301,6 +306,7 @@ function buildNarrowDiagram(
               text: stepLabel(finder, now),
               tone: stepTone(finder),
               bold: finder.status === 'running',
+              node: true,
             },
           ],
           innerWidth,
@@ -319,6 +325,7 @@ function buildNarrowDiagram(
               text: stepLabel(lane.verifier, now),
               tone: verifierInactive ? 'inactive' : stepTone(lane.verifier),
               bold: lane.verifier.status === 'running',
+              node: true,
             },
           ],
           innerWidth,
@@ -337,6 +344,7 @@ function buildNarrowDiagram(
             text: publishLabel(publish, now, publishDetail),
             tone: stepTone(publish),
             bold: publish.status === 'running',
+            node: true,
           },
         ],
         innerWidth,
@@ -347,7 +355,7 @@ function buildNarrowDiagram(
     rows.push({
       key: `extra-${index}-${step.id}`,
       segments: truncateSegments(
-        [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
+        [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step), node: true }],
         innerWidth,
       ),
     });
@@ -434,6 +442,7 @@ function buildWideDiagram(
             text: fit(text, topInner),
             tone: stepTone(step),
             bold: step.status === 'running',
+            node: true,
           },
           { text: ' │', tone: topBorderTone },
         ],
@@ -537,6 +546,7 @@ function buildWideDiagram(
                   text: fit(stepLabel(finder, now), boxInner - prefix.length),
                   tone: stepTone(finder),
                   bold: finder.status === 'running',
+                  node: true,
                 },
               ]
             : [
@@ -544,6 +554,7 @@ function buildWideDiagram(
                   text: fit(stepLabel(finder, now), boxInner),
                   tone: stepTone(finder),
                   bold: finder.status === 'running',
+                  node: true,
                 },
               ]),
           { text: ' │', tone: meta.finderTone },
@@ -580,6 +591,7 @@ function buildWideDiagram(
           text: fit(verifier ? stepLabel(verifier, now) : '—', boxInner),
           tone: meta.inactive ? 'inactive' : stepTone(verifier),
           bold: verifier?.status === 'running',
+          node: true,
         },
         { text: ' │', tone },
       ];
@@ -635,6 +647,7 @@ function buildWideDiagram(
           text: fit(publishLabel(publish, now, publishDetail), topInner),
           tone: stepTone(publish),
           bold: publish.status === 'running',
+          node: true,
         },
         { text: ' │', tone: publishBorderTone },
       ],
@@ -652,7 +665,7 @@ function buildWideDiagram(
     rows.push({
       key: `extra-${index}-${step.id}`,
       segments: truncateSegments(
-        [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
+        [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step), node: true }],
         innerWidth,
       ),
     });

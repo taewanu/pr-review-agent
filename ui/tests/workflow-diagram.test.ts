@@ -27,26 +27,31 @@ function completedDemoReview(): Review {
   return state.reviews[0];
 }
 
-test('diagram thumbnails keep a fixed pixel grid and use the dominant non-blank tone', () => {
+test('diagram thumbnails keep a fixed grid and use only active or pending node text', () => {
   const rows: DiagramRow[] = [
     {
       key: 'a',
       segments: [
-        { text: '    ' },
-        { text: 'xx', tone: 'done' },
-        { text: 'x', tone: 'failed' },
-        { text: ' ' },
+        { text: '╭──╮', tone: 'done' },
+        { text: 'xx', tone: 'done', node: true },
+        { text: 'x', tone: 'failed', node: true },
+        { text: ' ', tone: 'failed', node: true },
       ],
     },
     {
       key: 'b',
-      segments: [{ text: 'x', tone: 'running' }, { text: '   ' }, { text: 'x', tone: 'inactive' }],
+      segments: [
+        { text: 'xxx', tone: 'default' },
+        { text: 'x', tone: 'running', node: true },
+        { text: 'xx', tone: 'inactive', node: true },
+        { text: 'xx', tone: 'default', node: true },
+      ],
     },
   ];
   assert.deepEqual(downsampleDiagram(rows, 2, 1), [
     [
       { upper: undefined, lower: 'running' },
-      { upper: 'done', lower: 'inactive' },
+      { upper: 'done', lower: 'default' },
     ],
   ]);
   assert.deepEqual(
@@ -62,6 +67,17 @@ test('diagram thumbnails keep a fixed pixel grid and use the dominant non-blank 
       assert.ok(image.every((row) => row.length === width));
     }
   }
+});
+
+test('wide diagram preserves node colors but not the colored boxes around them in thumbnails', () => {
+  const review = completedDemoReview();
+  const steps = liveWorkflow(workflowSteps(defaultSettings), review);
+  const rows = buildWorkflowDiagram(steps, 118, 200, review.route);
+  const border = rowByKey(rows, 'finder-top');
+  assert.ok(border.segments.some(({ tone }) => tone === 'done'));
+  assert.ok(downsampleDiagram([border], 20, 1)[0].every(({ upper, lower }) => !upper && !lower));
+  const finder = rowByKey(rows, 'finder-row-0');
+  assert.ok(downsampleDiagram([finder], 20, 1)[0].some(({ upper }) => upper === 'done'));
 });
 
 test('wide diagram aligns every connector, box border, and lane center across widths', () => {

@@ -45,7 +45,7 @@ function attemptLabels(reviews: readonly Review[]): string[] {
 
 function pixelColor(tone: DiagramTone | undefined) {
   if (!tone) return undefined;
-  return segmentProps(tone).color ?? (tone === 'muted' ? '#414141' : '#b0b0b0');
+  return segmentProps(tone).color ?? '#b0b0b0';
 }
 
 function pixelCell({ upper, lower }: ThumbnailCell, index: number) {

@@ -124,9 +124,11 @@ export function DashboardView({
   const reviewRows = 5 + Number(Boolean(resultsPath)); // Borders, title, activity, and workflow controls.
   const detailRows = view === 'list' ? 4 : 2;
   const detailAndFooterRows = 2 + detailRows + 1 + (narrow ? compactFooterRows : 4);
+  const minWorkflowRowsWithThumbnails = 14;
   const showThumbnails =
     terminal.columns >= 28 &&
-    terminal.rows > appRows + reviewRows + detailAndFooterRows + reviewRailRows;
+    terminal.rows >=
+      appRows + reviewRows + detailAndFooterRows + reviewRailRows + minWorkflowRowsWithThumbnails;
   const sharedRows = appRows + reviewRows + (showRail ? (showThumbnails ? reviewRailRows : 1) : 0);
   const fullFixedRows = sharedRows + detailAndFooterRows;
   const compact = terminal.rows <= fullFixedRows;

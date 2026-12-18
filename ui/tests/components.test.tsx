@@ -670,6 +670,32 @@ test('review rail labels and column positions stay fixed as workflows progress',
   }
 });
 
+test('workflow thumbnails leave room for the diagram and collapse when the terminal is short', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  const resize = async (rows: number) => {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: 118, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+  };
+  await resize(40);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
+  assert.match(frame(), /┌─{20}┐/);
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–14\/\d+/);
+  assert.match(frame(), /Code Finder/);
+  await resize(34);
+  assert.doesNotMatch(frame(), /┌─{20}┐/);
+  assert.match(frame(), /‹ .*payments#42.*web#108.*platform#7.* ›/);
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–15\/\d+/);
+});
+
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(
