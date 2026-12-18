@@ -22,15 +22,25 @@ def save_result(
     ) or repo in {".", ".."}:
         raise ValueError("invalid dry-run result key")
 
-    directory = state.absolute() / "dry-run-results" / owner / repo / pr / sha
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    directory = state.absolute()
+    directory.mkdir(parents=True, exist_ok=True)
+    for part in ("dry-run-results", owner, repo, pr, sha):
+        directory /= part
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.chmod(0o700)
     latest = directory / "latest"
     previous = os.readlink(latest) if latest.is_symlink() else ""
     result = Path(tempfile.mkdtemp(prefix=".result-", dir=directory))
     try:
-        shutil.copyfile(findings, result / ".pr-review-findings.json")
-        if payload is not None:
-            shutil.copyfile(payload, result / ".pr-review-payload.json")
+        result.chmod(0o700)
+        for source, name in (
+            (findings, ".pr-review-findings.json"),
+            (payload, ".pr-review-payload.json"),
+        ):
+            if source is not None:
+                destination = result / name
+                shutil.copyfile(source, destination)
+                destination.chmod(0o600)
         # Switch both files together so a failed rerun leaves the prior result readable.
         pointer = result / ".latest"
         pointer.symlink_to(result.name)
@@ -52,6 +62,7 @@ def main() -> None:
     parser.add_argument("sha")
     parser.add_argument("findings", type=Path)
     parser.add_argument("payload", type=Path, nargs="?")
+    os.umask(0o077)
     try:
         print(save_result(**vars(parser.parse_args())))
     except (OSError, ValueError) as error:

@@ -151,3 +151,45 @@ def test_live_result_replaces_same_sha_only_after_all_files_are_saved(tmp_path):
     assert not (latest / ".pr-review-payload.json").exists()
     assert not original_dir.exists()
     assert list(latest.parent.glob(".result-*")) == [latest.resolve()]
+
+
+@pytest.mark.parametrize("umask,legacy", [(0o000, False), (0o022, True), (0o777, False)])
+def test_live_result_paths_are_private(tmp_path, umask, legacy):
+    state = tmp_path / "state"
+    state.mkdir()
+    state.chmod(0o755)
+    sha = "a" * 40
+    directories = [state / "dry-run-results"]
+    for part in ("owner", "repo", "9", sha):
+        directories.append(directories[-1] / part)
+    if legacy:
+        for directory in directories:
+            directory.mkdir()
+            directory.chmod(0o755)
+    source = tmp_path / "artifact.json"
+    source.write_text("{}")
+
+    result = subprocess.run(
+        [
+            "python3",
+            str(LIB.with_name("save_dry_run.py")),
+            str(state),
+            "owner",
+            "repo",
+            "9",
+            sha,
+            str(source),
+            str(source),
+        ],
+        umask=umask,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    latest = Path(result.stdout.strip())
+    assert latest == directories[-1] / "latest"
+    assert state.stat().st_mode & 0o777 == 0o755
+    for directory in [*directories, latest.resolve()]:
+        assert directory.stat().st_mode & 0o777 == 0o700
+    for name in (".pr-review-findings.json", ".pr-review-payload.json"):
+        assert (latest / name).stat().st_mode & 0o777 == 0o600
