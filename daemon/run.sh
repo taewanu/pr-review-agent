@@ -7,6 +7,11 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+if [[ $# -gt 1 || ($# -eq 1 && "$1" != --dry-run) ]]; then
+  log_err "usage: run.sh [--dry-run]"
+  exit 1
+fi
+
 poll_interval="$(resolve_tunable POLL_INTERVAL_SECONDS "$REPO_ROOT/.env")"
 poll_interval="${poll_interval:-300}"
 if ! [[ "$poll_interval" =~ ^[0-9]+$ ]] || [[ "$poll_interval" -lt 1 ]]; then
@@ -38,9 +43,12 @@ if [[ -n "$app_id" && -n "$repos_raw" ]]; then
 fi
 
 log_info "polling loop up (pid $$, interval ${poll_interval}s, driver=run.sh per ADR 0009)"
+if [[ $# -eq 1 ]]; then
+  log_info "dry run: no reviews, replies, or checks will be posted to GitHub"
+fi
 log_route_ledger_rollup
 while true; do
   write_heartbeat || log_err "heartbeat write failed"
-  bash "$SCRIPT_DIR/poll.sh" || log_err "poll cycle exited non-zero — continuing"
+  bash "$SCRIPT_DIR/poll.sh" "$@" || log_err "poll cycle exited non-zero — continuing"
   sleep "$poll_interval"
 done

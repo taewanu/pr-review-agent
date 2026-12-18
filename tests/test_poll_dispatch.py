@@ -26,6 +26,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
 from app_auth_fixture import BOT_LOGIN_REST, install_app_stubs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -150,6 +151,7 @@ def _run_poll(
     opt_out_label: str = "no-ai-review",
     max_parallel: int = 1,
     review_sleep: float = 0,
+    dry_run: bool = False,
 ) -> PollResult:
     root = tmp_path / "root"
     daemon = root / "daemon"
@@ -162,6 +164,7 @@ def _run_poll(
     # Real scripts under test; everything else around them is a stub.
     for script in (
         DAEMON / "poll.sh",
+        DAEMON / "run.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
         *DAEMON.glob("lib-*.sh"),
@@ -206,13 +209,22 @@ def _run_poll(
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env.update(app_env)
     env["PR_REVIEW_STATE_DIR"] = str(state_dir)
+    command = ["bash", str(daemon / "poll.sh")]
+    if dry_run:
+        env["POLL_INTERVAL_SECONDS"] = "293"
+        _executable(
+            bindir / "sleep",
+            '#!/usr/bin/env bash\n[[ "$1" != 293 ]] || exit 78\nexec /bin/sleep "$@"\n',
+        )
+        command = ["bash", str(daemon / "run.sh"), "--dry-run"]
     proc = subprocess.run(
-        ["bash", str(daemon / "poll.sh")],
+        command,
         capture_output=True,
         text=True,
         env=env,
+        timeout=30,
     )
-    assert proc.returncode == 0, f"poll.sh failed:\n{proc.stderr}"
+    assert proc.returncode == (78 if dry_run else 0), f"polling failed:\n{proc.stderr}"
 
     state: dict[int, dict] = {}
     owner, repo = OWNER_REPO.split("/")
@@ -396,3 +408,29 @@ def test_parallel_dispatch_preserves_per_pr_scoping(tmp_path):
     )
     assert res.last_sha_for(1) == ""
     assert res.last_sha_for(2) == SHA_PRIOR
+
+
+@pytest.mark.parametrize("review_fail", [set(), {3}])
+def test_dry_run_dispatches_read_only_without_advancing_review_state(tmp_path, review_fail):
+    res = _run_poll(
+        tmp_path,
+        [_pr(1), _pr(2), _pr(3), _pr(4, draft=True), _pr(5, labels=["no-ai-review"]), _pr(6)],
+        reviews={6: [_sentinel_review(SHA_HEAD)]},
+        state_seed={2: SHA_PRIOR},
+        review_fail=review_fail,
+        max_parallel=3,
+        review_sleep=1,
+        dry_run=True,
+    )
+    assert res.peak_concurrency == 3
+    assert len(res.review_calls) == 3
+    assert all("--dry-run" in call.split() for call in res.review_calls)
+    assert res.last_sha_for(1) == ""
+    assert res.last_sha_for(2) == SHA_PRIOR
+    assert res.last_sha_for(3) == ""
+    assert not res.reply_calls
+    assert res.state == {
+        2: {"last_reviewed_sha": SHA_PRIOR, "review_id": 0, "ts_iso": "2026-06-01T00:00:00Z"},
+    }
+    assert "3 reviewed" in res.stderr
+    assert ("1 failed" in res.stderr) == bool(review_fail)

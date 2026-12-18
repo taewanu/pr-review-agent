@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034,SC2154
 
 if [[ $DRY_RUN -eq 1 ]]; then
-  ui_event phase-start --name publish --message "Saving dry-run review payload"
+  ui_event phase-start --name publish --message "Rendering dry-run review payload"
 else
   ui_event phase-start --name publish --message "Combining verified findings and posting review"
 fi
@@ -28,13 +28,12 @@ if [[ "$new_findings_total" -gt 0 ]]; then
 fi
 
 if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
-  log_info "dry-run: ${new_findings_total} finding(s), posting nothing (per-PR clone kept)"
+  log_info "dry-run: ${new_findings_total} finding(s), posting nothing"
   if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" --dry-run >/dev/null 2>"$POST_ERR"; then
     cat "$POST_ERR" >&2
     log_failure "$(extract_category "$POST_ERR")" "$PR_URL" "$HEAD_OID" "review preview failed"
     exit 1
   fi
-  emit_dryrun_contract "$new_findings_total"
 elif [[ "$new_findings_total" -gt 0 ]]; then
   log_step "submitting review"
   post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID")
@@ -58,10 +57,13 @@ elif [[ "$new_findings_total" -gt 0 ]]; then
   fi
 elif [[ $DRY_RUN -eq 1 ]]; then
   # A zero-finding eval is a result, not a pipeline failure.
-  log_info "dry-run: no findings at $HEAD_OID, posting nothing (per-PR clone kept)"
-  emit_dryrun_contract 0
+  log_info "dry-run: no findings at $HEAD_OID, posting nothing"
 else
   log_info "no new findings at $HEAD_OID; skipping review object (ADR 0020)"
+fi
+
+if [[ $DRY_RUN -eq 1 && $KEEP_SCRATCH -eq 1 ]]; then
+  emit_dryrun_contract "$new_findings_total"
 fi
 
 STATUS_DONE=1

@@ -48,7 +48,7 @@ export function Home({
             {
               label: 'Start live reviews',
               value: 'watch',
-              hint: 'polls configured repos and posts to GitHub',
+              hint: 'polls configured repos · choose whether to post',
             },
             { label: 'Review one pull request', value: 'review' },
             {
@@ -69,15 +69,21 @@ export function Home({
       {screen === 'watch' && (
         <>
           <Text color="yellow">
-            This starts the daemon and reviews every open non-draft PR in your configured repos.
-            Reviews spend model usage and post to GitHub.
+            The daemon reviews every open non-draft PR in your configured repos that needs a review.
+            Both options use your model account.
           </Text>
+          <Text dimColor>Dry runs may review the same PR again on the next cycle.</Text>
           <Menu
             items={[
               { label: 'Back', value: 'back' },
-              { label: 'Start live reviews', value: 'start' },
+              { label: 'Dry run · do not post', value: 'dry' },
+              { label: 'Start live reviews and post to GitHub', value: 'post' },
             ]}
-            onSelect={(value) => (value === 'back' ? setScreen('menu') : onRun({ kind: 'watch' }))}
+            onSelect={(value) =>
+              value === 'back'
+                ? setScreen('menu')
+                : onRun({ kind: 'watch', dryRun: value === 'dry' })
+            }
           />
         </>
       )}
