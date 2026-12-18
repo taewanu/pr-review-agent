@@ -1,10 +1,11 @@
 import React, { act } from 'react';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 import { cleanup, render } from 'ink-testing-library';
 import { BANNER_FRAME_COUNT, BANNER_INTERVAL_MS } from '../components/banner.js';
 import { Menu, Field, useTerminalSize } from '../components/primitives.js';
-import { Text } from 'ink';
+import { Box, Text } from 'ink';
 import { Home } from '../screens/home.js';
 import { Dashboard } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
@@ -255,4 +256,43 @@ test('overview opens the selected PR diagram and Escape returns without stopping
   assert.match(app.lastFrame() ?? '', /› example\/platform#7\s+done/);
   await press(app, 'q');
   assert.equal(backs, 1);
+});
+
+test('review overview fits inside the terminal after shrinking width and height', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(
+    <Box flexDirection="column" paddingX={1}>
+      <Box marginY={1}>
+        <Text>pr-review-agent / local review TUI</Text>
+      </Box>
+      <Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />
+    </Box>,
+  );
+  const resize = async (columns: number, rows: number) => {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: columns, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+  };
+  await resize(124, 39);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  for (const logs of [false, true]) {
+    if (logs) await press(app, 'l');
+    for (const [columns, rows] of [
+      [54, 39],
+      [36, 14],
+      [24, 10],
+    ]) {
+      await resize(columns, rows);
+      const frame = stripVTControlCharacters(app.lastFrame() ?? '');
+      const lines = frame.split('\n');
+      assert.match(frame, /Pull requests/);
+      assert.ok(lines.length <= rows, `${columns}×${rows}: ${lines.length} rows`);
+      for (const line of lines)
+        assert.ok(line.length <= columns, `${columns}×${rows}: ${line.length} columns: ${line}`);
+    }
+  }
 });

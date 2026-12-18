@@ -113,20 +113,23 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       ))}
     </Panel>
   );
-  if (showReviewList)
+  if (showReviewList) {
+    const height = Math.max(0, terminal.rows - 4);
+    const logHeight = displayLogs && height >= logRows + 12 ? logRows + 3 : 0;
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" height={height < 2 ? height : undefined} overflow="hidden">
         {header}
         <ReviewList
           reviews={reviews}
           selectedLabel={selectedLabel}
           now={now}
-          columns={terminal.columns}
-          capacity={Math.max(1, terminal.rows - 11 - (displayLogs ? logRows + 3 : 0))}
+          columns={Math.max(0, terminal.columns - 2)}
+          height={Math.max(0, height - 2 - logHeight)}
         />
-        {output}
+        {logHeight > 0 && output}
       </Box>
     );
+  }
   return (
     <Box flexDirection="column">
       {header}

@@ -55,10 +55,20 @@ else if (args.length > 1 || (args[0] && !['--demo', 'setup'].includes(args[0])))
   );
   process.exitCode = 2;
 } else {
-  render(
+  const { stdout } = process;
+  let previousColumns = stdout.columns;
+  const clearReflowedFrame = () => {
+    if (stdout.columns < previousColumns) stdout.write('\x1b[2J\x1b[H');
+    previousColumns = stdout.columns;
+  };
+  // The terminal has already reflowed the old frame when Ink erases it by line count.
+  stdout.prependListener('resize', clearReflowedFrame);
+  const app = render(
     <App
       initial={args[0] === '--demo' ? { kind: 'demo' } : args[0] === 'setup' ? 'setup' : 'home'}
     />,
     { exitOnCtrlC: false },
   );
+  const stopResizing = () => stdout.off('resize', clearReflowedFrame);
+  void app.waitUntilExit().then(stopResizing, stopResizing);
 }
