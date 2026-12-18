@@ -189,7 +189,7 @@ data = open(src, "rb").read()
 for pair in pairs:
     line = pair.encode()
     key = line.split(b"=", 1)[0]
-    pat = re.compile(rb"^[ \t]*" + re.escape(key) + rb"[ \t]*=[^\r\n]*", re.M)
+    pat = re.compile(rb"^[ \t]*" + re.escape(key) + rb"[ \t]*=[^\r\n]*\r?", re.M)
     matches = list(pat.finditer(data))
     if matches:
         for dup in reversed(matches[1:]):

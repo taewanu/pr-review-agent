@@ -88,9 +88,10 @@ def test_setup_model_rejects_out_of_range_max_parallel(tmp_path):
 
 def test_max_parallel_matches_load_config_parsing_and_deduplicates_writes(tmp_path):
     dotenv = tmp_path / ".env"
-    dotenv.write_text(
-        "REPOS=owner/repo\nGITHUB_APP_ID=12345\nREVIEW_HARNESS=claude\nREVIEW_MODEL=sonnet\n"
-        "MAX_PARALLEL=2\nMAX_PARALLEL = 04\n"
+    dotenv.write_bytes(
+        b"REPOS=owner/repo\nGITHUB_APP_ID=12345\n"
+        b"REVIEW_HARNESS = codex\r\nREVIEW_HARNESS=claude\nREVIEW_MODEL=sonnet\n"
+        b"MAX_PARALLEL=2\r\nMAX_PARALLEL = 04\n"
     )
     tui = subprocess.run(
         ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
