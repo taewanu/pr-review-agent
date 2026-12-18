@@ -253,7 +253,22 @@ export function useSetup() {
       return;
     }
     if (result.code === 0) {
-      setSavedSettings(settings);
+      const normalizedCouncil = settings.council
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .map((entry) => modelTarget(entry, settings.harness))
+        .join(',');
+      const nextSaved: Settings = {
+        ...settings,
+        model:
+          settings.harness === 'claude' && !settings.model
+            ? configuration.defaultModel
+            : settings.model,
+        council: normalizedCouncil,
+      };
+      setSavedSettings(nextSaved);
+      setSettings(nextSaved);
       setSaved(true);
       clearDraft();
       setNotice(

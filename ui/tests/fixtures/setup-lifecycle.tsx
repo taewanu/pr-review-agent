@@ -118,6 +118,25 @@ assert.match(
 assert.equal(drafts().length, 0);
 await unmount();
 
+// Saving a bare council model normalizes its CLI prefix so a later Edit more + CLI switch keeps it.
+saveConfig('codex', 'gpt-base');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+);
+await mount();
+await act(async () => current.update('council', 'bare-council'));
+await act(async () => current.save(false));
+assert.equal(current.settings.council, 'codex:bare-council');
+await act(async () => current.editMore());
+await act(async () => current.selectHarness('claude'));
+await act(async () => current.save(false));
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--council-models\ncodex:bare-council/,
+);
+await unmount();
+
 // Exercise the rendered Ink controls against isolated files and the stub writer.
 saveConfig('codex', 'old-default');
 writeFileSync(
