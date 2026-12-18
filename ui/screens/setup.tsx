@@ -12,6 +12,7 @@ import {
   type CatalogModel,
 } from '../domain/setup.js';
 import {
+  codeFinderCouncilCondition,
   codeFinderModelLimit,
   councilMembers,
   stepDraftDiff,
@@ -158,7 +159,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       detail: councilSummary.padEnd(22),
       badge: changeById.has('council') ? 'edited' : unusedCount > 0 ? 'has unused' : undefined,
       badgeColor: 'yellow',
-      hint: 'Ordered list: first model runs by default, first two only on large behavior or mixed diffs.',
+      hint: `First model runs on every PR; second only for ${codeFinderCouncilCondition}.`,
     },
     {
       label: 'Save settings…'.padEnd(18),
@@ -615,9 +616,11 @@ export function Setup({ onBack }: { onBack: () => void }) {
                 Council member #{setup.councilIndex + 1} · {councilList[setup.councilIndex]}
               </Text>
               <Text dimColor>
-                {setup.councilIndex < codeFinderModelLimit
-                  ? 'Active Code Finder slot (runs in parallel).'
-                  : `Unused slot (only the first ${codeFinderModelLimit} entries run). Move up to activate or remove.`}
+                {setup.councilIndex === 0
+                  ? 'Runs on every PR.'
+                  : setup.councilIndex < codeFinderModelLimit
+                    ? `Runs in parallel with the first model only for ${codeFinderCouncilCondition}.`
+                    : `Unused slot (only the first ${codeFinderModelLimit} entries can run). Move up or remove.`}
               </Text>
             </Box>
             <Menu

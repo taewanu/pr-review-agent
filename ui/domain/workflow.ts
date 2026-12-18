@@ -20,6 +20,7 @@ export const defaultSettings: Settings = {
 };
 
 export const codeFinderModelLimit = 2;
+export const codeFinderCouncilCondition = 'behavior changes or mixed PRs with diffs over 16 KiB';
 
 const preparationPhases = [
   ['preflight', 'Check access'],
@@ -168,7 +169,7 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
       id: i ? `code-${i + 1}` : 'code',
       label: codeSteps.length > 1 ? `Code Finder ${i + 1}` : 'Code Finder',
       model,
-      condition: i ? 'behavior changes or mixed PRs; skipped for tidying' : 'every PR',
+      condition: i ? codeFinderCouncilCondition : 'every PR',
       editable: true,
     })),
     step('intent', 'when description or linked issue exists'),
