@@ -158,14 +158,17 @@ await act(async () => {
 });
 assert.match(app.lastFrame() ?? '', /Risk Check/);
 assert.match(app.lastFrame() ?? '', /Router.*rules.*no model/);
+assert.match(app.lastFrame() ?? '', /Selected:.*Risk Check/);
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Use workflow default/);
+assert.match(app.lastFrame() ?? '', /✓ current/);
 await act(async () => app.stdin.write('\x1b[A'));
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /model for claude/);
 await act(async () => app.stdin.write('chosen-risk'));
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Risk Check.*claude:chosen-risk/);
+assert.match(app.lastFrame() ?? '', /Draft change:.*→.*claude:chosen-risk/);
 await unmount();
 await mount();
 assert.equal(
@@ -173,9 +176,41 @@ assert.equal(
   'claude:chosen-risk',
   'step edits survive unmount',
 );
+await act(async () => current.selectMaxParallel('0'));
+assert.match(current.notice, /1 to 16/);
+await act(async () => current.selectMaxParallel('4'));
+assert.equal(current.settings.maxParallel, '4');
 await act(async () => current.save(false));
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--step-model\nrisk-check\nclaude:chosen-risk/,
 );
+assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--max-parallel\n4/);
+await unmount();
+
+// Waiting state during save shows progress panel, models being tested, and cancels cleanly on Esc.
+saveConfig('claude', 'rendered');
+writeFileSync(join(root, 'bin/setup-model.sh'), '#!/usr/bin/env bash\nsleep 5\n');
+await act(async () => {
+  app = render(<Setup onBack={() => {}} />);
+});
+await act(async () => {
+  Object.defineProperties(app.stdout, {
+    columns: { value: 110, configurable: true },
+    rows: { value: 40, configurable: true },
+  });
+  app.stdout.emit('resize');
+});
+// Move up twice from row 0: wraps to Back, then Save settings…
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Send test calls, then save/);
+// Choose "Send test calls, then save" (second option)
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Testing models & saving to \.env/);
+assert.match(app.lastFrame() ?? '', /claude:rendered/);
+assert.match(app.lastFrame() ?? '', /Esc cancels the operation/);
+await act(async () => app.stdin.write('\x1b'));
 await unmount();

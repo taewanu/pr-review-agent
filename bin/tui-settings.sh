@@ -9,6 +9,7 @@ if [[ "${PRA_TUI_EFFECTIVE:-0}" != 1 ]]; then
   unset RISK_CHECK_MODEL INTENT_FINDER_MODEL SECURITY_FINDER_MODEL
   unset CODE_VERIFIER_MODEL INTENT_VERIFIER_MODEL SECURITY_VERIFIER_MODEL
 fi
+unset MAX_PARALLEL
 steps='{}'
 for step in risk-check intent security verifier-code verifier-intent verifier-security; do
   key="$(step_model_key "$step")"
@@ -19,7 +20,9 @@ jq -n \
   --arg model "$(resolve_tunable REVIEW_MODEL "$dotenv")" \
   --arg effort "$(resolve_tunable REVIEW_EFFORT "$dotenv")" \
   --arg council "$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$dotenv")" \
+  --arg maxParallel "$(resolve_tunable MAX_PARALLEL "$dotenv")" \
   --argjson steps "$steps" \
   --arg defaultModel "$(REVIEW_MODEL='' resolve_review_model /dev/null claude)" \
   '{settings: {harness: (if $harness == "" then "claude" else $harness end), model: $model,
-    effort: (if $effort == "" then "high" else $effort end), council: $council, steps: $steps}, defaultModel: $defaultModel}'
+    effort: (if $effort == "" then "high" else $effort end), council: $council,
+    maxParallel: (if $maxParallel == "" then "1" else $maxParallel end), steps: $steps}, defaultModel: $defaultModel}'

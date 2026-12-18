@@ -34,6 +34,7 @@ def test_read_saved_settings_ignores_shell_overrides_without_evaluating_dotenv(t
         "model": "saved-model",
         "effort": "medium",
         "council": f"$(touch {marker})",
+        "maxParallel": "1",
         "steps": dict.fromkeys(
             [
                 "risk-check",
@@ -48,6 +49,41 @@ def test_read_saved_settings_ignores_shell_overrides_without_evaluating_dotenv(t
     }
     assert not marker.exists()
     assert "not-returned" not in result.stdout
+
+
+def test_max_parallel_reads_dotenv_only(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("MAX_PARALLEL=4\n")
+    for effective in ("0", "1"):
+        result = subprocess.run(
+            ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
+            env={**os.environ, "MAX_PARALLEL": "9", "PRA_TUI_EFFECTIVE": effective},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(result.stdout)["settings"]["maxParallel"] == "4"
+
+
+def test_setup_model_rejects_out_of_range_max_parallel(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("REVIEW_HARNESS=claude\nREVIEW_MODEL=sonnet\nMAX_PARALLEL=2\n")
+    for bad in ("0", "17", "abc"):
+        result = subprocess.run(
+            [
+                "bash",
+                str(ROOT / "bin/setup-model.sh"),
+                "--max-parallel",
+                bad,
+                "--no-test-call",
+                str(dotenv),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1
+        assert "1 to 16" in result.stderr
+        assert "MAX_PARALLEL=2" in dotenv.read_text()
 
 
 def test_step_settings_read_saved_or_effective_values(tmp_path):

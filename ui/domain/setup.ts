@@ -12,6 +12,7 @@ export type Settings = {
   model: string;
   effort: string;
   council: string;
+  maxParallel?: string;
   steps?: Partial<Record<ModelStep, string>>;
 };
 export const settingKeys = {
@@ -23,11 +24,25 @@ export const settingKeys = {
 const fields = Object.keys(settingKeys) as (keyof typeof settingKeys)[];
 export const harnesses = ['claude', 'codex', 'agy'] as const;
 export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const maxParallelMin = 1;
+export const maxParallelMax = 16;
+export const maxParallelPresets = ['1', '2', '3', '4', '6', '8', '12', '16'] as const;
 export type Harness = (typeof harnesses)[number];
 export type Effort = (typeof efforts)[number];
 
 export const isHarness = (value: string): value is Harness =>
   harnesses.some((harness) => harness === value);
+
+export function isValidMaxParallel(value: string): boolean {
+  return (
+    /^[1-9]\d*$/.test(value) && Number(value) >= maxParallelMin && Number(value) <= maxParallelMax
+  );
+}
+
+export function normalizedMaxParallel(settings: Settings): string {
+  const value = settings.maxParallel?.trim();
+  return value || '1';
+}
 
 export function changeHarness(settings: Settings, harness: Harness): Settings {
   return { ...settings, harness, model: harness === settings.harness ? settings.model : '' };
@@ -36,6 +51,11 @@ export function changeHarness(settings: Settings, harness: Harness): Settings {
 export function isSettingsRecord(value: unknown): value is Settings {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
+  if (
+    record.maxParallel !== undefined &&
+    (typeof record.maxParallel !== 'string' || record.maxParallel.length > 16)
+  )
+    return false;
   if (record.steps !== undefined) {
     if (!record.steps || typeof record.steps !== 'object' || Array.isArray(record.steps))
       return false;
@@ -59,6 +79,12 @@ export function saveArguments(settings: Settings, probe: boolean): string[] {
     throw new Error('Choose a model for Codex or Antigravity before saving.');
   if (!efforts.some((effort) => effort === settings.effort))
     throw new Error('Choose a supported effort level.');
+  if (
+    settings.maxParallel !== undefined &&
+    settings.maxParallel !== '' &&
+    !isValidMaxParallel(settings.maxParallel)
+  )
+    throw new Error(`Choose a parallel review count from ${maxParallelMin} to ${maxParallelMax}.`);
   const args = [
     '--harness',
     settings.harness,
@@ -67,6 +93,7 @@ export function saveArguments(settings: Settings, probe: boolean): string[] {
     '--council-models',
     settings.council,
   ];
+  if (settings.maxParallel) args.push('--max-parallel', settings.maxParallel);
   if (settings.model) args.push('--model', settings.model);
   for (const step of Object.keys(stepModelKeys) as ModelStep[])
     if (settings.steps?.[step] !== undefined)

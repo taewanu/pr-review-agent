@@ -8,10 +8,19 @@ import {
   writeDraft,
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
-import { chooseStepModel, modelTarget, workflowModelSettings } from '../domain/workflow.js';
+import {
+  chooseStepModel,
+  draftChanges,
+  modelTarget,
+  uniqueEditableModels,
+  workflowModelSettings,
+} from '../domain/workflow.js';
 import {
   changeHarness,
   isHarness,
+  isValidMaxParallel,
+  maxParallelMax,
+  maxParallelMin,
   saveArguments,
   type Effort,
   type Harness,
@@ -19,10 +28,12 @@ import {
   type ModelStep,
 } from '../domain/setup.js';
 
-type SetupScreen =
+export type SetupScreen =
   | 'summary'
   | 'harness'
   | 'effort'
+  | 'parallel'
+  | 'parallelCustom'
   | 'model'
   | 'council'
   | 'models'
@@ -33,18 +44,22 @@ type SetupScreen =
   | 'stepHarness'
   | 'stepModel';
 
+export type BusyOperation =
+  { kind: 'saving'; probe: boolean; models: string[] } | { kind: 'discover'; harness: string };
+
 export function useSetup() {
   const [configuration] = useState(() => {
     try {
       return { ...readConfiguration(), error: '' };
     } catch (error) {
       return {
-        settings: { harness: 'claude', model: '', effort: 'high', council: '' },
+        settings: { harness: 'claude', model: '', effort: 'high', council: '', maxParallel: '1' },
         defaultModel: '',
         error: clean((error as Error).message),
       };
     }
   });
+  const [savedSettings, setSavedSettings] = useState<Settings>(configuration.settings);
   const [draft] = useState(() => readDraft());
   const [settings, setSettings] = useState<Settings>(() =>
     draft
@@ -62,24 +77,39 @@ export function useSetup() {
         ? 'The saved CLI is invalid. Choose a supported CLI to repair it.'
         : '') ||
       (draft
-        ? 'Resumed saved setup prompts. Nothing has been written to .env.'
+        ? 'Resumed unsaved draft. Nothing has been written to .env yet.'
         : 'Changes stay in a draft until you save.'),
   );
   const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
   const [editingStep, setEditingStep] = useState('');
+  const [lastMenuId, setLastMenuId] = useState('risk-check');
   const [pickerHarness, setPickerHarness] = useState<Harness>('claude');
-  const [busy, setBusy] = useState(false);
+  const [busyOperation, setBusyOperation] = useState<BusyOperation | undefined>(undefined);
+  const [busyElapsed, setBusyElapsed] = useState(0);
   const operation = useRef<AbortController | undefined>(undefined);
   const [saved, setSaved] = useState(false);
+
+  const busy = busyOperation !== undefined;
+  const changes = draftChanges(savedSettings, settings, configuration.defaultModel);
+
+  useEffect(() => {
+    if (!busyOperation) return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      setBusyElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [busyOperation]);
+
   useEffect(() => {
     if (!saved)
       try {
-        if (JSON.stringify(settings) !== JSON.stringify(configuration.settings))
+        if (JSON.stringify(settings) !== JSON.stringify(savedSettings))
           writeDraft({
             ...settings,
             steps: Object.fromEntries(
               Object.entries(settings.steps ?? {}).filter(
-                ([step, model]) => model !== configuration.settings.steps?.[step as ModelStep],
+                ([step, model]) => model !== savedSettings.steps?.[step as ModelStep],
               ),
             ),
           });
@@ -87,19 +117,45 @@ export function useSetup() {
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
       }
-  }, [settings, saved, configuration.settings]);
+  }, [settings, saved, savedSettings]);
   useEffect(() => () => operation.current?.abort(), []);
+
   const selectHarness = (harness: Harness) => {
+    setSaved(false);
     setSettings((s) => changeHarness(s, harness));
+    setLastMenuId('harness');
     setScreen('summary');
+    setNotice(`Default CLI set to ${harness} in draft. Save settings to apply.`);
   };
   const selectEffort = (effort: Effort) => {
+    setSaved(false);
     setSettings((s) => ({ ...s, effort }));
+    setLastMenuId('effort');
     setScreen('summary');
+    setNotice(`Effort set to ${effort} in draft. Save settings to apply.`);
+  };
+  const selectMaxParallel = (value: string) => {
+    const trimmed = value.trim();
+    if (!isValidMaxParallel(trimmed)) {
+      setNotice(`Enter a whole number from ${maxParallelMin} to ${maxParallelMax}.`);
+      return;
+    }
+    setSaved(false);
+    setSettings((s) => ({ ...s, maxParallel: trimmed }));
+    setLastMenuId('parallel');
+    setScreen('summary');
+    setNotice(`Parallel reviews set to ${trimmed} in draft. Save settings to apply.`);
   };
   const update = (field: 'model' | 'council', value: string) => {
+    setSaved(false);
     setSettings((s) => ({ ...s, [field]: value }));
+    setLastMenuId(field);
     setScreen('summary');
+    setNotice(
+      field === 'model'
+        ? 'Default model updated in draft. Save settings to apply.'
+        : 'Code Finder council updated in draft. Save settings to apply.',
+    );
   };
   const steps = workflowModelSettings(settings, configuration.defaultModel);
   const pickStep = (id: string) => {
@@ -109,31 +165,35 @@ export function useSetup() {
       return;
     }
     setEditingStep(id);
+    setLastMenuId(id);
     const harness = step.model.split(':')[0];
     setPickerHarness(isHarness(harness) ? harness : 'claude');
     setScreen('picker');
   };
   const chooseModel = (target: string) => {
+    setSaved(false);
     setSettings((settings) =>
       chooseStepModel(settings, editingStep, target, configuration.defaultModel),
     );
     setScreen('summary');
     setNotice('Model changed in the draft. Save settings to apply it.');
   };
-  const begin = () => {
+  const begin = (op: BusyOperation) => {
     const controller = new AbortController();
     operation.current = controller;
-    setBusy(true);
+    setBusyElapsed(0);
+    setBusyOperation(op);
     return controller;
   };
   const end = () => {
     operation.current = undefined;
-    setBusy(false);
+    setBusyOperation(undefined);
+    setBusyElapsed(0);
   };
   const discover = async (step = editingStep) => {
     const harness = step ? pickerHarness : settings.harness;
-    const controller = begin();
-    setNotice('Asking the selected CLI for its model list…');
+    const controller = begin({ kind: 'discover', harness });
+    setNotice(`Asking ${harness} for its available models…`);
     const result = await capture(
       'bin/setup-model.sh',
       ['--list-models', '--harness', harness],
@@ -141,6 +201,7 @@ export function useSetup() {
     );
     end();
     if (controller.signal.aborted) {
+      setNotice('Model discovery cancelled.');
       setScreen('summary');
       return;
     }
@@ -178,18 +239,21 @@ export function useSetup() {
       setScreen('summary');
       return;
     }
-    const controller = begin();
+    const probedModels = uniqueEditableModels(steps);
+    const controller = begin({ kind: 'saving', probe, models: probedModels });
     setScreen('saving');
     setNotice(
-      probe ? 'Checking the models before saving…' : 'Validating and saving without test calls…',
+      probe ? 'Testing models before writing .env…' : 'Validating and writing settings to .env…',
     );
     const result = await capture('bin/setup-model.sh', args, controller.signal);
     end();
     if (controller.signal.aborted) {
+      setNotice('Save cancelled. Your draft is still kept.');
       setScreen('summary');
       return;
     }
     if (result.code === 0) {
+      setSavedSettings(settings);
       setSaved(true);
       clearDraft();
       setNotice(
@@ -203,17 +267,25 @@ export function useSetup() {
   };
   return {
     settings,
+    savedSettings,
+    defaultModel: configuration.defaultModel,
+    changes,
     screen,
     setScreen,
     notice,
     setNotice,
     models,
     busy,
+    busyOperation,
+    busyElapsed,
     selectHarness,
     selectEffort,
+    selectMaxParallel,
     update,
     steps,
     editingStep,
+    lastMenuId,
+    setLastMenuId,
     pickerHarness,
     pickStep,
     chooseModel,
@@ -226,18 +298,25 @@ export function useSetup() {
       editingStep ? chooseModel(modelTarget(model, pickerHarness)) : update('model', model),
     editDefault: () => {
       setEditingStep('');
+      setLastMenuId('model');
       setScreen('model');
     },
     discover,
     discoverDefault: () => {
       setEditingStep('');
+      setLastMenuId('discover-default');
       return discover('');
     },
     save,
+    editMore: () => {
+      setSaved(false);
+      setScreen('summary');
+      setNotice('All changes saved. Edit any setting below.');
+    },
     overrides: environmentOverrides(),
     cancel: () => {
       operation.current?.abort();
-      setNotice('Stopping…');
+      setNotice('Cancelling…');
     },
   };
 }

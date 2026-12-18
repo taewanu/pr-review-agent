@@ -1,98 +1,328 @@
 import { Box, Text, useInput } from 'ink';
-import { Field, Menu, Panel } from '../components/primitives.js';
+import { Field, Menu, Panel, type BadgeColor, type MenuItem } from '../components/primitives.js';
+import { useFrame } from '../core/use-frame.js';
 import { useSetup } from '../core/use-setup.js';
-import { efforts, harnesses } from '../domain/setup.js';
+import {
+  efforts,
+  harnesses,
+  maxParallelMax,
+  maxParallelMin,
+  maxParallelPresets,
+  normalizedMaxParallel,
+} from '../domain/setup.js';
+import {
+  codeFinderModelLimit,
+  codeModels,
+  stepDraftDiff,
+  uniqueEditableModels,
+  type StepOrigin,
+} from '../domain/workflow.js';
+
+const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+
+function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
+  switch (origin) {
+    case 'custom':
+      return { text: 'custom', color: 'magenta' };
+    case 'council':
+      return { text: 'council', color: 'cyan' };
+    case 'unused':
+      return { text: 'unused', color: 'yellow' };
+    default:
+      return { text: 'default', color: 'gray' };
+  }
+}
 
 export function Setup({ onBack }: { onBack: () => void }) {
   const setup = useSetup();
-  const { settings, screen, setScreen, notice, busy } = setup;
+  const { settings, savedSettings, defaultModel, changes, screen, setScreen, notice, busy } = setup;
   const editing = setup.steps.find((step) => step.id === setup.editingStep);
+  const spinnerFrame = useFrame(SPINNER_FRAMES.length, 100, busy);
+  const spinner = SPINNER_FRAMES[spinnerFrame];
+  const parallel = normalizedMaxParallel(settings);
+  const savedParallel = normalizedMaxParallel(savedSettings);
+  const defaultDisplay = `${settings.harness}:${settings.model || defaultModel || '(daemon default)'}`;
+  const councilList = settings.council ? codeModels(settings, defaultModel) : [];
+  const unusedCount = Math.max(0, councilList.length - codeFinderModelLimit);
+  const councilSummary =
+    councilList.length === 0
+      ? 'default (1 model)'
+      : unusedCount > 0
+        ? `${Math.min(councilList.length, codeFinderModelLimit)} active, ${unusedCount} unused`
+        : `${councilList.length} active`;
+  const changeById = new Map(changes.map((change) => [change.id, change]));
+
   useInput((input, key) => {
     if (key.escape) {
       if (busy) setup.cancel();
       else if (['stepHarness', 'stepModel', 'models'].includes(screen) && editing)
         setScreen('picker');
+      else if (screen === 'parallelCustom') setScreen('parallel');
       else if (screen !== 'summary') setScreen('summary');
       else onBack();
     }
   });
+
+  const summaryItems: MenuItem<string>[] = [
+    ...setup.steps.map((step) => {
+      const diff = stepDraftDiff(savedSettings, settings, step.id, defaultModel);
+      const origin = originBadge(step.origin);
+      const shortLabel = step.id.startsWith('verifier-') ? 'Verifier' : step.label;
+      return {
+        label: shortLabel.padEnd(18),
+        value: step.id,
+        section: step.section,
+        detail: step.model.padEnd(22),
+        badge: diff ? `${origin.text} · edited` : origin.text,
+        badgeColor: diff ? ('yellow' as const) : origin.color,
+        hint: step.condition,
+      };
+    }),
+    {
+      label: 'Default CLI'.padEnd(18),
+      value: 'harness',
+      section: 'Defaults & concurrency',
+      detail: settings.harness.padEnd(22),
+      badge: changeById.has('harness') ? 'edited' : undefined,
+      badgeColor: 'yellow',
+      hint: 'Agent CLI used by steps without an explicit CLI prefix (claude, codex, or agy).',
+    },
+    {
+      label: 'Default model'.padEnd(18),
+      value: 'model',
+      section: 'Defaults & concurrency',
+      detail: (settings.model || defaultModel || '(daemon default)').padEnd(22),
+      badge: changeById.has('model') ? 'edited' : undefined,
+      badgeColor: 'yellow',
+      hint: 'Model inherited by workflow steps that do not have a custom override.',
+    },
+    ...(settings.harness !== 'claude'
+      ? [
+          {
+            label: 'Discover models'.padEnd(18),
+            value: 'discover-default',
+            section: 'Defaults & concurrency',
+            detail: `query ${settings.harness} CLI`,
+            hint: `Fetch available models from the ${settings.harness} CLI to pick a default model.`,
+          },
+        ]
+      : []),
+    {
+      label: 'Effort'.padEnd(18),
+      value: 'effort',
+      section: 'Defaults & concurrency',
+      detail: settings.effort.padEnd(22),
+      badge: changeById.has('effort') ? 'edited' : undefined,
+      badgeColor: 'yellow',
+      hint: 'Reasoning effort level passed to review calls (low, medium, high, xhigh, max).',
+    },
+    {
+      label: 'Parallel reviews'.padEnd(18),
+      value: 'parallel',
+      section: 'Defaults & concurrency',
+      detail: `${parallel} ${parallel === '1' ? 'PR' : 'PRs'}`.padEnd(22),
+      badge: changeById.has('parallel') ? 'edited' : undefined,
+      badgeColor: 'yellow',
+      hint: `MAX_PARALLEL (${maxParallelMin}–${maxParallelMax}): PRs reviewed concurrently per polling cycle.`,
+    },
+    {
+      label: 'Code council'.padEnd(18),
+      value: 'council',
+      section: 'Defaults & concurrency',
+      detail: councilSummary.padEnd(22),
+      badge: changeById.has('council') ? 'edited' : unusedCount > 0 ? 'has unused' : undefined,
+      badgeColor: 'yellow',
+      hint: 'Ordered list: first model runs on tidying, first two on behavior changes or mixed PRs.',
+    },
+    {
+      label: 'Save settings…'.padEnd(18),
+      value: 'confirm',
+      section: 'Save & exit',
+      detail: (changes.length > 0
+        ? `${changes.length} unsaved ${changes.length === 1 ? 'change' : 'changes'}`
+        : 'up to date'
+      ).padEnd(22),
+      badge: changes.length > 0 ? 'action needed' : undefined,
+      badgeColor: 'green',
+      hint: 'Review draft changes and write settings to .env via setup-model.sh.',
+    },
+    {
+      label: 'Back'.padEnd(18),
+      value: 'back',
+      section: 'Save & exit',
+      detail: changes.length > 0 ? 'keep draft & return' : 'return to home',
+      hint:
+        changes.length > 0
+          ? 'Returns to home without writing .env; your draft is kept for next time.'
+          : 'Returns to the home screen.',
+    },
+  ];
+
+  const initialSummaryIndex = Math.max(
+    0,
+    summaryItems.findIndex((item) => item.value === setup.lastMenuId),
+  );
+
+  const renderSummaryFooter = (item: MenuItem<string>) => {
+    const stepDiff = stepDraftDiff(savedSettings, settings, item.value, defaultModel);
+    const fieldDiff = changeById.get(item.value);
+    const diffLine = stepDiff
+      ? `Draft change: ${stepDiff.before} → ${stepDiff.after}`
+      : fieldDiff
+        ? `Draft change: ${fieldDiff.before} → ${fieldDiff.after}`
+        : '';
+    const actionLabel =
+      item.value === 'confirm'
+        ? 'Enter review & save'
+        : item.value === 'back'
+          ? 'Enter return home'
+          : item.value === 'discover-default'
+            ? 'Enter discover models'
+            : 'Enter edit';
+    return (
+      <Box
+        flexDirection="column"
+        borderStyle="single"
+        borderColor="gray"
+        paddingX={1}
+        marginTop={1}
+      >
+        <Text wrap="truncate-end">
+          <Text bold color="cyan">
+            Selected:{' '}
+          </Text>
+          <Text bold>{item.label.trim()}</Text>
+          {item.detail?.trim() ? ` · ${item.detail.trim()}` : ''}
+          <Text dimColor> · {actionLabel}</Text>
+        </Text>
+        {diffLine && (
+          <Text color="yellow" wrap="truncate-end">
+            {diffLine}
+          </Text>
+        )}
+        {item.hint && (
+          <Text dimColor wrap="truncate-end">
+            {item.hint}
+          </Text>
+        )}
+      </Box>
+    );
+  };
+
+  const statusTag =
+    screen === 'done'
+      ? 'Saved (.env)'
+      : changes.length > 0
+        ? `${changes.length} unsaved draft ${changes.length === 1 ? 'change' : 'changes'}`
+        : 'Saved (.env)';
+
   return (
     <Box flexDirection="column">
-      <Panel title="Review models · Enter edits the selected model">
-        <Text>
-          Default {settings.harness}:{settings.model || '(daemon default)'} · effort{' '}
-          {settings.effort}
+      <Panel
+        title={`Workflow & models · ${statusTag}`}
+        borderColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'gray'}
+        titleColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'cyan'}
+      >
+        <Text wrap="truncate-end">
+          <Text dimColor>Default </Text>
+          <Text bold>{defaultDisplay}</Text>
+          <Text dimColor> · Effort </Text>
+          <Text bold>{settings.effort}</Text>
+          <Text dimColor> · Parallel </Text>
+          <Text bold>{parallel}</Text>
         </Text>
         <Text dimColor wrap="truncate-end">
-          Run order: Risk Check → Router → parallel Finders → Verifiers
-        </Text>
-        <Text dimColor wrap="truncate-end">
-          Router · rules · no model · not editable
-        </Text>
-        <Text dimColor wrap="truncate-end">
-          Code Finder council: first 1–2 models run; extra entries are unused.
+          Pipeline: Risk Check → Router (rules · no model) → parallel Finders → Verifiers
         </Text>
       </Panel>
-      <Text color={screen === 'done' ? 'green' : 'yellow'} wrap="truncate-end">
-        {notice}
-      </Text>
+
+      {!busy && notice && screen !== 'done' && (
+        <Text color="yellow" wrap="truncate-end">
+          {notice}
+        </Text>
+      )}
       {setup.overrides.length > 0 && (
         <Text color="yellow" wrap="truncate-end">
           Exported {setup.overrides.join(', ')} override .env. Unset them to use saved settings.
         </Text>
       )}
+
+      {busy && setup.busyOperation && (
+        <Box marginY={1}>
+          <Panel
+            title={
+              setup.busyOperation.kind === 'saving'
+                ? `${spinner} ${
+                    setup.busyOperation.probe
+                      ? 'Testing models & saving to .env…'
+                      : 'Validating & saving settings to .env…'
+                  } (${setup.busyElapsed}s)`
+                : `${spinner} Discovering models for ${setup.busyOperation.harness}… (${setup.busyElapsed}s)`
+            }
+            borderColor="yellow"
+            titleColor="yellow"
+          >
+            {setup.busyOperation.kind === 'saving' ? (
+              setup.busyOperation.probe ? (
+                <>
+                  <Text>
+                    Sending “Reply with OK” (no repository code) to verify each model before writing
+                    .env:
+                  </Text>
+                  {setup.busyOperation.models.map((model) => (
+                    <Text key={model} color="cyan" wrap="truncate-end">
+                      {'  '}· {model}
+                    </Text>
+                  ))}
+                  <Text dimColor>
+                    This can take several seconds per model. Please wait, or press Esc to cancel
+                    (your draft is kept).
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text>Writing settings to .env via bin/setup-model.sh without test calls…</Text>
+                  <Text dimColor>Press Esc to cancel (your draft is kept).</Text>
+                </>
+              )
+            ) : (
+              <>
+                <Text>Querying the {setup.busyOperation.harness} CLI for supported models…</Text>
+                <Text dimColor>Press Esc to cancel.</Text>
+              </>
+            )}
+          </Panel>
+        </Box>
+      )}
+
       {!busy && screen === 'summary' && (
         <Menu
-          initial={Math.max(
-            0,
-            setup.steps.findIndex((step) => step.id === setup.editingStep),
-          )}
+          initial={initialSummaryIndex}
+          reservedRows={18}
+          renderFooter={renderSummaryFooter}
           onSelect={(value) => {
+            setup.setLastMenuId(value);
             if (value === 'back') onBack();
             else if (value === 'model') setup.editDefault();
             else if (value === 'discover-default') void setup.discoverDefault();
-            else if (['harness', 'effort', 'council', 'confirm'].includes(value))
-              setScreen(value as 'harness' | 'effort' | 'council' | 'confirm');
+            else if (['harness', 'effort', 'parallel', 'council', 'confirm'].includes(value))
+              setScreen(value as 'harness' | 'effort' | 'parallel' | 'council' | 'confirm');
             else setup.pickStep(value);
           }}
-          items={[
-            ...setup.steps.map((step) => ({
-              label: `${(step.id.startsWith('verifier-') ? 'Verifier' : step.label).padEnd(19)} ${step.model}`,
-              value: step.id,
-              section: step.section,
-              hint: step.condition,
-            })),
-            { label: 'Change default CLI', value: 'harness', section: 'Defaults and save' },
-            { label: 'Change default model', value: 'model', section: 'Defaults and save' },
-            ...(settings.harness !== 'claude'
-              ? [
-                  {
-                    label: 'Discover default models',
-                    value: 'discover-default',
-                    section: 'Defaults and save',
-                  },
-                ]
-              : []),
-            { label: 'Change effort', value: 'effort', section: 'Defaults and save' },
-            {
-              label: 'Add/remove Code Finder council members',
-              value: 'council',
-              section: 'Defaults and save',
-              hint: 'Ordered list: first model for tidying, first two for behavior changes or mixed PRs.',
-            },
-            { label: 'Save settings…', value: 'confirm', section: 'Defaults and save' },
-            { label: 'Back · keep draft', value: 'back', section: 'Defaults and save' },
-          ]}
+          items={summaryItems}
         />
       )}
+
       {!busy && screen === 'picker' && (
         <>
-          <Text bold>
-            {editing?.label} · {editing?.model}
-          </Text>
-          <Text dimColor>
-            CLI {setup.pickerHarness} · {editing?.condition}
-          </Text>
+          <Box marginTop={1} flexDirection="column">
+            <Text bold color="cyan">
+              Editing {editing?.label} · current: {editing?.model}
+            </Text>
+            <Text dimColor>
+              CLI {setup.pickerHarness} · {editing?.condition}
+            </Text>
+          </Box>
           <Menu
             onSelect={(value) => {
               if (value === 'inherit') setup.chooseModel('');
@@ -108,11 +338,16 @@ export function Setup({ onBack }: { onBack: () => void }) {
                     ? 'Remove this council member'
                     : 'Use workflow default',
                 value: 'inherit',
+                current: editing?.origin === 'default',
               },
-              ...[...new Set(setup.steps.filter((step) => step.editable).map((step) => step.model))]
+              ...uniqueEditableModels(setup.steps)
                 .filter((model) => !model.includes('('))
-                .map((model) => ({ label: model, value: model })),
-              { label: 'Choose CLI', value: 'cli' },
+                .map((model) => ({
+                  label: model,
+                  value: model,
+                  current: editing?.model === model,
+                })),
+              { label: 'Choose CLI', value: 'cli', detail: `currently ${setup.pickerHarness}` },
               ...(setup.pickerHarness !== 'claude'
                 ? [{ label: 'Discover available models', value: 'discover' }]
                 : []),
@@ -121,13 +356,26 @@ export function Setup({ onBack }: { onBack: () => void }) {
           />
         </>
       )}
+
       {!busy && screen === 'stepHarness' && (
-        <Menu
-          items={harnesses.map((value) => ({ label: value, value }))}
-          initial={harnesses.indexOf(setup.pickerHarness)}
-          onSelect={setup.selectPickerHarness}
-        />
+        <>
+          <Box marginTop={1}>
+            <Text bold color="cyan">
+              CLI for {editing?.label} · current: {setup.pickerHarness}
+            </Text>
+          </Box>
+          <Menu
+            items={harnesses.map((value) => ({
+              label: value,
+              value,
+              current: value === setup.pickerHarness,
+            }))}
+            initial={Math.max(0, harnesses.indexOf(setup.pickerHarness))}
+            onSelect={setup.selectPickerHarness}
+          />
+        </>
       )}
+
       {!busy && screen === 'stepModel' && (
         <Field
           label={`${editing?.label} · model for ${setup.pickerHarness} (empty resets override)`}
@@ -135,27 +383,106 @@ export function Setup({ onBack }: { onBack: () => void }) {
           onSubmit={setup.submitStepModel}
         />
       )}
+
       {!busy && screen === 'harness' && (
-        <Menu
-          items={harnesses.map((value) => ({ label: value, value }))}
-          initial={harnesses.findIndex((value) => value === settings.harness)}
-          onSelect={setup.selectHarness}
-        />
+        <>
+          <Box marginTop={1}>
+            <Text bold color="cyan">
+              Editing Default CLI · current: {settings.harness}
+            </Text>
+          </Box>
+          <Menu
+            items={harnesses.map((value) => ({
+              label: value,
+              value,
+              current: value === settings.harness,
+            }))}
+            initial={Math.max(
+              0,
+              harnesses.findIndex((value) => value === settings.harness),
+            )}
+            onSelect={setup.selectHarness}
+          />
+        </>
       )}
+
       {!busy && screen === 'effort' && (
-        <Menu
-          items={efforts.map((value) => ({ label: value, value }))}
-          initial={efforts.findIndex((value) => value === settings.effort)}
-          onSelect={setup.selectEffort}
+        <>
+          <Box marginTop={1}>
+            <Text bold color="cyan">
+              Editing Effort · current: {settings.effort}
+            </Text>
+          </Box>
+          <Menu
+            items={efforts.map((value) => ({
+              label: value,
+              value,
+              current: value === settings.effort,
+            }))}
+            initial={Math.max(
+              0,
+              efforts.findIndex((value) => value === settings.effort),
+            )}
+            onSelect={setup.selectEffort}
+          />
+        </>
+      )}
+
+      {!busy && screen === 'parallel' && (
+        <>
+          <Box marginTop={1} flexDirection="column">
+            <Text bold color="cyan">
+              Editing Parallel reviews (MAX_PARALLEL) · current: {parallel}{' '}
+              {parallel === '1' ? 'PR' : 'PRs'}
+            </Text>
+            <Text dimColor>
+              Concurrent PR reviews per polling cycle ({maxParallelMin}–{maxParallelMax}; saved
+              value: {savedParallel}).
+            </Text>
+          </Box>
+          <Menu
+            items={[
+              ...maxParallelPresets.map((value) => ({
+                label: `${value} ${value === '1' ? 'PR at a time' : 'PRs in parallel'}`,
+                value,
+                current: value === parallel,
+              })),
+              {
+                label: `Enter custom number (${maxParallelMin}–${maxParallelMax})…`,
+                value: 'custom',
+                current: !maxParallelPresets.some((preset) => preset === parallel),
+                detail: !maxParallelPresets.some((preset) => preset === parallel)
+                  ? `currently ${parallel}`
+                  : undefined,
+              },
+            ]}
+            initial={Math.max(
+              0,
+              maxParallelPresets.findIndex((value) => value === parallel),
+            )}
+            onSelect={(value) =>
+              value === 'custom' ? setScreen('parallelCustom') : setup.selectMaxParallel(value)
+            }
+          />
+        </>
+      )}
+
+      {!busy && screen === 'parallelCustom' && (
+        <Field
+          label={`Parallel reviews (integer ${maxParallelMin}–${maxParallelMax})`}
+          value={parallel}
+          onSubmit={setup.selectMaxParallel}
         />
       )}
+
       {!busy && screen === 'model' && (
         <Field
-          label="Default model name"
+          label={`Default model name for ${settings.harness}`}
           value={settings.model}
           onSubmit={(value) => setup.update('model', value)}
         />
       )}
+
       {!busy && screen === 'council' && (
         <Field
           label="Ordered model or harness:model entries, comma-separated · empty uses default"
@@ -163,29 +490,76 @@ export function Setup({ onBack }: { onBack: () => void }) {
           onSubmit={(value) => setup.update('council', value)}
         />
       )}
+
       {!busy && screen === 'models' && (
-        <Menu items={setup.models} onSelect={setup.selectCatalogModel} />
+        <>
+          <Box marginTop={1}>
+            <Text bold color="cyan">
+              Choose discovered model{editing ? ` for ${editing.label}` : ' (default)'}
+            </Text>
+          </Box>
+          <Menu
+            items={setup.models.map((item) => ({
+              ...item,
+              current: editing
+                ? editing.model === `${setup.pickerHarness}:${item.value}` ||
+                  editing.model === item.value
+                : settings.model === item.value,
+            }))}
+            onSelect={setup.selectCatalogModel}
+          />
+        </>
       )}
+
       {!busy && screen === 'confirm' && (
         <>
-          <Text>Save every workflow model to .env through setup-model.sh.</Text>
-          <Text>Optional test calls send only “Reply with OK”, without repository code, to:</Text>
-          <Text wrap="truncate-end">
-            {[
-              ...new Set(setup.steps.filter((step) => step.editable).map((step) => step.model)),
-            ].join(', ')}
-          </Text>
-          <Text dimColor>
-            Claude: claude.ai/settings/data-privacy-controls. Codex: ChatGPT Data controls.
-          </Text>
-          <Text dimColor>
-            Antigravity records service interactions; check Google’s terms and data settings.
-          </Text>
+          <Box marginTop={1}>
+            <Panel
+              title={
+                changes.length > 0
+                  ? `Review ${changes.length} pending ${changes.length === 1 ? 'change' : 'changes'} to .env`
+                  : 'Save current settings to .env'
+              }
+              borderColor={changes.length > 0 ? 'yellow' : 'gray'}
+              titleColor={changes.length > 0 ? 'yellow' : 'cyan'}
+            >
+              {changes.length > 0 ? (
+                changes.map((change) => (
+                  <Text key={change.id} wrap="truncate-end">
+                    <Text bold>{change.label}: </Text>
+                    <Text dimColor>{change.before}</Text>
+                    <Text color="yellow"> → </Text>
+                    <Text bold color="cyan">
+                      {change.after}
+                    </Text>
+                  </Text>
+                ))
+              ) : (
+                <Text dimColor>No draft differences from saved .env.</Text>
+              )}
+              <Text dimColor>
+                Test calls send only “Reply with OK” (no repo code) to:{' '}
+                {uniqueEditableModels(setup.steps).join(', ')}
+              </Text>
+              <Text dimColor>
+                Claude: claude.ai/settings/data-privacy-controls · Codex: ChatGPT Data controls ·
+                Antigravity: Google terms & data settings
+              </Text>
+            </Panel>
+          </Box>
           <Menu
             items={[
-              { label: 'Save without test calls', value: 'skip' },
-              { label: 'Send test calls, then save', value: 'probe' },
-              { label: 'Back', value: 'back' },
+              {
+                label: 'Save without test calls',
+                value: 'skip',
+                hint: 'Fast — validates and writes .env right away.',
+              },
+              {
+                label: 'Send test calls, then save',
+                value: 'probe',
+                hint: 'Verifies each model with "Reply with OK" before writing .env.',
+              },
+              { label: 'Back to settings', value: 'back' },
             ]}
             onSelect={(value) =>
               value === 'back' ? setScreen('summary') : void setup.save(value === 'probe')
@@ -193,9 +567,30 @@ export function Setup({ onBack }: { onBack: () => void }) {
           />
         </>
       )}
-      {screen === 'done' && (
-        <Menu items={[{ label: 'Back to home', value: 'back' }]} onSelect={onBack} />
+
+      {!busy && screen === 'done' && (
+        <>
+          <Box marginTop={1}>
+            <Panel title="✓ Settings saved to .env" borderColor="green" titleColor="green">
+              <Text>
+                Default {defaultDisplay} · Effort {settings.effort} · Parallel {parallel}{' '}
+                {parallel === '1' ? 'PR' : 'PRs'} · Council {councilSummary}
+              </Text>
+              <Text dimColor>
+                New reviews use these settings; active calls keep their original model.
+              </Text>
+            </Panel>
+          </Box>
+          <Menu
+            items={[
+              { label: 'Back to home', value: 'back' },
+              { label: 'Edit more settings', value: 'more' },
+            ]}
+            onSelect={(value) => (value === 'back' ? onBack() : setup.editMore())}
+          />
+        </>
       )}
+
       <Text dimColor>
         {busy ? 'Esc cancels the operation' : '↑↓ choose · Enter select · Esc back · Ctrl+C quit'}
       </Text>
