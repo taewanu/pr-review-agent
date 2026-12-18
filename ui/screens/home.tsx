@@ -72,7 +72,7 @@ export function Home({
             The daemon reviews every open non-draft PR in your configured repos that needs a review.
             Both options use your model account.
           </Text>
-          <Text dimColor>Dry runs keep local previews and may repeat them on the next cycle.</Text>
+          <Text dimColor>Dry runs may review the same PR again on the next cycle.</Text>
           <Menu
             items={[
               { label: 'Back', value: 'back' },

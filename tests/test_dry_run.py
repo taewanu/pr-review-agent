@@ -15,6 +15,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "daemon" / "lib.sh"
 
@@ -75,3 +77,43 @@ def test_contract_is_stdout_only():
     # The harness parses stdout; the contract must not leak onto stderr.
     result = _emit(2)
     assert "dryrun_" not in result.stderr
+
+
+@pytest.mark.parametrize("from_poll", [False, True])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_only_manual_dry_runs_keep_the_checkout(tmp_path, from_poll, exit_code):
+    checkout = tmp_path / "checkout" / "clone"
+    checkout.mkdir(parents=True)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+set -euo pipefail
+SCRIPT_DIR="$1"
+checkout="$2"
+export PR_REVIEW_FROM_POLL="$3"
+exit_code="$4"
+source "$SCRIPT_DIR/lib.sh"
+require_commands() { :; }
+require_review_harness() { :; }
+require_app_key() { :; }
+set -- --dry-run https://github.com/owner/repo/pull/1
+source "$SCRIPT_DIR/review-stage-init.sh"
+[[ $DRY_RUN -eq 1 ]]
+SCRATCH="$checkout"
+trap 'on_exit $?' EXIT
+exit "$exit_code"
+""",
+            "bash",
+            LIB.parent,
+            checkout,
+            str(int(from_poll)),
+            str(exit_code),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert checkout.parent.exists() is not from_poll

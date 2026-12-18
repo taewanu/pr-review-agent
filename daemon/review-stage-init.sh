@@ -38,9 +38,10 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --dry-run)
-      # Keep scratch for eval and bypass dedup so the same SHA can be measured again.
       DRY_RUN=1
-      KEEP_SCRATCH=1
+      if [[ "${PR_REVIEW_FROM_POLL:-0}" != 1 ]]; then
+        KEEP_SCRATCH=1
+      fi
       shift
       ;;
     --last-sha)

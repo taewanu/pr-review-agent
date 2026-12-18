@@ -72,7 +72,9 @@ export function DashboardView({
     mode.kind === 'demo'
       ? 'combine findings · demo'
       : mode.dryRun
-        ? 'save .pr-review-payload.json'
+        ? mode.kind === 'watch'
+          ? 'render preview without posting'
+          : 'save .pr-review-payload.json'
         : 'combine findings & post review';
   const diagram =
     view === 'diagram' ? diagramRows(workflow, terminal.columns, now, route, publishDetail) : [];
