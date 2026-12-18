@@ -404,6 +404,14 @@ assert.match(app.lastFrame() ?? '', /Risk Check.*agy:claude-opus-5-5/);
 assert.match(app.lastFrame() ?? '', /Model cycled in draft/);
 await act(async () => app.stdin.write('\x1b[D'));
 assert.match(app.lastFrame() ?? '', /Risk Check.*agy:gemini-4-neon.*default/);
+// Move down to Code Finder 1 (row 1) and press →: must skip models already in Code Finder 2/#3
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\x1b[C'));
+assert.match(app.lastFrame() ?? '', /Code Finder 1.*claude:opus/);
+assert.match(app.lastFrame() ?? '', /Code Finder 2.*agy:claude-opus-5-5/);
+await act(async () => app.stdin.write('\x1b[D'));
+assert.match(app.lastFrame() ?? '', /Code Finder 1.*agy:gemini-4-neon/);
+await act(async () => app.stdin.write('\x1b[A'));
 // Move up from row 0: Back, Save settings…, Code Finder council (3 up)
 await act(async () => app.stdin.write('\x1b[A'));
 await act(async () => app.stdin.write('\x1b[A'));
