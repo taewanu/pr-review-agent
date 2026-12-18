@@ -8,8 +8,20 @@ import { diagramRows } from './workflow-diagram.js';
 import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
+  return <DashboardView mode={mode} onBack={onBack} dashboard={useDashboard(mode)} />;
+}
+
+export function DashboardView({
+  mode,
+  onBack,
+  dashboard,
+}: {
+  mode: ReviewMode;
+  onBack: () => void;
+  dashboard: ReturnType<typeof useDashboard>;
+}) {
   const { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice } =
-    useDashboard(mode);
+    dashboard;
   const [index, setIndex] = useState(0);
   const [showLogs, setShowLogs] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -46,12 +58,13 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const reviewRows = 5; // Borders, title, current activity, and workflow controls.
   const sharedRows = appRows + reviewRows + Number(canSwitchReviews);
   const detailRows = view === 'list' ? 4 : 2;
-  const fullOutputRows = displayLogs ? 3 + output.length : 0;
+  const compactOutputRows = displayLogs ? 1 + output.length : 0;
+  const fullOutputRows = compactOutputRows + (displayLogs ? 2 : 0);
   const fullFixedRows =
     sharedRows + 2 + detailRows + 1 + fullOutputRows + (narrow ? compactFooterRows : 4);
   const compact = terminal.rows <= fullFixedRows;
   const fixedRows = compact
-    ? sharedRows + 1 + Number(displayLogs) + compactFooterRows
+    ? sharedRows + 1 + compactOutputRows + compactFooterRows
     : fullFixedRows;
   const visibleSteps = Math.max(1, terminal.rows - fixedRows);
   const workflow = review ? liveWorkflow(steps, review) : steps;
@@ -74,6 +87,11 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       : `Stopped · exit ${exitCode}`;
   const shortBack = stopping ? 'Returning home…' : 'q/Esc stop → home';
   const shortControls = 'v view · l logs · ↑↓ scroll';
+  const logLines = output.map((line, i) => (
+    <Text key={i} wrap="truncate-end">
+      {line}
+    </Text>
+  ));
   return (
     <Box flexDirection="column">
       <Text bold color="cyan" wrap="truncate-end">
@@ -182,21 +200,17 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
           · ←→ switch
         </Text>
       )}
-      {displayLogs && compact && (
-        <Text wrap="truncate-end">
-          <Text bold>Daemon output</Text>
-          {output.length > 0 && `: ${output.at(-1)}`}
-        </Text>
-      )}
-      {displayLogs && !compact && (
-        <Panel title="Daemon output">
-          {output.map((line, i) => (
-            <Text key={i} wrap="truncate-end">
-              {line}
+      {displayLogs &&
+        (compact ? (
+          <>
+            <Text bold wrap="truncate-end">
+              Daemon output
             </Text>
-          ))}
-        </Panel>
-      )}
+            {logLines}
+          </>
+        ) : (
+          <Panel title="Daemon output">{logLines}</Panel>
+        ))}
       {compact || narrow ? (
         <>
           <Text dimColor wrap="truncate-end">

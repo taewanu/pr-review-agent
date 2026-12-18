@@ -6,10 +6,11 @@ import { BANNER_FRAME_COUNT, BANNER_INTERVAL_MS } from '../components/banner.js'
 import { Menu, Field, useTerminalSize } from '../components/primitives.js';
 import { Text } from 'ink';
 import { Home } from '../screens/home.js';
-import { Dashboard } from '../screens/dashboard.js';
+import { Dashboard, DashboardView } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { demoEvents } from '../domain/demo.js';
+import { emptyState, reduceEvent } from '../domain/review.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -265,6 +266,54 @@ test('short dashboard viewports keep review activity and navigation visible', as
     await press(app, 'l');
   }
   if (originalView !== 'diagram') await press(app, 'v');
+});
+
+test('dashboard retains the polling error and failure summary when output has room', async () => {
+  const logs = ['Polling started', 'GitHub App could not read the repository', 'Poll cycle failed'];
+  const state = demoEvents(0).reduce(reduceEvent, emptyState());
+  const app = await mount(
+    <DashboardView
+      mode={{ kind: 'watch' }}
+      onBack={() => {}}
+      dashboard={{
+        state,
+        logs,
+        exitCode: undefined,
+        now: 30,
+        stopping: false,
+        stop: async () => {},
+        steps: workflowSteps(defaultSettings),
+        view: 'list',
+        toggleView: () => {},
+        viewNotice: '',
+      }}
+    />,
+  );
+  await press(app, 'l');
+  for (const [rows, count] of [
+    [15, 1],
+    [21, 1],
+    [22, 2],
+    [23, 3],
+    [26, 3],
+    [27, 3],
+  ]) {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: 80, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+    const viewport = (app.lastFrame() ?? '').split('\n').slice(-rows).join('\n');
+    assert.ok(viewport.includes('Daemon output'), `rows=${rows}\n${viewport}`);
+    assert.deepEqual(
+      logs.filter((line) => viewport.includes(line)),
+      logs.slice(-count),
+      `rows=${rows}\n${viewport}`,
+    );
+    assert.match(viewport, /Workflow and models/);
+  }
 });
 
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
