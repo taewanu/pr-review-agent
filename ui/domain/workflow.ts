@@ -296,9 +296,9 @@ export function cycleModelRing(
     if (trimmed && !trimmed.includes('(')) seen.add(trimmed);
   };
   for (const model of uniqueEditableModels(workflowModelSettings(saved, defaultModel))) add(model);
+  for (const model of discovered) add(model);
   for (const model of uniqueEditableModels(workflowModelSettings(current, defaultModel)))
     add(model);
-  for (const model of discovered) add(model);
   return [...seen];
 }
 
