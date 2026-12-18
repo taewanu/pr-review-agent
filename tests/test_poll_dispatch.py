@@ -160,6 +160,7 @@ def _run_poll(
     review_sleep: float = 0,
     dry_run: bool = False,
     state_dir: Path | None = None,
+    ui_feed: Path | None = None,
 ) -> PollResult:
     root = tmp_path / "root"
     daemon = root / "daemon"
@@ -177,6 +178,7 @@ def _run_poll(
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
         DAEMON / "save_dry_run.py",
+        DAEMON / "ui_events.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         shutil.copy(script, daemon / script.name)
@@ -222,6 +224,9 @@ def _run_poll(
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env.update(app_env)
     env["PR_REVIEW_STATE_DIR"] = str(state_dir)
+    if ui_feed is not None:
+        ui_feed.touch()
+        env["PRA_UI_EVENTS"] = str(ui_feed)
     command = ["bash", str(daemon / "poll.sh")]
     if dry_run:
         env["POLL_INTERVAL_SECONDS"] = "293"
@@ -462,10 +467,23 @@ def test_live_dry_run_skips_only_published_results_for_the_same_pr_and_head(tmp_
     partial.mkdir(parents=True)
     (partial / ".pr-review-findings.json").write_text("[]")
 
-    second = _run_poll(tmp_path / "second", prs[:1], dry_run=True, state_dir=state_dir)
+    feed = tmp_path / "restarted-ui.jsonl"
+    second = _run_poll(
+        tmp_path / "second", prs[:1], dry_run=True, state_dir=state_dir, ui_feed=feed
+    )
     assert not second.review_calls
     assert f"skipped (dry run already reviewed {SHA_HEAD[:12]}): {prs[0]['url']}" in second.stderr
     assert second.state == {}
+    events = [json.loads(line) for line in feed.read_text().splitlines()]
+    review_events = [event for event in events if event["review"] != "daemon"]
+    assert [(e["event"], e.get("name"), e["review"], e["message"]) for e in review_events] == [
+        (
+            "dry-run-results",
+            "skipped",
+            "Example/Example#1",
+            str(state_dir / "dry-run-results" / "Example/Example" / "1" / SHA_HEAD / "latest"),
+        )
+    ]
 
     prs[0]["headRefOid"] = SHA_PRIOR
     third = _run_poll(tmp_path / "third", [*prs, _pr(3)], dry_run=True, state_dir=state_dir)

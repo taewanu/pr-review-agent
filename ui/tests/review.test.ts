@@ -71,6 +71,23 @@ test('concurrent runs of the same PR do not reset one another', () => {
   assert.equal(state.reviews[0].label, 'a/repo#1');
 });
 
+test('replaying a saved dry-run result restores it without replacing actual review history', () => {
+  const message = '/state/dry-run-results/a/repo/1/head/latest';
+  const saved = event({ event: 'dry-run-results', run: 'review', message });
+  const skipped = event({ ...saved, run: 'poll', name: 'skipped' });
+  const restarted = reduceEvent(emptyState(), skipped);
+  assert.equal(restarted.reviews[0].status, 'skipped');
+  assert.equal(restarted.reviews[0].dryRunResultsPath, message);
+  assert.strictEqual(reduceEvent(restarted, { ...skipped, run: 'next-poll' }), restarted);
+
+  const completed = reduceEvent(
+    reduceEvent(emptyState(), saved),
+    event({ event: 'review-end', run: 'review', code: 0 }),
+  );
+  assert.equal(completed.reviews[0].status, 'done');
+  assert.strictEqual(reduceEvent(completed, skipped), completed);
+});
+
 function* schedules(remaining: string[][], prefix: string[] = []): Generator<string[]> {
   if (remaining.every((lane) => lane.length === 0)) {
     yield prefix;

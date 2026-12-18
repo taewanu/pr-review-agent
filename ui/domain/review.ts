@@ -116,6 +116,15 @@ export function parseEvent(line: string): ProgressEvent | undefined {
 }
 
 export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardState {
+  const skippedResult =
+    e.event === 'dry-run-results' && e.name === 'skipped' && e.message
+      ? clean(e.message)
+      : undefined;
+  if (skippedResult) {
+    const latest = state.reviews.filter((review) => review.label === clean(e.review)).at(-1);
+    if (latest?.dryRunResultsPath === skippedResult) return state;
+  }
+
   const next: DashboardState = {
     reviews: state.reviews.map((r) => ({
       ...r,
@@ -145,6 +154,10 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
   if (e.event === 'route') review.route = e.route;
   if (e.event === 'dry-run-results' && e.message) review.dryRunResultsPath = clean(e.message);
   if (e.message) review.message = clean(e.message);
+  if (skippedResult) {
+    review.status = 'skipped';
+    review.ended = e.time;
+  }
   if (e.event === 'review-end') {
     review.status = e.code === 0 ? 'done' : 'failed';
     review.ended = e.time;
