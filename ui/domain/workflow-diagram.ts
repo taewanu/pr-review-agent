@@ -274,15 +274,15 @@ function buildNarrowDiagram(
       });
     }
   });
-  for (const step of extra) {
+  extra.forEach((step, index) => {
     rows.push({
-      key: `extra-${step.id}`,
+      key: `extra-${index}-${step.id}`,
       segments: truncateSegments(
         [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
         innerWidth,
       ),
     });
-  }
+  });
   return rows;
 }
 
@@ -525,15 +525,15 @@ function buildWideDiagram(
     ]),
   );
 
-  for (const step of extra) {
+  extra.forEach((step, index) => {
     rows.push({
-      key: `extra-${step.id}`,
+      key: `extra-${index}-${step.id}`,
       segments: truncateSegments(
         [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
         innerWidth,
       ),
     });
-  }
+  });
 
   return rows;
 }

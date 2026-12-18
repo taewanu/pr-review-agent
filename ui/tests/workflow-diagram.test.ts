@@ -187,11 +187,31 @@ test('running and failed steps propagate semantic tones to their lane boxes and 
     ...midReview,
     agents: [
       { id: 'code', name: 'code', model: 'claude:a', status: 'failed', started: 1, ended: 2 },
-      { id: 'editor', name: 'editor', model: 'claude:a', status: 'done', started: 2, ended: 3 },
+      {
+        id: 'thread-1',
+        name: 'judge-fix',
+        model: 'claude:a',
+        status: 'done',
+        started: 2,
+        ended: 3,
+      },
+      {
+        id: 'thread-2',
+        name: 'judge-fix',
+        model: 'claude:a',
+        status: 'failed',
+        started: 3,
+        ended: 4,
+      },
     ],
   };
   const failedSteps = liveWorkflow(workflowSteps(defaultSettings), failedReview);
   const failedRows = buildWorkflowDiagram(failedSteps, 128, 10, failedReview.route);
   assert.equal(rowByKey(failedRows, 'finder-top').segments[0]?.tone, 'failed');
-  assert.ok(failedRows.some((row) => row.key === 'extra-editor'));
+  const firstCheck = rowByKey(failedRows, 'extra-0-thread-1');
+  const secondCheck = rowByKey(failedRows, 'extra-1-thread-2');
+  assert.match(rowText(firstCheck), /✓ judge-fix · done 1s/);
+  assert.match(rowText(secondCheck), /× judge-fix · failed 1s/);
+  assert.equal(firstCheck.segments[0]?.tone, 'done');
+  assert.equal(secondCheck.segments[0]?.tone, 'failed');
 });
