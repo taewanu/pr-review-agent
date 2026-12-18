@@ -12,7 +12,7 @@ import { ReviewRail } from '../screens/review-rail.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
-import { emptyState, parseEvent, reduceEvent } from '../domain/review.js';
+import { emptyState, parseEvent, reduceEvent, type ProgressEvent } from '../domain/review.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -511,11 +511,64 @@ test('overview opens the selected PR diagram and Escape returns without stopping
   assert.equal(backs, 1);
 });
 
+test('workflow arrows reach earlier retained attempts while the overview opens the latest', async () => {
+  const pr = 'example/repo#1';
+  const other = 'example/other#2';
+  let state = emptyState();
+  const record = (review: string, run: string, event: string, extra?: Partial<ProgressEvent>) => {
+    state = reduceEvent(state, { version: 1, time: 1, review, run, event, ...extra });
+  };
+  record(pr, 'old', 'review-start');
+  record(pr, 'old', 'agent-end', { name: 'code', tokens: 120, code: 0 });
+  record(pr, 'old', 'review-end', { code: 0 });
+  record(other, 'other', 'review-start');
+  const steps = workflowSteps(defaultSettings);
+  const snapshot = () => (
+    <DashboardView
+      mode={{ kind: 'demo' }}
+      onBack={() => {}}
+      dashboard={{
+        state,
+        logs: { lines: [], first: 0 },
+        now: 10,
+        exitCode: undefined,
+        stopping: false,
+        stop: async () => {},
+        steps,
+        view: 'list',
+        changeView: () => {},
+        viewNotice: '',
+      }}
+    />
+  );
+  const app = await mount(snapshot());
+  const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
+  await press(app, '\r');
+  assert.match(frame(), /Tokens 120/);
+  record(pr, 'new', 'review-start');
+  record(pr, 'new', 'agent-end', { name: 'code', tokens: 340, code: 0 });
+  await act(async () => app.rerender(snapshot()));
+  assert.match(frame(), /Tokens 120/, 'an already opened attempt does not change on re-review');
+  assert.match(frame(), /repo#1 \(1\).*other#2.*repo#1 \(2\)/);
+  await press(app, '\x1b[C');
+  assert.match(frame(), /example\/other#2\s+·\s+running/);
+  await press(app, '\x1b[C');
+  assert.match(frame(), /Tokens 340/);
+  await press(app, '\x1b[D');
+  await press(app, '\x1b[D');
+  assert.match(frame(), /Tokens 120/);
+  await press(app, '\x1b');
+  assert.match(frame(), /Pull requests · 1–2\/2/);
+  await press(app, '\r');
+  assert.match(frame(), /Tokens 340/);
+});
+
 test('review rail keeps the selected PR visible and accounts for hidden neighbors', async () => {
   const demos = concurrentDemoFrames(0).slice(0, 19).flat().reduce(reduceEvent, emptyState());
   const steps = workflowSteps(defaultSettings);
   const reviews = Array.from({ length: 12 }, (_, index) => ({
     ...demos.reviews[0],
+    id: `run-${index}`,
     label: `owner/repo#${100 + index}`,
   }));
   const view = (columns: number, index: number, entries = reviews) => (

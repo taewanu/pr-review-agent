@@ -8,30 +8,36 @@ const separator = ' │ ';
 const dot = '● ';
 const selectedForeground = '#08141a';
 
+function countLabels(labels: string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return counts;
+}
+
 function railWindow(
   reviews: readonly Review[],
   index: number,
   columns: number,
   steps: WorkflowStep[],
 ) {
+  const labelCounts = countLabels(reviews.map((review) => review.label));
+  const attemptNumbers = new Map<string, number>();
   const details = reviews.map((review) => {
+    const attempt = (attemptNumbers.get(review.label) ?? 0) + 1;
+    attemptNumbers.set(review.label, attempt);
+    const suffix = (labelCounts.get(review.label) ?? 0) > 1 ? ` (${attempt})` : '';
     const workflow = liveWorkflow(steps, review);
     const done = workflow.filter((step) => step.status === 'done').length;
     return {
-      full: review.label,
-      short: review.label.split('/').at(-1) ?? review.label,
-      number: review.label.match(/#\d+$/)?.[0] ?? review.label,
+      full: review.label + suffix,
+      short: (review.label.split('/').at(-1) ?? review.label) + suffix,
+      number: (review.label.match(/#\d+$/)?.[0] ?? review.label) + suffix,
       stage: reviewStage(review),
       progress: workflow.length ? `${Math.floor((100 * done) / workflow.length)}%` : '',
     };
   });
-  const unique = (key: 'short' | 'number') => {
-    const counts = new Map<string, number>();
-    for (const detail of details) counts.set(detail[key], (counts.get(detail[key]) ?? 0) + 1);
-    return counts;
-  };
-  const shortCounts = unique('short');
-  const numberCounts = unique('number');
+  const shortCounts = countLabels(details.map((detail) => detail.short));
+  const numberCounts = countLabels(details.map((detail) => detail.number));
   const hiddenLabel = (n: number) => (n ? `+${n}` : '');
   const maxChips = Math.min(reviews.length, Math.max(1, Math.floor((columns - 3) / 15)));
   for (let count = maxChips; count > 0; count--) {
@@ -92,7 +98,7 @@ export function ReviewRail({
         const review = reviews[start + offset];
         const selected = start + offset === index;
         return (
-          <Fragment key={review.label}>
+          <Fragment key={review.id}>
             {offset > 0 && <Text dimColor>{separator}</Text>}
             <Box width={truncateAt} flexShrink={0}>
               <Text

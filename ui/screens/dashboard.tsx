@@ -28,17 +28,18 @@ export function DashboardView({
   const { state, logs, exitCode, now, stopping, stop, steps, view, changeView, viewNotice } =
     dashboard;
   const [selectedLabel, setSelectedLabel] = useState<string>();
-  const [openedLabel, setOpenedLabel] = useState<string>();
+  const [openedId, setOpenedId] = useState<string>();
   const [showLogs, setShowLogs] = useState<boolean>();
   const [logCursor, setLogCursor] = useState<number>();
   const [offset, setOffset] = useState(0);
   const terminal = useTerminalSize();
-  const reviews = latestPerPullRequest(state.reviews);
-  const openedIndex = reviews.findIndex((review) => review.label === openedLabel);
-  const showReviewList = reviews.length > 1 && openedIndex < 0;
+  const attempts = state.reviews;
+  const reviews = latestPerPullRequest(attempts);
+  const opened = attempts.find((review) => review.id === openedId);
+  const showReviewList = reviews.length > 1 && !opened;
   const { index: selectedIndex } = reviewPage(reviews, selectedLabel, 1);
-  const index = Math.max(0, openedIndex);
-  const review = reviews[index];
+  const review = opened ?? reviews[0];
+  const index = review ? attempts.indexOf(review) : 0;
   const failed = exitCode !== undefined && exitCode !== 0;
   const displayLogs = showLogs ?? failed;
   const appRows = 4;
@@ -67,7 +68,7 @@ export function DashboardView({
     if (input === 'q' || key.escape) {
       if (key.escape && !showReviewList && reviews.length > 1) {
         setSelectedLabel(review?.label);
-        setOpenedLabel(undefined);
+        setOpenedId(undefined);
       } else void stop().then(onBack);
       return;
     }
@@ -80,7 +81,7 @@ export function DashboardView({
         });
       }
       if (key.return) {
-        setOpenedLabel(reviews[selectedIndex].label);
+        setOpenedId(reviews[selectedIndex].id);
         setOffset(0);
         changeView('diagram', false);
       }
@@ -90,10 +91,10 @@ export function DashboardView({
       changeView(view === 'diagram' ? 'list' : 'diagram', true);
       setOffset(0);
     }
-    if (reviews.length > 1 && (key.rightArrow || key.leftArrow)) {
-      const next = Math.max(0, Math.min(index + (key.rightArrow ? 1 : -1), reviews.length - 1));
+    if (attempts.length > 1 && (key.rightArrow || key.leftArrow)) {
+      const next = Math.max(0, Math.min(index + (key.rightArrow ? 1 : -1), attempts.length - 1));
       if (next !== index) {
-        setOpenedLabel(reviews[next].label);
+        setOpenedId(attempts[next].id);
         setOffset(0);
       }
     }
@@ -114,7 +115,7 @@ export function DashboardView({
   }
   const route = review?.route;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
-  const showRail = reviews.length > 1 && terminal.columns >= 7;
+  const showRail = attempts.length > 1 && terminal.columns >= 7;
   const narrow = terminal.columns < 74;
   const splitFooter = terminal.columns < 50;
   const compactFooterRows = splitFooter ? 2 : 1;
@@ -187,7 +188,7 @@ export function DashboardView({
     <Box flexDirection="column">
       {header}
       {showRail && (
-        <ReviewRail reviews={reviews} index={index} columns={terminal.columns - 2} steps={steps} />
+        <ReviewRail reviews={attempts} index={index} columns={terminal.columns - 2} steps={steps} />
       )}
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
