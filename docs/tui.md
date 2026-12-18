@@ -97,9 +97,11 @@ Each step inherits the default review model unless overridden. Risk Check keeps
 its existing default: Haiku on Claude, otherwise the review model. Changing a Code
 Finder changes only that council member, not the default used by other steps.
 Use **Add/remove Code Finder council members** to edit the ordered council list.
-The router runs the first model for tidying and the first two for behavior changes
-or mixed PRs. Further configured entries are explicitly **unused**, not extra
-workflow steps; they stay editable/removable without silently rewriting settings.
+The router runs the first model by default and up to the first two for behavior
+changes or mixed PRs with a review diff over 16 KiB. The live routing summary
+shows how many models were selected. Further configured entries are explicitly
+**unused**, not extra workflow steps; they stay editable/removable without
+silently rewriting settings.
 
 The same settings are scriptable, for example:
 

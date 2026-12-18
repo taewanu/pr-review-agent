@@ -69,7 +69,7 @@ Each polling cycle, the daemon lists open PRs on each watched repository. It ski
 For each remaining PR, the daemon:
 
 1. Makes a per-PR clone.
-2. Runs the Code Finder on up to one model for a tidying PR or two distinct models for a behavior change or mixed PR. Risk does not add Code Finder models. Each model independently reviews the same diff and base-revision guidance, alongside any other selected Finders.
+2. Runs one Code Finder by default. For behavior-change or mixed PRs with a review diff over 16 KiB (UTF-8), it runs up to two configured models. Risk does not add Code Finder models. Each model independently reviews the same diff and base-revision guidance, alongside any other selected Finders.
 3. Filters low-confidence findings, then sends the remaining council findings, including duplicates, to one Code Verifier session without model attribution. The Verifier judges duplicates within each Finder type. For a two-model council, the findings cap applies after verification.
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
@@ -82,7 +82,7 @@ On both harnesses, the Code finder and the Verifier (editor) run without GitHub 
 
 ## Codex
 
-With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI. Use `CODE_FINDER_COUNCIL_MODELS` to supply two distinct models for behavior-change and mixed PRs.
+With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI. Use `CODE_FINDER_COUNCIL_MODELS` to supply two distinct models for behavior-change and mixed PRs over the diff threshold.
 
 - **Requirements:** `codex` on your `PATH`, signed in, and `REVIEW_MODEL` set to a model Codex accepts. An unset or `claude-` model fails at startup. Before each review or reply run, the daemon runs `codex exec` once with no prompt and no credentials, so a `codex` that rejects one of the daemon's flags or config keys fails there.
 - **Cost:** Codex reports no dollar cost. The routing ledger and `eval/run_eval.py` show it as unknown, and `eval/run_eval.py --max-cost` refuses to run.

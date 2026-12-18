@@ -114,6 +114,7 @@ export function DashboardView({
     );
   }
   const route = review?.route;
+  const codeFinders = route?.code_finder_models;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
   const showRail = attempts.length > 1 && terminal.columns >= 7;
   const narrow = terminal.columns < 74;
@@ -209,8 +210,10 @@ export function DashboardView({
             {!compact && view === 'list' && (
               <Text wrap="truncate-end">
                 {route
-                  ? `Router: ${route.pr_kind} · ${route.risky ? 'risky' : 'standard'} · ${route.code_finder_models} Code Finder(s)`
+                  ? `Router: ${route.pr_kind} · ${route.risky ? 'risky' : 'standard'}`
                   : 'Router: pending'}
+                {codeFinders !== undefined &&
+                  ` · ${codeFinders} Code Finder${codeFinders === 1 ? '' : 's'}`}
               </Text>
             )}
             {!compact && view === 'list' && route && (

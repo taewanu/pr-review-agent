@@ -34,7 +34,7 @@ PROSE_SUFFIXES = (".md", ".rst", ".adoc")
 BEHAVIOUR_NAMES = ("CLAUDE.md", "AGENTS.md")
 BEHAVIOUR_DIRS = (".claude",)
 
-CODE_FINDER_MODEL_COUNTS = {"tidying": 1, "behavior_change": 2, "mixed": 2}
+CODE_FINDER_COUNCIL_THRESHOLD_BYTES = 16 * 1024
 
 RISKY_PATH_WORDS = frozenset(
     {
@@ -244,13 +244,16 @@ def route_pr(
     ):
         semgrep_findings = find_semgrep_risks(paths, repo_dir, semgrep_config)
     risky = bool(risky_paths or semgrep_findings or model_risky)
+    use_council = (
+        pr_kind != "tidying" and len(diff_text.encode()) > CODE_FINDER_COUNCIL_THRESHOLD_BYTES
+    )
     return {
         "pr_kind": pr_kind,
         "risky": risky,
         "risky_paths": risky_paths,
         "semgrep_findings": semgrep_findings or [],
         "model_risky": model_risky,
-        "code_finder_models": CODE_FINDER_MODEL_COUNTS[pr_kind],
+        "code_finder_models": 2 if use_council else 1,
         "run_intent_finder": has_intent_input(body, linked_issue_count),
         "run_security_finder": risky,
     }

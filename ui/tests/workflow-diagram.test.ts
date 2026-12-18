@@ -194,6 +194,7 @@ test('all route combinations render skipped lanes as inactive and stay within wi
             }
             const full = rows.map(rowText).join('\n');
             assert.match(full, risky ? /Router · code · risky/ : /Router · code · standard/);
+            assert.match(full, new RegExp(`Router · code · (risky|standard) · ${codeModels} code`));
             if (codeModels === 1) {
               assert.doesNotMatch(full, /CODE · 2 parallel/);
               assert.match(full, /Code Finder 2 · skipped/);
