@@ -9,9 +9,15 @@ import {
 } from '../services/settings.js';
 import { clean } from '../domain/review.js';
 import {
+  addCouncilMember,
   chooseStepModel,
+  councilMembers,
   draftChanges,
   modelTarget,
+  moveCouncilMember,
+  removeCouncilMember,
+  replaceCouncilMember,
+  trimUnusedCouncilMembers,
   uniqueEditableModels,
   workflowModelSettings,
 } from '../domain/workflow.js';
@@ -38,6 +44,7 @@ export type SetupScreen =
   | 'parallelCustom'
   | 'model'
   | 'council'
+  | 'councilItem'
   | 'models'
   | 'confirm'
   | 'saving'
@@ -84,6 +91,7 @@ export function useSetup() {
   );
   const [models, setModels] = useState<{ label: string; value: string; hint?: string }[]>([]);
   const [editingStep, setEditingStep] = useState('');
+  const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
   const [lastMenuId, setLastMenuId] = useState('risk-check');
   const [pickerHarness, setPickerHarness] = useState<Harness>('claude');
   const [busyOperation, setBusyOperation] = useState<BusyOperation | undefined>(undefined);
@@ -179,12 +187,91 @@ export function useSetup() {
     setScreen('picker');
   };
   const chooseModel = (target: string) => {
+    if (editingStep === 'council-add') {
+      setEditingStep('');
+      setScreen('council');
+      if (!target.trim()) {
+        setNotice('No model added to Code Finder council.');
+        return;
+      }
+      setSaved(false);
+      setSettings((current) => addCouncilMember(current, target));
+      setNotice(`Added ${target} to Code Finder council in draft. Save settings to apply.`);
+      return;
+    }
+    const councilMatch = /^council-(\d+)$/.exec(editingStep);
+    if (councilMatch) {
+      const index = Number(councilMatch[1]);
+      setEditingStep('');
+      setScreen('council');
+      setSaved(false);
+      setSettings((current) => replaceCouncilMember(current, index, target));
+      setNotice(
+        target.trim()
+          ? `Council member #${index + 1} set to ${target} in draft. Save settings to apply.`
+          : `Removed council member #${index + 1} in draft. Save settings to apply.`,
+      );
+      return;
+    }
     setSaved(false);
     setSettings((settings) =>
       chooseStepModel(settings, editingStep, target, configuration.defaultModel),
     );
     setScreen('summary');
     setNotice('Model changed in the draft. Save settings to apply it.');
+  };
+  const openCouncilItem = (index: number) => {
+    setCouncilIndex(index);
+    setLastMenuId('council');
+    setScreen('councilItem');
+  };
+  const startAddCouncilMember = () => {
+    setEditingStep('council-add');
+    setLastMenuId('council');
+    setPickerHarness(isHarness(settings.harness) ? settings.harness : 'claude');
+    setScreen('picker');
+  };
+  const startReplaceCouncilMember = (index: number) => {
+    const member = councilMembers(settings)[index] ?? '';
+    const harness = member.split(':')[0];
+    setEditingStep(`council-${index}`);
+    setCouncilIndex(index);
+    setLastMenuId('council');
+    setPickerHarness(
+      isHarness(harness) ? harness : isHarness(settings.harness) ? settings.harness : 'claude',
+    );
+    setScreen('picker');
+  };
+  const moveCouncil = (index: number, delta: -1 | 1) => {
+    setSaved(false);
+    setSettings((current) => moveCouncilMember(current, index, delta));
+    setCouncilIndex(index + delta);
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice(`Moved council member to #${index + delta + 1} in draft. Save settings to apply.`);
+  };
+  const removeCouncil = (index: number) => {
+    setSaved(false);
+    setSettings((current) => removeCouncilMember(current, index));
+    setCouncilIndex(undefined);
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice(`Removed council member #${index + 1} in draft. Save settings to apply.`);
+  };
+  const trimUnusedCouncil = () => {
+    setSaved(false);
+    setSettings((current) => trimUnusedCouncilMembers(current));
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice('Removed unused council entries in draft. Save settings to apply.');
+  };
+  const clearCouncil = () => {
+    setSaved(false);
+    setSettings((current) => ({ ...current, council: '' }));
+    setCouncilIndex(undefined);
+    setLastMenuId('council');
+    setScreen('council');
+    setNotice('Code Finder council cleared in draft (using workflow default). Save to apply.');
   };
   const begin = (op: BusyOperation) => {
     const controller = new AbortController();
@@ -311,11 +398,19 @@ export function useSetup() {
     update,
     steps,
     editingStep,
+    councilIndex,
     lastMenuId,
     setLastMenuId,
     pickerHarness,
     pickStep,
     chooseModel,
+    openCouncilItem,
+    startAddCouncilMember,
+    startReplaceCouncilMember,
+    moveCouncil,
+    removeCouncil,
+    trimUnusedCouncil,
+    clearCouncil,
     selectPickerHarness: (harness: Harness) => {
       setPickerHarness(harness);
       setScreen('picker');

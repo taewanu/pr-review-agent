@@ -61,9 +61,57 @@ export function modelTarget(value: string, harness: string): string {
   return value.includes(':') ? value : `${harness}:${value}`;
 }
 
-export function codeModels(settings: Settings, defaultModel: string): string[] {
+export function councilMembers(settings: Settings): string[] {
   return settings.council
-    ? settings.council.split(',').map((value) => modelTarget(value.trim(), settings.harness))
+    ? settings.council
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map((value) => modelTarget(value, settings.harness))
+    : [];
+}
+
+export function addCouncilMember(settings: Settings, target: string): Settings {
+  const trimmed = target.trim();
+  if (!trimmed) return settings;
+  return { ...settings, council: [...councilMembers(settings), trimmed].join(',') };
+}
+
+export function replaceCouncilMember(settings: Settings, index: number, target: string): Settings {
+  const members = councilMembers(settings);
+  if (index < 0 || index >= members.length) return settings;
+  const trimmed = target.trim();
+  if (!trimmed) members.splice(index, 1);
+  else members[index] = trimmed;
+  return { ...settings, council: members.join(',') };
+}
+
+export function removeCouncilMember(settings: Settings, index: number): Settings {
+  const members = councilMembers(settings);
+  if (index < 0 || index >= members.length) return settings;
+  members.splice(index, 1);
+  return { ...settings, council: members.join(',') };
+}
+
+export function moveCouncilMember(settings: Settings, index: number, delta: -1 | 1): Settings {
+  const members = councilMembers(settings);
+  const next = index + delta;
+  if (index < 0 || index >= members.length || next < 0 || next >= members.length) return settings;
+  const [item] = members.splice(index, 1);
+  members.splice(next, 0, item);
+  return { ...settings, council: members.join(',') };
+}
+
+export function trimUnusedCouncilMembers(settings: Settings): Settings {
+  const members = councilMembers(settings);
+  if (members.length <= codeFinderModelLimit) return settings;
+  return { ...settings, council: members.slice(0, codeFinderModelLimit).join(',') };
+}
+
+export function codeModels(settings: Settings, defaultModel: string): string[] {
+  const members = councilMembers(settings);
+  return members.length
+    ? members
     : [modelTarget(settings.model || defaultModel || '(default)', settings.harness)];
 }
 

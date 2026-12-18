@@ -55,6 +55,7 @@ const setupBack = {
   parallelCustom: 'parallel',
   model: 'summary',
   council: 'summary',
+  councilItem: 'council',
   models: 'picker',
   confirm: 'summary',
   saving: 'cancel',
@@ -62,11 +63,15 @@ const setupBack = {
   picker: 'summary',
   stepHarness: 'picker',
   stepModel: 'picker',
-} satisfies Record<typeof current.screen, 'home' | 'summary' | 'picker' | 'parallel' | 'cancel'>;
+} satisfies Record<
+  typeof current.screen,
+  'home' | 'summary' | 'picker' | 'council' | 'parallel' | 'cancel'
+>;
 const backHints = {
   home: 'Esc returns home',
   summary: 'Esc returns to Workflow and models summary',
   picker: 'Esc returns to the model picker',
+  council: 'Esc returns to Code Finder council',
   parallel: 'Esc returns to Parallel reviews',
   cancel: 'Esc cancels the operation',
 };
@@ -77,6 +82,8 @@ for (const { screen, editingStep, busy, back } of [
     busy: screen === 'saving',
     back,
   })),
+  { screen: 'picker', editingStep: 'council-add', busy: false, back: 'council' },
+  { screen: 'stepModel', editingStep: 'council-0', busy: false, back: 'picker' },
   { screen: 'models', editingStep: '', busy: false, back: 'summary' },
   { screen: 'summary', editingStep: '', busy: true, back: 'cancel' },
   { screen: 'picker', editingStep: 'risk-check', busy: true, back: 'cancel' },
@@ -323,4 +330,81 @@ assert.match(app.lastFrame() ?? '', /Testing models & saving to \.env/);
 assert.match(app.lastFrame() ?? '', /claude:rendered/);
 assert.match(app.lastFrame() ?? '', /Esc cancels the operation/);
 await act(async () => app.stdin.write('\x1b'));
+await unmount();
+
+// Interactive Code Finder council editor: add, reorder, replace, trim unused, and clear.
+saveConfig('agy', 'gemini-4-neon');
+writeFileSync(
+  join(root, 'bin/setup-model.sh'),
+  '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > save-argv.txt\n',
+);
+await mount();
+await act(async () => current.startAddCouncilMember());
+assert.equal(current.screen, 'picker');
+await act(async () => current.chooseModel('agy:gemini-4-neon'));
+assert.equal(current.screen, 'council');
+assert.equal(current.settings.council, 'agy:gemini-4-neon');
+await act(async () => current.startAddCouncilMember());
+await act(async () => current.chooseModel('codex:gpt-6.2-sol'));
+await act(async () => current.startAddCouncilMember());
+await act(async () => current.chooseModel('agy:claude-opus-5-5'));
+assert.equal(current.settings.council, 'agy:gemini-4-neon,codex:gpt-6.2-sol,agy:claude-opus-5-5');
+await act(async () => current.moveCouncil(2, -1));
+assert.equal(current.settings.council, 'agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol');
+await act(async () => current.startReplaceCouncilMember(1));
+assert.equal(current.screen, 'picker');
+await act(async () => current.chooseModel('claude:opus'));
+assert.equal(current.screen, 'council');
+assert.equal(current.settings.council, 'agy:gemini-4-neon,claude:opus,codex:gpt-6.2-sol');
+await act(async () => current.trimUnusedCouncil());
+assert.equal(current.settings.council, 'agy:gemini-4-neon,claude:opus');
+await act(async () => current.save(false));
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--council-models\nagy:gemini-4-neon,claude:opus/,
+);
+await act(async () => current.editMore());
+await act(async () => current.clearCouncil());
+assert.equal(current.settings.council, '');
+await act(async () => current.save(false));
+assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--council-models\n\n/);
+await unmount();
+
+// Rendered Ink council editor shows slots, active/unused badges, and member actions.
+writeFileSync(
+  join(root, 'bin/tui-settings.sh'),
+  `#!/usr/bin/env bash
+printf '{"settings":{"harness":"agy","model":"gemini-4-neon","effort":"high","council":"agy:gemini-4-neon,agy:claude-opus-5-5,codex:gpt-6.2-sol","maxParallel":"2","steps":{}},"defaultModel":"gemini-4-neon"}\\n'
+`,
+);
+await act(async () => {
+  app = render(<Setup onBack={() => {}} />);
+});
+await act(async () => {
+  Object.defineProperties(app.stdout, {
+    columns: { value: 110, configurable: true },
+    rows: { value: 40, configurable: true },
+  });
+  app.stdout.emit('resize');
+});
+// Move up from row 0: Back, Save settings…, Code Finder council (3 up)
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Code Finder council · 2 active, 1 unused/);
+assert.match(app.lastFrame() ?? '', /#1.*agy:gemini-4-neon.*active/);
+assert.match(app.lastFrame() ?? '', /#3.*codex:gpt-6\.2-sol.*unused/);
+assert.match(app.lastFrame() ?? '', /\+ Add model to council/);
+assert.match(app.lastFrame() ?? '', /Remove unused entries \(1\)/);
+// Open member #1 actions
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Council member #1 · agy:gemini-4-neon/);
+assert.match(app.lastFrame() ?? '', /Change model…/);
+assert.match(app.lastFrame() ?? '', /Move down \(to #2\)/);
+assert.match(app.lastFrame() ?? '', /Remove from council/);
+assert.match(app.lastFrame() ?? '', /Esc returns to Code Finder council/);
+// Esc returns to council list
+await act(async () => app.stdin.write('\x1b'));
+assert.match(app.lastFrame() ?? '', /Code Finder council · 2 active, 1 unused/);
 await unmount();
