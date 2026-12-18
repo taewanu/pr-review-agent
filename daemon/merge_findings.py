@@ -21,6 +21,13 @@ from extract_json import ExtractError, ReviewPayload  # noqa: E402
 
 SESSION_LIMIT_CATEGORY = "session-limit"
 
+
+class SessionLimitError(ExtractError):
+    def __init__(self, message: str, reset: str) -> None:
+        super().__init__(SESSION_LIMIT_CATEGORY, f"{message}, resets {reset or 'unknown'}")
+        self.reset = reset
+
+
 # Matched from `hit your` onward: the sentinel opens with a contraction
 # (`You've`), and which apostrophe character it uses is not worth guessing.
 # `usage` is accepted alongside `session` because the two are used
@@ -174,22 +181,21 @@ def merge(
     if not raws:
         raise ExtractError("empty-stdout", "no lens payloads to merge")
     labels = labels if labels is not None else [f"lens {i}" for i in range(len(raws))]
-    if require_each_lens and labels.count("code") > 1:
-        for label, raw in zip(labels, raws, strict=True):
-            if label == "code" and (reset := session_limit_reset(raw)) is not None:
-                raise ExtractError(
-                    SESSION_LIMIT_CATEGORY,
-                    f"a Code Finder hit the session limit, resets {reset or 'unknown'}",
-                )
+    code_council = require_each_lens and labels.count("code") > 1
     payloads = []
     valid_lenses = set()
+    resets = []
     for index, (label, raw) in enumerate(zip(labels, raws, strict=True)):
-        if failed_indices and index in failed_indices:
-            continue
         try:
             payload = extract_json.parse_payload(raw, validate_style=validate_style)
         except ExtractError as exc:
+            if (reset := session_limit_reset(raw)) is not None:
+                if code_council and label == "code":
+                    raise SessionLimitError("a Code Finder hit the session limit", reset) from exc
+                resets.append(reset)
             print(f"merge-skip: {label} payload failed ({exc.category}): {exc}", file=sys.stderr)
+            continue
+        if failed_indices and index in failed_indices:
             continue
         payload.comments = [c.model_copy(update={"finder": label}) for c in payload.comments]
         payloads.append(payload)
@@ -197,21 +203,14 @@ def merge(
     if not payloads:
         # Require a quota sentinel on every payload. Many failures alone could be a
         # pipeline defect, and an empty timed-out payload isn't a quota sentinel.
-        resets = [session_limit_reset(raw) for raw in raws]
-        if all(reset is not None for reset in resets):
-            raise ExtractError(
-                SESSION_LIMIT_CATEGORY,
-                f"all {len(raws)} lenses hit the session limit, resets {resets[0] or 'unknown'}",
-            )
+        if len(resets) == len(raws):
+            raise SessionLimitError(f"all {len(raws)} lenses hit the session limit", resets[0])
         # Roles may leave empty payload files when the quota sentinel is in the
         # orchestrator transcript. Look there only when no payload parsed.
         if session_limit_probe is not None:
             probe_reset = session_limit_reset(session_limit_probe)
             if probe_reset is not None:
-                raise ExtractError(
-                    SESSION_LIMIT_CATEGORY,
-                    f"generation hit the session limit, resets {probe_reset or 'unknown'}",
-                )
+                raise SessionLimitError("generation hit the session limit", probe_reset)
         raise ExtractError(
             "all-lenses-failed", f"every one of {len(raws)} lens payload(s) failed to parse"
         )
@@ -291,13 +290,8 @@ def main() -> int:
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)
-        if exc.category == SESSION_LIMIT_CATEGORY:
-            reset = next(
-                (value for raw in raws if (value := session_limit_reset(raw)) is not None), None
-            )
-            if reset is None and probe_text is not None:
-                reset = session_limit_reset(probe_text)
-            deadline = session_limit_deadline(reset or "", datetime.now())
+        if isinstance(exc, SessionLimitError):
+            deadline = session_limit_deadline(exc.reset, datetime.now())
             print(
                 f"session_limit_deadline={deadline if deadline is not None else ''}",
                 file=sys.stderr,

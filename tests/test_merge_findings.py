@@ -175,6 +175,20 @@ def test_one_lens_parse_failure_does_not_sink_the_others(capsys):
     assert "merge-skip: lens 1 payload failed (no-fence)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("failed_indices", [None, {0}])
+def test_short_council_payload_quoting_session_limit_is_not_a_sentinel(failed_indices):
+    summary = "Quotes the message: You've hit your session limit · resets 5pm"
+    quoted = _lens(summary=summary)
+    assert merge_findings.session_limit_reset(quoted) is not None
+    merged = merge_findings.merge(
+        [quoted, _lens(summary="Nothing to flag")],
+        labels=["code", "code"],
+        require_each_lens=True,
+        failed_indices=failed_indices,
+    )
+    assert merged.summary == ("Nothing to flag" if failed_indices else summary)
+
+
 def test_labels_name_the_failed_role_in_the_skip_message(capsys):
     good = _lens(_finding(confidence=90))
     bad = "no fence here\n"
