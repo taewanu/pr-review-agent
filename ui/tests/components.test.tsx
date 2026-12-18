@@ -119,6 +119,9 @@ test('home animates the banner across distinct frames when visible', async (t) =
   }
   assert.equal(new Set(seen.slice(0, BANNER_FRAME_COUNT)).size, BANNER_FRAME_COUNT);
   assert.equal(seen[BANNER_FRAME_COUNT], seen[0]);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
 });
 
 test('live polling cannot start from the home screen without confirmation', async () => {

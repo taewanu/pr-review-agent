@@ -23,7 +23,8 @@ export function Home({
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const { columns, rows } = useTerminalSize();
-  const bannerFrame = useFrame(BANNER_FRAME_COUNT, BANNER_INTERVAL_MS, bannerFits(columns, rows));
+  const showBanner = screen === 'menu' && bannerFits(columns, rows);
+  const bannerFrame = useFrame(BANNER_FRAME_COUNT, BANNER_INTERVAL_MS, showBanner);
   useInput((input, key) => {
     if (key.escape) {
       setScreen('menu');
@@ -32,7 +33,7 @@ export function Home({
   });
   return (
     <Box flexDirection="column">
-      <Banner frame={bannerFrame} />
+      {showBanner && <Banner frame={bannerFrame} />}
       <Panel title="Reviews from your machine">
         <Text>Follow the router, Finders, and Verifiers as they run.</Text>
         <Text dimColor>React + Ink interface · your existing Python/bash review engine</Text>
