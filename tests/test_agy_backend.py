@@ -296,6 +296,21 @@ def test_a_run_that_does_not_succeed_fails_and_leaves_no_output(base):
     assert "ERROR: invalid model" in result.stderr
 
 
+def test_result_error_is_retained_with_cli_stderr(tmp_path):
+    stderr = tmp_path / "finder.stderr"
+    stderr.write_text("native warning\n")
+    result = json.dumps(
+        {"event": "result", "result": {"status": "ERROR", "error": "invalid model"}}
+    )
+    assert (
+        agy_exec.format_stream(
+            [result], "", tmp_path / "raw", tmp_path / "tokens", stderr_out=stderr
+        )
+        == 1
+    )
+    assert stderr.read_text().splitlines() == ["native warning", "", "ERROR: invalid model"]
+
+
 @darwin_only
 def test_orchestrate_and_a_clone_under_a_system_temp_root_are_refused(base):
     result, _ = _run_agent(base, mode="orchestrate")

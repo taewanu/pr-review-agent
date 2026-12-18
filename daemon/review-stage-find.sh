@@ -176,10 +176,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
 done
 role_count="${#LENS_RAW_FILES[@]}"
 review_rc=0
-(
-  cd "$SCRATCH" || exit 1
-  run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
-) || review_rc=$?
+PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}" || review_rc=$?
 if ((review_rc != 0)); then stop_on_review_account_failure "${LENS_RAW_FILES[@]}"; fi
 
 # Preserve only accounting sidecars from the Intent finder in the clone.

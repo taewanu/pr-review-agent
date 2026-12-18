@@ -286,12 +286,15 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def format_stream(lines, prefix: str, tokens_out: Path, clock=time.monotonic) -> int:
+def format_stream(
+    lines, prefix: str, tokens_out: Path, clock=time.monotonic, *, stderr_out: Path | None = None
+) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
     start = clock()
     roots = clone_roots()
     failed = False
+    failure = ""
     tokens = None
     for line in lines:
         try:
@@ -307,6 +310,11 @@ def format_stream(lines, prefix: str, tokens_out: Path, clock=time.monotonic) ->
         rendered = render_event(event, roots, width)
         if rendered is not None:
             emit(rendered, prefix, None if event.get("type") in ERROR_EVENTS else width)
+            if event.get("type") == "turn.failed":
+                failure = rendered
+    if failure and stderr_out is not None:
+        with stderr_out.open("a") as stream:
+            stream.write(f"\n{failure}\n")
     if tokens is not None:
         tokens_out.write_text(str(tokens))
         emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
@@ -328,10 +336,16 @@ def main() -> int:
     fmt_p.add_argument("--while-pid", type=int, required=True)
     fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
+    fmt_p.add_argument("--stderr-out", type=Path)
     sub.add_parser("check")
     args = parser.parse_args()
     if args.cmd == "format":
-        return format_stream(follow(args.events, args.while_pid), args.prefix, args.tokens_out)
+        return format_stream(
+            follow(args.events, args.while_pid),
+            args.prefix,
+            args.tokens_out,
+            stderr_out=args.stderr_out,
+        )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
         check_accepts_argv(codex)

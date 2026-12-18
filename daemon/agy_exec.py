@@ -33,7 +33,15 @@ def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = N
     return f"→ {line}" + (" · denied" if step.get("state") == "ERROR" else "")
 
 
-def format_stream(lines, prefix: str, raw_out: Path, tokens_out: Path, clock=time.monotonic) -> int:
+def format_stream(
+    lines,
+    prefix: str,
+    raw_out: Path,
+    tokens_out: Path,
+    clock=time.monotonic,
+    *,
+    stderr_out: Path | None = None,
+) -> int:
     """Exits 1 when the run ends in any status but SUCCESS, so a failure surfaces
     even if agy exits 0; on a timeout there is no result and run_agent returns
     agy's own status."""
@@ -57,7 +65,11 @@ def format_stream(lines, prefix: str, raw_out: Path, tokens_out: Path, clock=tim
     if result is None:
         return 0
     if result.get("status") != "SUCCESS":
-        emit(f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}", prefix)
+        diagnostic = f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}"
+        emit(diagnostic, prefix)
+        if stderr_out is not None:
+            with stderr_out.open("a") as stream:
+                stream.write(f"\n{diagnostic}\n")
         return 1
     raw_out.write_text(str(result.get("response") or ""))
     usage = result.get("usage") or {}
@@ -78,9 +90,14 @@ def main() -> int:
     fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
     fmt_p.add_argument("--raw-out", type=Path, required=True)
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
+    fmt_p.add_argument("--stderr-out", type=Path)
     args = parser.parse_args()
     return format_stream(
-        follow(args.events, args.while_pid), args.prefix, args.raw_out, args.tokens_out
+        follow(args.events, args.while_pid),
+        args.prefix,
+        args.raw_out,
+        args.tokens_out,
+        stderr_out=args.stderr_out,
     )
 
 

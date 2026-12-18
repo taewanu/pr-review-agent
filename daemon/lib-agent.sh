@@ -368,7 +368,7 @@ run_agent_codex() {
     <"$prompt" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
   python3 "$here/codex_exec.py" format --events "$raw.events" --while-pid "$pid" \
-    --prefix "$(log_agent_prefix "$phase")" --tokens-out "$raw.tokens" || format_rc=$?
+    --prefix "$(log_agent_prefix "$phase")" --tokens-out "$raw.tokens" --stderr-out "$raw.stderr" || format_rc=$?
   wait "$pid" || rc=$?
   ((format_rc == 0)) || return "$format_rc"
   return "$rc"
@@ -448,7 +448,7 @@ run_agent_agy() {
   ) <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
   python3 "$here/agy_exec.py" format --events "$raw.events" --while-pid "$pid" \
-    --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" || format_rc=$?
+    --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" --stderr-out "$raw.stderr" || format_rc=$?
   wait "$pid" || rc=$?
   rm -rf "$run"
   trap - INT TERM
@@ -459,10 +459,14 @@ run_agent_agy() {
 
 # Wait for all roles before scratch cleanup, even after one fails.
 run_role_agents() {
-  local secs="$1" i rc status=0 pids=() roles=()
+  local secs="$1" i rc status=0 pids=() roles=() raws=()
+  FAILED_FINDER_RAWS=()
+  FAILED_FINDER_ROLES=()
+  FAILED_FINDER_CODES=()
   shift
   while (($# >= 6)); do
     (
+      cd "${PRA_ROLE_WORKDIR:-.}" || exit 1
       slot="$(acquire_claude_slot "$1 role")"
       rc=0
       REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
@@ -471,11 +475,17 @@ run_role_agents() {
     ) &
     pids+=("$!")
     roles+=("$1")
+    raws+=("$3")
     shift 6
   done
   for ((i = 0; i < ${#pids[@]}; i++)); do
     rc=0
     wait "${pids[$i]}" || rc=$?
+    if ((rc != 0)); then
+      FAILED_FINDER_RAWS+=("${raws[$i]}")
+      FAILED_FINDER_ROLES+=("${roles[$i]}")
+      FAILED_FINDER_CODES+=("$rc")
+    fi
     if ((rc == TIMEOUT_EXIT)); then
       log_info "${roles[$i]} role exceeded ${secs}s"
       status="$TIMEOUT_EXIT"

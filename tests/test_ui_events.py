@@ -82,6 +82,43 @@ def test_missing_feed_does_not_fail_a_review_and_disabled_feed_never_invokes_pyt
     assert not disabled.stderr
 
 
+@pytest.mark.parametrize(
+    ("code", "diagnostic", "expected"),
+    [
+        (
+            1,
+            b"\x1b[31mError: model unavailable\x1b[0m\n \nfollowing detail\n",
+            "Error: model unavailable",
+        ),
+        (1, b"Error: api_key=fixture-credential\n", "Error: api_key=[redacted]"),
+        (1, b"x" * 250 + b"\n", "x" * 199 + "…"),
+        (1, b"\x00 \n", None),
+        (1, None, None),
+        (0, b"warning from a successful Finder\n", None),
+    ],
+)
+def test_agent_end_reports_only_a_bounded_failure_summary(tmp_path, code, diagnostic, expected):
+    feed = tmp_path / "events"
+    feed.touch()
+    raw = tmp_path / "raw.txt"
+    if diagnostic is not None:
+        raw.with_suffix(".txt.stderr").write_bytes(diagnostic)
+    subprocess.run(
+        ["python3", str(SCRIPT), "agent-end", "--raw", str(raw), "--code", str(code)],
+        env={**os.environ, "PRA_UI_EVENTS": str(feed)},
+        check=True,
+    )
+    assert json.loads(feed.read_text()).get("error") == expected
+
+
+def test_failure_summary_does_not_follow_symlinks(tmp_path):
+    target = tmp_path / "target"
+    target.write_text("Error: private file")
+    sidecar = tmp_path / "raw.stderr"
+    sidecar.symlink_to(target)
+    assert not module.stderr_summary(str(sidecar))
+
+
 def test_feed_cannot_be_a_symlink(tmp_path):
     target = tmp_path / "untouched"
     target.write_text("original")

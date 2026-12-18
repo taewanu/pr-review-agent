@@ -153,7 +153,8 @@ def merge(
     validate_style: bool = False,
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
-    require_all: bool = False,
+    require_each_lens: bool = False,
+    failed_indices: set[int] | None = None,
     defer_cap: bool = False,
 ) -> ReviewPayload:
     """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
@@ -165,7 +166,7 @@ def merge(
 
     Each payload is parsed independently; a Finder that fails to parse is logged
     to stderr with its label and category. At least one valid payload is
-    required, or all of them when require_all is set.
+    required, or one per distinct Finder type when require_each_lens is set.
 
     Style is off by default: the daemon runs Finders with --no-style (the voice
     gate lives behind the Verifier, ADR 0016), and the merged draft is handed to
@@ -173,8 +174,18 @@ def merge(
     if not raws:
         raise ExtractError("empty-stdout", "no lens payloads to merge")
     labels = labels if labels is not None else [f"lens {i}" for i in range(len(raws))]
+    if require_each_lens and labels.count("code") > 1:
+        for label, raw in zip(labels, raws, strict=True):
+            if label == "code" and (reset := session_limit_reset(raw)) is not None:
+                raise ExtractError(
+                    SESSION_LIMIT_CATEGORY,
+                    f"a Code Finder hit the session limit, resets {reset or 'unknown'}",
+                )
     payloads = []
-    for label, raw in zip(labels, raws, strict=True):
+    valid_lenses = set()
+    for index, (label, raw) in enumerate(zip(labels, raws, strict=True)):
+        if failed_indices and index in failed_indices:
+            continue
         try:
             payload = extract_json.parse_payload(raw, validate_style=validate_style)
         except ExtractError as exc:
@@ -182,6 +193,7 @@ def merge(
             continue
         payload.comments = [c.model_copy(update={"finder": label}) for c in payload.comments]
         payloads.append(payload)
+        valid_lenses.add(label)
     if not payloads:
         # Require a quota sentinel on every payload. Many failures alone could be a
         # pipeline defect, and an empty timed-out payload isn't a quota sentinel.
@@ -203,10 +215,11 @@ def merge(
         raise ExtractError(
             "all-lenses-failed", f"every one of {len(raws)} lens payload(s) failed to parse"
         )
-    if require_all and len(payloads) != len(raws):
+    missing_lenses = set(labels) - valid_lenses
+    if require_each_lens and missing_lenses:
         raise ExtractError(
             "partial-lenses-failed",
-            f"{len(raws) - len(payloads)} of {len(raws)} lens payload(s) failed to parse",
+            f"no usable payload for {', '.join(sorted(missing_lenses))}",
         )
     merged = ReviewPayload(
         summary=_merge_summaries([p.summary for p in payloads]),
@@ -236,9 +249,9 @@ def main() -> int:
     lens's raw ```json-fenced output; the first stderr line is the parseable
     failure category for review-pr.sh's log_failure routing (ADR 0005)."""
     argv = sys.argv[1:]
-    require_all = "--require-all" in argv
+    require_each_lens = "--require-each-lens" in argv
     defer_cap = "--defer-cap" in argv
-    argv = [arg for arg in argv if arg not in ("--require-all", "--defer-cap")]
+    argv = [arg for arg in argv if arg not in ("--require-each-lens", "--defer-cap")]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -254,6 +267,15 @@ def main() -> int:
         except OSError:
             probe_text = None
         argv = argv[:i] + argv[i + 2 :]
+    failed_paths = set()
+    while "--failed-lens" in argv:
+        i = argv.index("--failed-lens")
+        if i + 1 >= len(argv):
+            print("category=unknown", file=sys.stderr)
+            print("merge_findings: --failed-lens requires a path", file=sys.stderr)
+            return 1
+        failed_paths.add(argv[i + 1])
+        argv = argv[:i] + argv[i + 2 :]
     validate_style, paths = extract_json.parse_no_style_flag(argv)
     raws = [Path(p).read_text() for p in paths]
     labels = [_label_from_path(p) for p in paths]
@@ -263,13 +285,16 @@ def main() -> int:
             validate_style=validate_style,
             labels=labels,
             session_limit_probe=probe_text,
-            require_all=require_all,
+            require_each_lens=require_each_lens,
+            failed_indices={i for i, path in enumerate(paths) if path in failed_paths},
             defer_cap=defer_cap,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)
         if exc.category == SESSION_LIMIT_CATEGORY:
-            reset = session_limit_reset(raws[0]) if raws else None
+            reset = next(
+                (value for raw in raws if (value := session_limit_reset(raw)) is not None), None
+            )
             if reset is None and probe_text is not None:
                 reset = session_limit_reset(probe_text)
             deadline = session_limit_deadline(reset or "", datetime.now())

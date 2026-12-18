@@ -424,6 +424,7 @@ def test_error_exit_surfaces_with_empty_output(base):
     assert result.returncode == 1
     assert raw.read_text() == ""
     assert "turn.failed: fixture failure" in result.stderr
+    assert "turn.failed: fixture failure" in Path(f"{raw}.stderr").read_text()
 
 
 def test_turn_failed_surfaces_even_when_codex_exits_zero(base):

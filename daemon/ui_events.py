@@ -1,4 +1,4 @@
-"""Best-effort, opt-in progress feed for the terminal UI; never carries agent output."""
+"""Best-effort, opt-in progress feed for the terminal UI."""
 
 from __future__ import annotations
 
@@ -6,9 +6,43 @@ import argparse
 import json
 import math
 import os
+import re
+import stat
 import time
+import unicodedata
 from contextlib import suppress
 from pathlib import Path
+
+
+def stderr_summary(path: str) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return ""
+            offset = max(0, info.st_size - 8192)
+            stream.seek(offset)
+            text = stream.read(8192).decode(errors="replace")
+            if offset:
+                text = text.partition("\n")[2]
+    except OSError:
+        return ""
+    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
+    lines = [
+        " ".join("".join(c for c in line if not unicodedata.category(c).startswith("C")).split())
+        for line in text.splitlines()
+    ]
+    line = next(
+        (line for line in reversed(lines) if re.search(r"\b(error|failed|timeout)\b", line, re.I)),
+        next((line for line in reversed(lines) if line), ""),
+    )
+    line = re.sub(
+        r"(?i)\b(bearer\s+|(?:authorization|api[-_ ]?key|token|password)\s*[:=]\s*).+",
+        r"\1[redacted]",
+        line,
+    )
+    return line if len(line) <= 200 else line[:199] + "…"
 
 
 def emit(path: str, event: dict) -> None:
@@ -35,6 +69,12 @@ def main() -> None:
     event = {key: value for key, value in args.items() if value is not None}
     if raw:
         event["id"] = Path(raw).name
+        if (
+            event["event"] == "agent-end"
+            and event.get("code", 0) != 0
+            and (error := stderr_summary(f"{raw}.stderr"))
+        ):
+            event["error"] = error
         for suffix, key in (("tokens", "tokens"), ("cost", "cost")):
             try:
                 sidecar = Path(f"{raw}.{suffix}")
