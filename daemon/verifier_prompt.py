@@ -29,6 +29,7 @@ import voice  # noqa: E402
 from anchor_findings import numbered_diff  # noqa: E402
 
 INTENT_FINDER = "intent"
+CANDIDATE_HEADING = "=== CANDIDATE FINDINGS ===\n"
 
 
 def finder_of(comment: dict) -> str:
@@ -80,7 +81,7 @@ def build_prompt(
             "Verify these candidate findings and emit your keep/drop decisions "
             "JSON per your instructions."
         ),
-        f"=== CANDIDATE FINDINGS ===\n{json.dumps(batch_payload, indent=2)}",
+        f"{CANDIDATE_HEADING}{json.dumps(batch_payload, indent=2)}",
     ]
     violations = [
         violation

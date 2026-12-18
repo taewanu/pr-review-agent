@@ -48,6 +48,8 @@ if argv[:1] in (["models"], ["usage"]):
 def emit(event):
     print(json.dumps(event), flush=True)
 emit({"event": "init", "init": {"permission_mode": "proceed-in-sandbox"}})
+for event in control.get("events", []):
+    emit(event)
 emit({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
       "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "cat in.txt"}}}})
 emit({"event": "result", "result": {"status": control.get("status", "SUCCESS"),
@@ -128,6 +130,36 @@ def _run_agent(
 
 def _flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
+
+
+def test_agy_caps_finder_and_salvages_checkpoint(base):
+    events = [
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "agent_response",
+                "step_index": 0,
+                "state": state,
+                "text_delta": delta,
+            },
+        }
+        for state, delta in [
+            ("ACTIVE", '```json\n{"summary":"Check'),
+            ("DONE", 'point","comments":[]}\n```'),
+        ]
+    ]
+    result, raw = _run_agent(
+        base,
+        agent="review-agent-security",
+        control={"events": events},
+        mock_darwin=True,
+        env={"REVIEW_AGY_SECURITY_FINDER_TOOL_CAP": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Checkpoint" in raw.read_text()
+    assert "security-finder reached its tool budget" in raw.read_text()
+    assert RESULT not in raw.read_text()
+    assert _calls(base)[0]["input"]["message"]["content"].startswith("Tool-call budget: 1.")
 
 
 @pytest.mark.parametrize("risk_model", [MODEL, "alternate-model"])

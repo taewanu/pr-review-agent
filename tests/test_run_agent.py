@@ -341,6 +341,8 @@ def test_claude_finder_uses_only_its_daemon_definition_guide_and_output_contract
         for section in guide.read_text().split("\n## ")[1:]
     }
     _, body = _definition(AGENTS / f"{agent}.md")
+    budget, system = system.split("\n\n", 1)
+    assert budget.startswith("Tool-call budget: 12.")
     assert system.strip() == (
         f"{body.strip()}\n\n{guide_sections[role.title()]}\n\n{contract.read_text().strip()}"
     )

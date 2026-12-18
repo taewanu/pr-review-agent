@@ -104,6 +104,24 @@ With `REVIEW_HARNESS=agy` in `.env`, agent calls default to the Antigravity CLI 
 - **Your repo's `AGENTS.md` and `GEMINI.md`:** agy loads them as instructions, along with the `.agents/` folder, whose hooks run outside its sandbox, and has no setting to stop it. Before each call the daemon removes `AGENTS.md`, `GEMINI.md`, `.agents/`, `.agent/`, `_agents/`, and `_agent/` from a private copy of the clone. Other harnesses still see the original checkout.
 - **Temp directories:** as under Codex, the daemon refuses a per-PR clone under `/tmp` or `/var/tmp`.
 
+## Finder and Verifier tool budgets
+
+By default, Claude Code, Codex, and Antigravity stop each Finder run after 12
+completed tool calls and each Verifier batch after 6. Each Code council member
+gets its own budget. Calls already dispatched in parallel may run before the
+daemon can stop the CLI.
+
+Set `REVIEW_<CLI>_<ROLE>_TOOL_CAP` in the environment or `.env` to override a
+budget. For example, `REVIEW_CODEX_CODE_FINDER_TOOL_CAP=8` applies only to Code
+Finders running on Codex. Use `CLAUDE`, `CODEX`, or `AGY` for the CLI and
+`CODE`, `INTENT`, or `SECURITY` followed by `_FINDER` or `_VERIFIER` for the
+role. Set a budget to `0` to disable it.
+
+A capped role keeps valid checkpoints it already emitted. A Finder with no
+checkpoint contributes no findings; a Verifier drops candidates it has not
+reached. A stopped CLI may not return its token count, so reported totals can
+exclude capped calls.
+
 ## The `review` check
 
 Each review concludes the `review` check:

@@ -88,8 +88,12 @@ if held_pidfile:
 hang_on = os.environ.get("FAKE_CODEX_HANG_ON")
 if hang_on is not None and hang_on in stdin:
     time.sleep(300)
+for event in json.loads(os.environ.get("FAKE_CODEX_CHECKPOINT_EVENTS", "[]")):
+    emit(event)
 emit({"type": "item.completed", "item": {"type": "command_execution",
       "command": "cat in.txt", "aggregated_output": "x", "exit_code": 0}})
+if os.environ.get("FAKE_CODEX_HANG_AFTER_TOOL") == "1":
+    time.sleep(300)
 fail_on = os.environ.get("FAKE_CODEX_FAIL_ON")
 if fail_on is not None and fail_on in stdin:
     emit({"type": "turn.failed", "error": {"message": "fixture failure"}})
@@ -182,10 +186,11 @@ def _run_agent(
     clone=None,
     env=None,
     clear=True,
+    prompt=PROMPT,
 ):
     clone = clone or base / "clone"
     clone.mkdir(exist_ok=True)
-    (clone / "prompt.txt").write_text(PROMPT)
+    (clone / "prompt.txt").write_text(prompt)
     raw = clone / ".pr-review-raw.txt"
     args = [str(clone), mode, str(timeout_secs), "prompt.txt", str(raw), "phase"]
     if agent:
@@ -332,6 +337,51 @@ def test_system_prompt_reaches_developer_instructions_byte_for_byte(base):
         str(bindir / "codex"), str(base), str(base / "raw"), MODEL, EFFORT, str(system)
     )
     assert _config(argv)["developer_instructions"] == SYSTEM
+
+
+@pytest.mark.parametrize("limit", ["0", "1"])
+def test_codex_finder_cap_is_scoped_by_cli_and_can_be_disabled(base, limit):
+    text = '```json\n{"summary":"Checkpoint","comments":[]}\n```'
+    events = [{"type": "item.completed", "item": {"type": "agent_message", "text": text}}]
+    result, raw = _run_agent(
+        base,
+        agent="review-agent-code",
+        env={
+            "REVIEW_CODEX_CODE_FINDER_TOOL_CAP": limit,
+            "REVIEW_AGY_CODE_FINDER_TOOL_CAP": "invalid",
+            "FAKE_CODEX_CHECKPOINT_EVENTS": json.dumps(events),
+            "FAKE_CODEX_HANG_AFTER_TOOL": limit,
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    if limit == "0":
+        assert raw.read_text() == RESULT
+        assert Path(f"{raw}.tokens").read_text() == "107"
+    else:
+        assert "Checkpoint" in raw.read_text()
+        assert "code-finder reached its tool budget" in raw.read_text()
+        assert not Path(f"{raw}.tokens").exists()
+
+
+def test_codex_verifier_cap_preserves_decisions_and_drops_unreviewed_candidates(base):
+    candidates = {"summary": "", "comments": [{"index": 3}, {"index": 5}]}
+    decisions = {"summary": "", "decisions": [{"index": 3, "action": "keep"}]}
+    event = {
+        "type": "item.completed",
+        "item": {"type": "agent_message", "text": f"```json\n{json.dumps(decisions)}\n```"},
+    }
+    result, raw = _run_agent(
+        base,
+        prompt=f"=== CANDIDATE FINDINGS ===\n{json.dumps(candidates)}\n",
+        env={
+            "PRA_UI_AGENT_NAME": "verifier-security",
+            "REVIEW_CODEX_SECURITY_VERIFIER_TOOL_CAP": "1",
+            "FAKE_CODEX_CHECKPOINT_EVENTS": json.dumps([event]),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(raw.read_text().splitlines()[1])
+    assert [(d["index"], d["action"]) for d in payload["decisions"]] == [(3, "keep"), (5, "drop")]
 
 
 def test_empty_effort_uses_the_codex_model_default(base):
@@ -679,6 +729,8 @@ def test_role_fan_out_gives_each_role_its_own_raw_file_and_tolerates_a_failed_ro
         c["stdin"].split()[0]: _config(c["argv"])["developer_instructions"].strip()
         for c in _calls(base)
     }
+    assert all(system.startswith("Tool-call budget: 12.") for system in systems.values())
+    systems = {role: system.split("\n\n", 1)[1] for role, system in systems.items()}
     guide_sections = {
         section.splitlines()[0]: f"## {section.strip()}"
         for section in guide.read_text().split("\n## ")[1:]

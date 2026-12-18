@@ -210,7 +210,34 @@ agent_system_prompt() {
   fi
   definition="$(agent_definition "$agent_file")" || return 1
   prompt="$(jq -r '.[].prompt' <<<"$definition")" || return 1
+  if [[ -n "${agent_tool_cap:-}" && "$agent_tool_cap" != 0 ]]; then
+    prompt="Tool-call budget: $agent_tool_cap. Use only the tools you need. Before requesting more tools, emit a fenced JSON checkpoint whenever you have new findings or decisions; include everything you have established so far. Do not wait for the last tool call to produce usable JSON. Your final response must still follow the full output contract."$'\n\n'"$prompt"
+  fi
   write_run_file "$2" "$prompt"
+}
+
+resolve_agent_tool_cap() {
+  local key="REVIEW_${1}_${2}_TOOL_CAP" limit
+  limit="$(resolve_tunable "$key" "$(dirname "${BASH_SOURCE[0]}")/../.env")" || return 1
+  limit="${limit:-$3}"
+  if [[ ! "$limit" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+    log_err "$key must be a non-negative decimal integer (0 disables the cap)"
+    return 1
+  fi
+  printf '%s' "$limit"
+}
+
+run_role_cli() {
+  local secs="$1" raw="$2" here
+  shift 2
+  if [[ -n "${agent_tool_cap:-}" && "$agent_tool_cap" != 0 ]]; then
+    here="$(dirname "${BASH_SOURCE[0]}")"
+    TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" python3 "$here/agent_budget.py" \
+      --harness "$REVIEW_HARNESS" --limit "$agent_tool_cap" --role "$budget_role" \
+      --prompt "$prompt" --recovery "$raw.budget" -- "$@"
+  else
+    run_with_timeout "$secs" "$@"
+  fi
 }
 
 # Read definitions and the Finder contract from this checkout, never the PR author's clone.
@@ -231,6 +258,7 @@ run_agent() (
     gh_denies="$(python3 "$(dirname "${BASH_SOURCE[0]}")/agent_isolation.py")" || return 1
   fi
   local harness="${REVIEW_HARNESS:-claude}" model="${REVIEW_MODEL:-default}" rc=0 reason step target
+  local budget_harness budget_key="" budget_default=12 budget_role agent_tool_cap=""
   step="${PRA_UI_AGENT_NAME:-$5}"
   case "$step" in
     intent | security | verifier-code | verifier-intent | verifier-security)
@@ -240,6 +268,24 @@ run_agent() (
       model="${target#*:}"
       ;;
   esac
+  case "${6:-}" in
+    review-agent-code) budget_key=CODE_FINDER budget_role=code-finder ;;
+    review-agent-security) budget_key=SECURITY_FINDER budget_role=security-finder ;;
+    review-agent-intent) budget_key=INTENT_FINDER budget_role=intent-finder ;;
+    review-agent-editor)
+      budget_default=6
+      case "$step" in
+        verifier-code) budget_key=CODE_VERIFIER budget_role=code-verifier ;;
+        verifier-security) budget_key=SECURITY_VERIFIER budget_role=security-verifier ;;
+        verifier-intent) budget_key=INTENT_VERIFIER budget_role=intent-verifier ;;
+      esac
+      ;;
+  esac
+  if [[ -n "${budget_key:-}" ]]; then
+    budget_harness="$(printf '%s' "$harness" | tr '[:lower:]' '[:upper:]')"
+    agent_tool_cap="$(resolve_agent_tool_cap "$budget_harness" "$budget_key" "$budget_default")" || return 1
+    rm -rf -- "$4.budget"
+  fi
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
     rm -rf -- "$4.account"
   fi
@@ -253,6 +299,11 @@ run_agent() (
       return 1
       ;;
   esac
+  if [[ -n "$agent_tool_cap" && "$agent_tool_cap" != 0 && "$rc" == 75 && -f "$4.budget" ]]; then
+    mv -f -- "$4.budget" "$4" || return 1
+    log_info "$budget_role reached its tool budget; review coverage is incomplete"
+    rc=0
+  fi
   ui_event agent-end --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --code "$rc"
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]] && ((rc != 0 && rc != TIMEOUT_EXIT)) &&
     reason="$(python3 "$(dirname "${BASH_SOURCE[0]}")/harness_account.py" "$harness" "$4")" &&
@@ -307,7 +358,7 @@ run_agent_claude() {
   # Git needs config redirected away from the sandbox-denied home.
   # Let macOS tool shims read, but not change, the operator's xcrun lookup cache.
   fill_xcrun_cache "$agent_tmp/xcrun_db"
-  run_with_timeout "$secs" env CLAUDE_CODE_TMPDIR="$agent_tmp" \
+  run_role_cli "$secs" "$raw" env CLAUDE_CODE_TMPDIR="$agent_tmp" \
     xcrun_db="$agent_tmp/xcrun_db" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=2 \
     GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0=/dev/null \
@@ -364,7 +415,7 @@ run_agent_codex() {
     ${agent:+--system "$raw.system.md"})
   ((${#argv[@]} > 0)) || return 1
   # Descendants can hold a pipe open after timeout; follow a file instead.
-  TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" "${argv[@]}" \
+  TIMEOUT_KILL_GROUPS=1 run_role_cli "$secs" "$raw" "${argv[@]}" \
     <"$prompt" >"$raw.events" 2>"$raw.stderr" &
   pid=$!
   python3 "$here/codex_exec.py" format --events "$raw.events" --while-pid "$pid" \
@@ -441,8 +492,9 @@ run_agent_agy() {
     argv+=(--effort "$REVIEW_EFFORT")
   fi
   (
+    [[ "$prompt" == /* ]] || prompt="$workdir/$prompt"
     cd "$run/workspace" || exit 1
-    TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" env -i HOME="$run/home" PATH="$PATH" \
+    TIMEOUT_KILL_GROUPS=1 run_role_cli "$secs" "$raw" env -i HOME="$run/home" PATH="$PATH" \
       TMPDIR="$run/tmp/" "${argv[@]}" \
       --sandbox --settings "$settings" --disable-slash-commands --input-format stream-json --output-format stream-json
   ) <"$run/prompt.jsonl" >"$raw.events" 2>"$raw.stderr" &
