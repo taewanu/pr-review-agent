@@ -85,7 +85,8 @@ export function DashboardView({
   const compactFooterRows = splitFooter ? 2 : 1;
   // Leave one row beyond the app heading so Ink can redraw without scrolling.
   const appRows = 4;
-  const reviewRows = 5; // Borders, title, current activity, and workflow controls.
+  const resultsPath = mode.kind === 'watch' && mode.dryRun ? review?.dryRunResultsPath : undefined;
+  const reviewRows = 5 + Number(Boolean(resultsPath)); // Borders, title, activity, and workflow controls.
   const sharedRows = appRows + reviewRows + Number(canSwitchReviews);
   const detailRows = view === 'list' ? 4 : 2;
   const compactOutputRows = displayLogs ? 1 + output.length : 0;
@@ -103,7 +104,7 @@ export function DashboardView({
       ? 'combine findings · demo'
       : mode.dryRun
         ? mode.kind === 'watch'
-          ? 'render preview without posting'
+          ? 'save results without posting'
           : 'save .pr-review-payload.json'
         : 'combine findings & post review';
   const diagram =
@@ -195,6 +196,7 @@ export function DashboardView({
             <Text bold color="cyan" wrap="truncate-end">
               Now: {currentActivity(review, now)}
             </Text>
+            {resultsPath && <Text wrap="truncate-end">Dry-run results: {resultsPath}</Text>}
             {!compact && view === 'list' && (
               <Text wrap="truncate-end">
                 {route

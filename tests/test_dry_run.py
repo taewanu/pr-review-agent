@@ -117,3 +117,37 @@ exit "$exit_code"
     )
     assert result.returncode == exit_code, result.stderr
     assert checkout.parent.exists() is not from_poll
+
+
+def test_live_result_replaces_same_sha_only_after_all_files_are_saved(tmp_path):
+    findings = tmp_path / "findings"
+    payload = tmp_path / "payload"
+    command = [
+        "python3",
+        str(LIB.with_name("save_dry_run.py")),
+        str(tmp_path / "state with spaces"),
+        "owner",
+        "repo",
+        "9",
+        "a" * 40,
+        str(findings),
+    ]
+    findings.write_text('{"comments":[1]}')
+    payload.write_text('{"body":"original"}')
+    original = subprocess.run([*command, str(payload)], check=True, capture_output=True, text=True)
+    latest = Path(original.stdout.strip())
+    original_dir = latest.resolve()
+    findings.write_text('{"comments":[2]}')
+    payload.unlink()
+    failing = subprocess.run([*command, str(payload)], capture_output=True, text=True)
+    assert failing.returncode == 1
+    assert latest.resolve() == original_dir
+    assert (latest / ".pr-review-findings.json").read_text() == '{"comments":[1]}'
+    assert (latest / ".pr-review-payload.json").read_text() == '{"body":"original"}'
+    findings.write_text('{"comments":[]}')
+    rerun = subprocess.run(command, check=True, capture_output=True, text=True)
+    assert Path(rerun.stdout.strip()) == latest
+    assert (latest / ".pr-review-findings.json").read_text() == '{"comments":[]}'
+    assert not (latest / ".pr-review-payload.json").exists()
+    assert not original_dir.exists()
+    assert list(latest.parent.glob(".result-*")) == [latest.resolve()]

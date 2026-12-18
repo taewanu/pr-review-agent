@@ -64,6 +64,17 @@ fi
 
 if [[ $DRY_RUN -eq 1 && $KEEP_SCRATCH -eq 1 ]]; then
   emit_dryrun_contract "$new_findings_total"
+elif [[ $DRY_RUN -eq 1 ]]; then
+  result_args=("$(_state_dir)" "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$HEAD_OID" "$FINDINGS_FILE")
+  if [[ "$new_findings_total" -gt 0 ]]; then
+    result_args+=("$PAYLOAD_FILE")
+  fi
+  if ! results_path="$(python3 "$SCRIPT_DIR/save_dry_run.py" "${result_args[@]}")"; then
+    log_failure "$FAIL_UNKNOWN" "$PR_URL" "$HEAD_OID" "could not save dry-run results"
+    exit 1
+  fi
+  log_info "Dry-run results: $results_path"
+  ui_event dry-run-results --message "$results_path"
 fi
 
 STATUS_DONE=1

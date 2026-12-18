@@ -115,6 +115,7 @@ def _run_review(
     *,
     threads: tuple[dict, ...] = (),
     thread_read_fails: bool = False,
+    results_state: Path | None = None,
 ) -> subprocess.CompletedProcess:
     review = review_script_text(DAEMON / "review-pr.sh")
     handlers = review[
@@ -332,8 +333,12 @@ elif [[ "$scenario" == security-healthy ]]; then
   NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
   RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 elif [[ "$scenario" == description-note* ]]; then
-  if [[ "$scenario" == description-note ]]; then
+  if [[ "$scenario" != description-note-post ]]; then
     DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
+  fi
+  if [[ -n "$5" ]]; then
+    KEEP_SCRATCH=0 PR_REVIEW_STATE_DIR="$5"
+    HEAD_OID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   fi
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
@@ -479,6 +484,7 @@ run_agent() {
             tmp_path,
             harness,
             scenario,
+            str(results_state) if results_state else "",
         ],
         capture_output=True,
         text=True,
@@ -523,6 +529,22 @@ def test_posting_payload_contains_grouped_intent_corrections_and_no_duplicate_th
     assert [comment["line"] for comment in review["comments"]] == [44]
     assert (tmp_path / "posted-path").read_text().strip() == str(path)
     assert path.read_bytes() == (tmp_path / "posted.json").read_bytes() == preview
+
+
+def test_live_dry_run_saves_results_before_removing_checkout(tmp_path):
+    scratch = tmp_path / "scratch" / "clone"
+    scratch.mkdir(parents=True)
+    state_dir = tmp_path / "state"
+    result = _run_review(scratch, "codex", "description-note", results_state=state_dir)
+    assert result.returncode == 0, result.stderr
+    latest = state_dir / "dry-run-results" / "owner" / "repo" / "1" / ("a" * 40) / "latest"
+    assert f"Dry-run results: {latest}" in result.stderr
+    assert not scratch.parent.exists()
+    findings = json.loads((latest / ".pr-review-findings.json").read_text())
+    assert [finding["line"] for finding in findings["comments"]] == [42, 43, 44]
+    payload = json.loads((latest / ".pr-review-payload.json").read_text())
+    assert [comment["line"] for comment in payload["comments"]] == [44]
+    assert "submitted review" not in result.stderr
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])

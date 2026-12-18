@@ -41,6 +41,7 @@ export type Review = {
   agents: Agent[];
   phases?: Phase[];
   message?: string;
+  dryRunResultsPath?: string;
 };
 export type DashboardState = { reviews: Review[]; messages: string[] };
 export const emptyState = (): DashboardState => ({ reviews: [], messages: [] });
@@ -104,6 +105,7 @@ export function parseEvent(line: string): ProgressEvent | undefined {
         'phase-start',
         'phase-end',
         'route',
+        'dry-run-results',
       ].includes(e.event)
     )
       return;
@@ -141,6 +143,7 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
     next.reviews = next.reviews.filter((r) => r.status === 'running' || finished.includes(r));
   }
   if (e.event === 'route') review.route = e.route;
+  if (e.event === 'dry-run-results' && e.message) review.dryRunResultsPath = clean(e.message);
   if (e.message) review.message = clean(e.message);
   if (e.event === 'review-end') {
     review.status = e.code === 0 ? 'done' : 'failed';
