@@ -1,21 +1,13 @@
-import { Box, Text, useInput } from 'ink';
+import { Box, Text } from 'ink';
 import { Field, Menu, Panel } from '../components/primitives.js';
 import { useSetup } from '../core/use-setup.js';
 import { efforts, harnesses } from '../domain/setup.js';
+import { SetupNavigation } from './setup-navigation.js';
 
 export function Setup({ onBack }: { onBack: () => void }) {
   const setup = useSetup();
   const { settings, screen, setScreen, notice, busy } = setup;
   const editing = setup.steps.find((step) => step.id === setup.editingStep);
-  useInput((input, key) => {
-    if (key.escape) {
-      if (busy) setup.cancel();
-      else if (['stepHarness', 'stepModel', 'models'].includes(screen) && editing)
-        setScreen('picker');
-      else if (screen !== 'summary') setScreen('summary');
-      else onBack();
-    }
-  });
   return (
     <Box flexDirection="column">
       <Panel title="Review models · Enter edits the selected model">
@@ -196,9 +188,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       {screen === 'done' && (
         <Menu items={[{ label: 'Back to home', value: 'back' }]} onSelect={onBack} />
       )}
-      <Text dimColor>
-        {busy ? 'Esc cancels the operation' : '↑↓ choose · Enter select · Esc back · Ctrl+C quit'}
-      </Text>
+      <SetupNavigation setup={setup} onBack={onBack} />
     </Box>
   );
 }

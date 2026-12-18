@@ -4,6 +4,7 @@ import { Box, Text, render } from 'ink';
 import { Home } from './screens/home.js';
 import { Dashboard } from './screens/dashboard.js';
 import { Setup } from './screens/setup.js';
+import { setupCommand, workflowAndModels } from './screens/navigation-hints.js';
 import { useQuit } from './core/use-quit.js';
 import type { ReviewMode } from './core/use-dashboard.js';
 
@@ -11,7 +12,7 @@ const help = `pr-review-agent · React + Ink terminal interface
 
   npm start                    Open the home screen
   npm start -- --demo           Try a review replay without accounts or API calls
-  npm start -- setup            Open workflow and models
+  ${setupCommand}            Open ${workflowAndModels} directly
 
 Node.js 22.13+ is needed for this optional interface.
 The existing bash commands remain available without Node.js.

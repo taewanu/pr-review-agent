@@ -9,6 +9,7 @@ import {
 import { Field, Menu, Panel, useTerminalSize } from '../components/primitives.js';
 import type { ReviewMode } from '../core/use-dashboard.js';
 import { useFrame } from '../core/use-frame.js';
+import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 
 export function Home({
   onRun,
@@ -50,7 +51,11 @@ export function Home({
               hint: 'polls configured repos and posts to GitHub',
             },
             { label: 'Review one pull request', value: 'review' },
-            { label: 'Workflow and models', value: 'setup' },
+            {
+              label: workflowAndModels,
+              value: 'setup',
+              hint: 'Change review models, CLI, effort, and Code Finder council members',
+            },
             { label: 'Quit', value: 'quit' },
           ]}
           onSelect={(value) => {
@@ -112,7 +117,15 @@ export function Home({
           />
         </>
       )}
-      <Text dimColor>↑↓ choose · Enter continue · Ctrl+C quit</Text>
+      {screen !== 'menu' && screen !== 'review' && <Text dimColor>↑↓ choose · Enter continue</Text>}
+      <NavigationHints
+        back={
+          screen === 'menu'
+            ? 'Home (no previous screen) · ↑↓ choose · Enter select · Ctrl+C quit'
+            : 'Esc returns home · Ctrl+C quit'
+        }
+        settings={screen === 'menu' ? 'home' : 'via-home'}
+      />
     </Box>
   );
 }

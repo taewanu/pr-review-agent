@@ -5,6 +5,7 @@ import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
 import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
 import { costSummary } from '../domain/review.js';
 import { diagramRows } from './workflow-diagram.js';
+import { NavigationHints } from './navigation-hints.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
   const { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice } =
@@ -38,7 +39,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   const logRows = Math.max(1, Math.min(3, terminal.rows - 20));
   const visibleSteps = Math.max(
     1,
-    terminal.rows - (view === 'diagram' ? 15 : 17) - (displayLogs ? logRows + 3 : 0),
+    terminal.rows - (view === 'diagram' ? 18 : 20) - (displayLogs ? logRows + 3 : 0),
   );
   const workflow = review ? liveWorkflow(steps, review) : steps;
   const publishDetail =
@@ -72,6 +73,15 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       <Text wrap="truncate-end">
         {status} · {state.reviews.filter((r) => r.status === 'running').length} active reviews
       </Text>
+      <NavigationHints
+        back={
+          stopping
+            ? 'Returning home once the review stops…'
+            : 'q/Esc stops the review and returns home.'
+        }
+        settings="via-home"
+        showSetupCommand
+      />
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
       >
@@ -167,8 +177,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
         </Panel>
       )}
       <Text dimColor wrap="truncate-end">
-        {viewNotice ||
-          'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · q/Esc back · Ctrl+C quit'}
+        {viewNotice || 'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · Ctrl+C quit'}
       </Text>
     </Box>
   );

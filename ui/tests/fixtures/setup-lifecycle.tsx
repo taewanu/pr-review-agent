@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { render, cleanup } from 'ink-testing-library';
 import { useSetup } from '../../core/use-setup.js';
 import { Setup } from '../../screens/setup.js';
+import { SetupNavigation } from '../../screens/setup-navigation.js';
 import { root } from '../../services/backend.js';
 import { readReviewView, writeReviewView } from '../../services/settings.js';
 
@@ -45,6 +46,65 @@ saveConfig('claude', 'initial');
 await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
 await unmount();
+
+const setupBack = {
+  summary: 'home',
+  harness: 'summary',
+  effort: 'summary',
+  model: 'summary',
+  council: 'summary',
+  models: 'picker',
+  confirm: 'summary',
+  saving: 'cancel',
+  done: 'summary',
+  picker: 'summary',
+  stepHarness: 'picker',
+  stepModel: 'picker',
+} satisfies Record<typeof current.screen, 'home' | 'summary' | 'picker' | 'cancel'>;
+const backHints = {
+  home: 'Esc returns home',
+  summary: 'Esc returns to Workflow and models summary',
+  picker: 'Esc returns to the model picker',
+  cancel: 'Esc cancels the operation',
+};
+for (const { screen, editingStep, busy, back } of [
+  ...Object.entries(setupBack).map(([screen, back]) => ({
+    screen: screen as typeof current.screen,
+    editingStep: 'risk-check',
+    busy: screen === 'saving',
+    back,
+  })),
+  { screen: 'models', editingStep: '', busy: false, back: 'summary' },
+  { screen: 'summary', editingStep: '', busy: true, back: 'cancel' },
+  { screen: 'picker', editingStep: 'risk-check', busy: true, back: 'cancel' },
+] as const) {
+  let destination = '';
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(
+      <SetupNavigation
+        setup={{
+          ...current,
+          screen,
+          editingStep,
+          busy,
+          cancel: () => (destination = 'cancel'),
+          setScreen: (target) =>
+            (destination = typeof target === 'function' ? target(screen) : target),
+        }}
+        onBack={() => (destination = 'home')}
+      />,
+    );
+  });
+  assert.ok(view.lastFrame()?.includes(backHints[back]), screen);
+  assert.match(
+    view.lastFrame() ?? '',
+    /You’re in Workflow and models · edit models and the Code Finder council/,
+  );
+  await act(async () => view.stdin.write('\x1b'));
+  assert.equal(destination, back, screen);
+  await unmount();
+}
 
 saveConfig('claude', 'base');
 await mount();
@@ -158,6 +218,8 @@ await act(async () => {
 });
 assert.match(app.lastFrame() ?? '', /Risk Check/);
 assert.match(app.lastFrame() ?? '', /Router.*rules.*no model/);
+assert.match(app.lastFrame() ?? '', /Esc returns home/);
+assert.match(app.lastFrame() ?? '', /You’re in Workflow and models/);
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Use workflow default/);
 await act(async () => app.stdin.write('\x1b[A'));

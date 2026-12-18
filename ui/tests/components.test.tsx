@@ -144,6 +144,76 @@ test('live polling cannot start from the home screen without confirmation', asyn
   assert.equal(started, true);
 });
 
+test('every home screen shows the way back and how to reach Workflow and models', async () => {
+  const app = await mount(<Home onRun={() => {}} onSetup={() => {}} onQuit={() => {}} />);
+  const frame = () => app.lastFrame() ?? '';
+  const back = async () => {
+    assert.match(frame(), /Esc returns home/);
+    assert.match(frame(), /Home → Workflow and models to edit models and the Code Finder council/);
+    await press(app, '\x1b');
+    assert.match(frame(), /Home \(no previous screen\).*Ctrl\+C quit/);
+    assert.match(frame(), /Choose Workflow and models to edit models and the Code Finder council/);
+  };
+
+  await press(app, '\x1b[A');
+  await press(app, '\x1b[A');
+  assert.match(frame(), /› Workflow and models/);
+  assert.match(frame(), /Change review models, CLI, effort, and Code Finder council members/);
+
+  await press(app, '\x1b[A');
+  await press(app, '\x1b[A');
+  await press(app, '\r');
+  assert.match(frame(), /reviews every open non-draft PR/);
+  await back();
+
+  async function openReview() {
+    await press(app, '\x1b[B');
+    await press(app, '\x1b[B');
+    await press(app, '\r');
+    assert.match(frame(), /GitHub pull request URL/);
+  }
+  await openReview();
+  await back();
+  await openReview();
+  await press(app, 'https://github.com/owner/repo/pull/42');
+  await press(app, '\r');
+  assert.match(frame(), /Dry run · do not post/);
+  await back();
+});
+
+test('dashboard navigation stays visible before, during, and after a review', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const onBack = t.mock.fn();
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={onBack} />);
+  const checkHints = () => {
+    const frame = app.lastFrame() ?? '';
+    assert.match(frame, /q\/Esc stops the review and returns home/);
+    assert.match(frame, /Home → Workflow and models to edit models and the Code Finder council/);
+    assert.match(frame, /Open directly: npm start -- setup/);
+  };
+  assert.match(app.lastFrame() ?? '', /Waiting for review activity/);
+  checkHints();
+  await act(async () => t.mock.timers.tick(1200));
+  assert.match(app.lastFrame() ?? '', /Now: Check access/);
+  checkHints();
+  await press(app, 'l');
+  assert.match(app.lastFrame() ?? '', /Daemon output/);
+  checkHints();
+  await press(app, 'v');
+  checkHints();
+  await press(app, 'v');
+  await act(async () => t.mock.timers.tick(600 * demoEvents(0).length));
+  assert.match(app.lastFrame() ?? '', /Stopped · exit 0/);
+  checkHints();
+  await press(app, 'q');
+  assert.equal(onBack.mock.callCount(), 1);
+  await act(async () => app.unmount());
+
+  const replay = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={onBack} />);
+  await press(replay, '\x1b');
+  assert.equal(onBack.mock.callCount(), 2);
+});
+
 test('terminal dimensions react to resize without keyboard input and release listeners', async () => {
   function Size() {
     const { columns, rows } = useTerminalSize();
@@ -169,7 +239,7 @@ test('workflow scrolling reverses immediately at boundaries and after terminal r
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
   await act(async () => {
     t.mock.timers.tick(1200);
-    Object.defineProperty(app.stdout, 'rows', { value: 20, configurable: true });
+    Object.defineProperty(app.stdout, 'rows', { value: 23, configurable: true });
     app.stdout.emit('resize');
   });
   if (!app.lastFrame()?.includes('Workflow · list')) await press(app, 'v');
@@ -179,7 +249,7 @@ test('workflow scrolling reverses immediately at boundaries and after terminal r
   await press(app, '\x1b[A');
   assert.match(app.lastFrame() ?? '', /12–14\/15/);
   await act(async () => {
-    Object.defineProperty(app.stdout, 'rows', { value: 24, configurable: true });
+    Object.defineProperty(app.stdout, 'rows', { value: 27, configurable: true });
     app.stdout.emit('resize');
   });
   assert.match(app.lastFrame() ?? '', /9–15\/15/);
