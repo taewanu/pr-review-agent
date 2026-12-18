@@ -15,11 +15,13 @@ import { emptyState, reduceEvent } from '../domain/review.js';
 
 test('workflow includes every model step and a non-model router, without a fixed council', () => {
   const steps = workflowSteps(defaultSettings, 'review-model');
-  assert.equal(steps.length, 8);
+  assert.equal(steps.length, 9);
   assert.equal(steps.filter((step) => step.id.startsWith('code')).length, 1);
   assert.equal(steps.find((step) => step.id === 'router')?.editable, false);
+  assert.equal(steps.find((step) => step.id === 'publish')?.editable, false);
   assert.equal(steps[0].model, 'claude:haiku');
-  assert.equal(steps.at(-1)?.model, 'claude:review-model');
+  assert.equal(steps.find((step) => step.id === 'verifier-security')?.model, 'claude:review-model');
+  assert.equal(steps.at(-1)?.id, 'publish');
 });
 
 test('each step edit changes only its target and round-trips through setup arguments', () => {
@@ -149,4 +151,25 @@ test('invalid step drafts cannot restore unbounded or unknown settings', () => {
     JSON.parse('{"__proto__":"x"}'),
   ])
     assert.equal(isSettingsRecord({ ...defaultSettings, steps }), false);
+});
+
+test('code finders are numbered 1 and 2 when a council is configured, and unnumbered for a single model', () => {
+  const single = workflowSteps(defaultSettings, 'review-model');
+  assert.equal(single.find((step) => step.id === 'code')?.label, 'Code Finder');
+
+  const council = workflowSteps({ ...defaultSettings, council: 'claude:a,codex:b' });
+  assert.equal(council.find((step) => step.id === 'code')?.label, 'Code Finder 1');
+  assert.equal(council.find((step) => step.id === 'code-2')?.label, 'Code Finder 2');
+
+  const running = {
+    id: 'r',
+    label: 'r',
+    started: 0,
+    status: 'running',
+    agents: [
+      { id: 'code', name: 'code', model: 'claude:a', status: 'running', started: 1 },
+      { id: 'code2', name: 'code-2', model: 'codex:b', status: 'running', started: 2 },
+    ],
+  };
+  assert.equal(currentActivity(running, 5), 'Code Finder 1 · 4s | Code Finder 2 · 3s');
 });

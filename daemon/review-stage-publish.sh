@@ -1,6 +1,12 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+if [[ $DRY_RUN -eq 1 ]]; then
+  ui_event phase-start --name publish --message "Saving dry-run review payload"
+else
+  ui_event phase-start --name publish --message "Combining verified findings and posting review"
+fi
+
 review_url=""
 if [[ "$new_findings_total" -gt 0 ]]; then
   token_usage="$(python3 "$SCRIPT_DIR/review_tokens.py" "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"})"
@@ -104,5 +110,6 @@ if [[ $DRY_RUN -eq 0 ]]; then
   CHECK_RUN_CONCLUDED=1
 fi
 
+ui_event phase-end --name publish --code 0
 log_total_review_cost
 log_step "done"

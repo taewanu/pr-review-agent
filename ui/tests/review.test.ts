@@ -161,7 +161,7 @@ test('demo finishes through the real state reducer and terminal controls are str
   const state = demoEvents(1).reduce(reduceEvent, emptyState());
   assert.equal(state.reviews[0].status, 'done');
   assert.ok(state.reviews[0].agents.every((a) => a.status === 'done'));
-  assert.equal(state.reviews[0].phases?.length, 5);
+  assert.equal(state.reviews[0].phases?.length, 6);
   assert.ok(state.reviews[0].phases?.every((phase) => phase.status === 'done'));
   assert.equal(clean('\x1b[31mred\x1b[0m\x1b]0;title\x07\r'), 'red ');
   assert.equal(agentLabel('verifier-security'), 'Verifier · security');

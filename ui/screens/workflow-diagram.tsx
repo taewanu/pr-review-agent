@@ -41,8 +41,9 @@ export function diagramRows(
   columns: number,
   now: number,
   route?: Review['route'],
+  publishDetail?: string,
 ): ReactNode[] {
-  return buildWorkflowDiagram(steps, columns, now, route).map((row) => (
+  return buildWorkflowDiagram(steps, columns, now, route, publishDetail).map((row) => (
     <Text key={row.key} wrap="truncate-end">
       {row.segments.map(renderSegment)}
     </Text>
