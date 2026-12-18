@@ -46,6 +46,12 @@ def test_one_pair_of_surrounding_quotes_is_stripped(tmp_path, quote):
     assert json.loads(result.stdout)["role"]["description"] == "a: b"
 
 
+def test_empty_tool_list_disables_tools(tmp_path):
+    result = _definition(tmp_path, HEAD.replace("tools: Read, Grep", "tools:") + "Body.\n")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["role"]["tools"] == []
+
+
 def test_body_passes_through_intact_including_a_rule_line(tmp_path):
     body = "First.\n\n---\n\nname: not a field\n"
     result = _definition(tmp_path, HEAD + body)
@@ -92,14 +98,13 @@ def test_finder_fails_closed_without_a_nonempty_bundled_contract(tmp_path, contr
         pytest.param(HEAD.replace("does a thing", "|") + "Body.\n", 3, id="literal-scalar"),
         pytest.param(HEAD.replace("Read, Grep", "[Read, Grep]") + "Body.\n", 4, id="flow-list"),
         pytest.param(
-            HEAD.replace("tools: Read, Grep", "tools:\n  - Read") + "Body.\n", 4, id="block-list"
+            HEAD.replace("tools: Read, Grep", "tools:\n  - Read") + "Body.\n", 5, id="block-list"
         ),
         pytest.param(
             HEAD.replace("does a thing", '"unclosed') + "Body.\n", 3, id="unmatched-quote"
         ),
         pytest.param(HEAD.replace("does a thing", "text # comment") + "Body.\n", 3, id="comment"),
         pytest.param(HEAD.replace("tools: Read, Grep\n", "") + "Body.\n", 4, id="missing-tools"),
-        pytest.param(HEAD.replace("Read, Grep", "") + "Body.\n", 4, id="empty-tools"),
         pytest.param(
             HEAD.replace("name: role\n", "name: role\nmodel: opus\n") + "B.\n", 3, id="unknown-key"
         ),

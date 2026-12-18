@@ -215,9 +215,8 @@ def test_agy_does_not_launch_security_finder_without_bundled_contract(base, cont
     assert _calls(base) == []
 
 
-@darwin_only
 def test_read_only_runs_sandboxed_in_a_private_home_with_an_emptied_environment(base):
-    result, raw = _run_agent(base)
+    result, raw = _run_agent(base, mock_darwin=True)
     assert result.returncode == 0, result.stderr
     (call,) = _calls(base)
     argv, env = call["argv"], call["env"]
@@ -232,8 +231,16 @@ def test_read_only_runs_sandboxed_in_a_private_home_with_an_emptied_environment(
     }
     settings = json.loads(_flag(argv, "--settings"))
     assert settings["enableTerminalSandbox"] and settings["toolPermission"] == "proceed-in-sandbox"
-    for rule in ("write_file(*)", "read_url(*)", "mcp(*)", "read_file(/tmp)", "run_command(*)"):
+    for rule in (
+        "write_file(*)",
+        "read_url(*)",
+        "mcp(*)",
+        "read_file(/tmp)",
+        "run_command(*)",
+        "read_file(*)",
+    ):
         assert rule in settings["permissions"]["deny"]
+    assert call["tree"] == []
     assert settings["permissions"]["allow"] == []
     # Nothing of the operator's reaches agy: not their HOME, not their variables.
     assert env["HOME"] != os.environ["HOME"]
@@ -268,7 +275,7 @@ def test_agy_strips_only_its_private_copy_and_leaves_the_shared_clone_unchanged(
         (clone / f).write_text("planted")
     (clone / ".pr-review-diff-numbered.txt").write_text("diff supplied by the daemon")
     (clone / "linked").symlink_to("sub/GEMINI.md")
-    result, _ = _run_agent(base, clone=clone)
+    result, _ = _run_agent(base, clone=clone, agent="review-agent-reply")
     assert result.returncode == 0, result.stderr
     (call,) = _calls(base)
     assert Path(call["cwd"]) != clone

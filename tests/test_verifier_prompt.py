@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import random
 import subprocess
 from pathlib import Path
 
@@ -34,6 +35,11 @@ merge_findings = _load("merge_findings")
 apply_edits = _load("apply_edits")
 
 SAMPLE_DIFF = "10│+    query = f'SELECT * FROM users WHERE id = {uid}'\n"
+SAMPLE_PATCH = (
+    "--- a/src/db.py\n+++ b/src/db.py\n@@ -6 +10 @@\n"
+    "-    query = bound_sql(uid)\n" + SAMPLE_DIFF.split("│", 1)[1]
+)
+PARSED_DIFF = verifier_prompt.Diff.parse(SAMPLE_PATCH)
 SAMPLE_INTENT = (
     "# PR Title: Use parameterized queries\n\n## Description\nSwitches all SQL to bound params.\n"
 )
@@ -67,7 +73,7 @@ def test_pr_description_is_omitted_for_code_findings():
     assert len(batches) == 1
     finder, payload = batches[0]
     assert payload["summary"] == ""
-    prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
+    prompt = verifier_prompt.build_prompt(finder, payload, PARSED_DIFF, intent_text=SAMPLE_INTENT)
     assert "WHAT THE CHANGE SAYS IT DOES" not in prompt
     assert "Use parameterized queries" not in prompt
     assert "Switches all SQL to bound params." not in prompt
@@ -77,7 +83,7 @@ def test_pr_description_is_omitted_for_code_findings():
 def test_pr_description_is_omitted_for_security_findings():
     author = {"summary": "s", "comments": [_finding("security")]}
     finder, payload = verifier_prompt.partition_batches(author)[0]
-    prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
+    prompt = verifier_prompt.build_prompt(finder, payload, PARSED_DIFF, intent_text=SAMPLE_INTENT)
     assert "WHAT THE CHANGE SAYS IT DOES" not in prompt
     assert "Switches all SQL to bound params." not in prompt
 
@@ -85,7 +91,7 @@ def test_pr_description_is_omitted_for_security_findings():
 def test_pr_description_is_included_for_intent_findings():
     author = {"summary": "s", "comments": [_finding("intent")]}
     finder, payload = verifier_prompt.partition_batches(author)[0]
-    prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
+    prompt = verifier_prompt.build_prompt(finder, payload, PARSED_DIFF, intent_text=SAMPLE_INTENT)
     assert "=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===" in prompt
     assert "Switches all SQL to bound params." in prompt
 
@@ -100,7 +106,7 @@ def test_prompt_lists_voice_violations_for_the_batch_at_original_indices():
         ],
     }
     batches = dict(verifier_prompt.partition_batches(author))
-    prompt = verifier_prompt.build_prompt("intent", batches["intent"], SAMPLE_DIFF)
+    prompt = verifier_prompt.build_prompt("intent", batches["intent"], PARSED_DIFF)
     section = prompt.split("=== INLINE COMMENT VOICE VIOLATIONS ===\n")[1].split("\n\n===")[0]
     assert section == "comments[2].body opens with forbidden prefix 'The'"
 
@@ -116,7 +122,7 @@ def test_mixed_pr_sends_pr_description_only_to_intent_batch(tmp_path):
         ],
     }
     written = verifier_prompt.write_batch_prompts(
-        author, SAMPLE_DIFF, tmp_path, intent_text=SAMPLE_INTENT
+        author, PARSED_DIFF, tmp_path, intent_text=SAMPLE_INTENT
     )
     by_finder = {finder: path.read_text() for finder, path in written}
     assert set(by_finder) == {"code", "intent"}
@@ -171,13 +177,139 @@ def test_legacy_finding_without_finder_falls_back_by_type():
     batches = dict(verifier_prompt.partition_batches(author))
     assert set(batches) == {"default", "intent"}
     default_prompt = verifier_prompt.build_prompt(
-        "default", batches["default"], SAMPLE_DIFF, intent_text=SAMPLE_INTENT
+        "default", batches["default"], PARSED_DIFF, intent_text=SAMPLE_INTENT
     )
     intent_prompt = verifier_prompt.build_prompt(
-        "intent", batches["intent"], SAMPLE_DIFF, intent_text=SAMPLE_INTENT
+        "intent", batches["intent"], PARSED_DIFF, intent_text=SAMPLE_INTENT
     )
     assert "WHAT THE CHANGE SAYS IT DOES" not in default_prompt
     assert "WHAT THE CHANGE SAYS IT DOES" in intent_prompt
+
+
+def test_excerpt_union_covers_every_citation_without_out_of_bounds_or_duplicate_rows():
+    rng = random.Random(0)
+    context = verifier_prompt.CONTEXT_ROWS
+    for _ in range(200):
+        size = rng.randint(1, 100)
+        citations = sorted(rng.choices(range(1, size + 1), k=rng.randint(1, 7)))
+        ends = [rng.randint(start, min(size, start + 5)) for start in citations]
+        patch = f"--- /dev/null\n+++ b/src/db.py\n@@ -0,0 +1,{size} @@\n"
+        patch += "".join(f"+source_{line}\n" for line in range(1, size + 1))
+        candidates = [
+            _finding(index=i, line=start, end_line=end)
+            for i, (start, end) in enumerate(zip(citations, ends, strict=True))
+        ]
+        for finder in ("code", "security"):
+            prompt = verifier_prompt.build_prompt(
+                finder,
+                {"comments": candidates},
+                verifier_prompt.Diff.parse(patch),
+                intent_text=SAMPLE_INTENT,
+            )
+            assert SAMPLE_INTENT not in prompt
+            actual = [int(row.split("│")[0]) for row in prompt.splitlines() if "│+source_" in row]
+            expected = {
+                line
+                for start, end in zip(citations, ends, strict=True)
+                for line in range(max(1, start - context), min(size, end + context) + 1)
+            }
+            assert actual == sorted(expected)
+
+
+def test_excerpts_exclude_other_paths_and_hunks_and_mark_missing_citations():
+    patch = SAMPLE_PATCH + (
+        "@@ -79 +83 @@\n-uncited_old\n+uncited_new\n"
+        "diff --git a/only-security.py b/only-security.py\n"
+        "--- a/only-security.py\n+++ b/only-security.py\n@@ -1 +1 @@\n-old\n+security_only\n"
+    )
+    author = {
+        "comments": [
+            _finding("code", line=11, quote="query = f'SELECT * FROM users WHERE id = {uid}'"),
+            _finding("code", line=0),
+            _finding("code", line=10, end_line=11),
+            _finding("code", path="absent.py"),
+            _finding("security", path="only-security.py", line=1),
+        ]
+    }
+    diff = verifier_prompt.Diff.parse(patch)
+    batches = dict(verifier_prompt.partition_batches(author))
+    code = verifier_prompt.build_prompt("code", batches["code"], diff)
+    security = verifier_prompt.build_prompt("security", batches["security"], diff)
+    assert SAMPLE_DIFF in code and "6│-    query = bound_sql(uid)" in code
+    assert "uncited" not in code and "security_only" not in code
+    assert "No cited code or file metadata available for indices: 1, 2, 3" in code
+    assert "security_only" in security and "bound_sql" not in security
+
+
+def test_rename_and_removed_rows_use_the_old_path_and_line():
+    diff = verifier_prompt.Diff.parse(
+        "diff --git a/old.py b/new.py\nrename from old.py\nrename to new.py\n"
+        "--- a/old.py\n+++ b/new.py\n@@ -8 +12 @@\n-guard()\n+return_ok()\n"
+    )
+    finding = _finding(path="new.py", line=12, index=0)
+    excerpt = verifier_prompt.cited_snippets(diff, [finding])
+    assert 'old: "old.py", new: "new.py"' in excerpt
+    assert "rename from old.py\nrename to new.py" in excerpt
+    assert "8│-guard()\n12│+return_ok()" in excerpt
+    assert verifier_prompt.cited_changes(diff, finding) == {
+        ("old.py", "old", 8),
+        ("new.py", "new", 12),
+        ("new.py", "file", None),
+    }
+
+
+def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_source(tmp_path):
+    source = tmp_path / "head.py"
+    source.write_text("".join(f"committed_{line}\n" for line in range(1, 15)))
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "add", "head.py"], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    source.write_text("uncommitted_content\n")
+    diff = verifier_prompt.Diff.parse(SAMPLE_PATCH)
+    author = {
+        "comments": [
+            _finding("intent", path="head.py", line=7, quote="committed_7"),
+            _finding("intent", path="head.py", line=8, quote="wrong_quote"),
+            _finding("intent", path="head.py", line=15),
+        ]
+    }
+    head = verifier_prompt.HeadSource(tmp_path)
+    [(finder, batch)] = verifier_prompt.partition_batches(author)
+    prompt = verifier_prompt.build_prompt(finder, batch, diff, head=head, intent_text=SAMPLE_INTENT)
+    assert 'HEAD: "head.py"\n4│committed_4' in prompt
+    assert "10│committed_10" in prompt
+    assert not any(s in prompt for s in ("3│committed_3", "11│committed_11", "uncommitted_content"))
+    assert "No cited code or file metadata available for indices: 1, 2" in prompt
+    decisions = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "Bound parameters are missing.",
+            "decisions": [
+                {
+                    "index": i,
+                    "action": "keep",
+                    "missing_requirement": "Switches all SQL to bound params.",
+                }
+                for i in range(3)
+            ],
+        }
+    )
+    finalized = apply_edits.apply_edits(
+        author, decisions, diff=diff, intent_text=SAMPLE_INTENT, head=head
+    )
+    assert finalized["comments"] == author["comments"][:1]
 
 
 # --- End-to-end: merge -> verifier_prompt CLI -> apply_edits CLI -------------
@@ -226,10 +358,7 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
     diff_file = tmp_path / ".pr-review-diff.txt"
     intent_file = tmp_path / ".pr-review-intent.md"
     author_file.write_text(merged.model_dump_json())
-    diff_file.write_text(
-        "--- a/src/db.py\n+++ b/src/db.py\n@@ -6 +10 @@\n"
-        "-    query = bound_sql(uid)\n" + SAMPLE_DIFF.split("│", 1)[1]
-    )
+    diff_file.write_text(SAMPLE_PATCH)
     intent_file.write_text(SAMPLE_INTENT)
 
     prompt_run = subprocess.run(

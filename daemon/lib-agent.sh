@@ -37,7 +37,7 @@ agent_fields() {
       } else if (v ~ /^([>|"\047#&*!%@`[{]|- )/ || v ~ /[ \t]#/) {
         fail("unsupported YAML in " key "; write a plain value on one line")
       }
-      if (v == "") fail("empty " key)
+      if (v == "" && key != "tools") fail("empty " key)
       if (key == "tools") {
         n = split(v, tool, ",")
         for (i = 1; i <= n; i++) {
@@ -88,7 +88,7 @@ agent_definition() {
   {
     IFS= read -r name
     IFS= read -r description
-    IFS= read -r tools
+    IFS= read -r tools || tools=""
   } <<<"$fields"
   prompt="$(agent_body "$1")" || return 1
   case "$name" in
@@ -230,7 +230,7 @@ run_agent() (
       _GH_TOKEN_VALUE "${!_GH_TOKEN_CACHE_@}" || return 1
     gh_denies="$(python3 "$(dirname "${BASH_SOURCE[0]}")/agent_isolation.py")" || return 1
   fi
-  local harness="${REVIEW_HARNESS:-claude}" model="${REVIEW_MODEL:-default}" rc=0 reason step target
+  local harness="${REVIEW_HARNESS:-claude}" model="${REVIEW_MODEL:-default}" rc=0 reason step target workspace
   step="${PRA_UI_AGENT_NAME:-$5}"
   case "$step" in
     intent | security | verifier-code | verifier-intent | verifier-security)
@@ -242,6 +242,13 @@ run_agent() (
   esac
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
     rm -rf -- "$4.account"
+  fi
+  if [[ "${6:-}" == review-agent-editor ]]; then
+    [[ "$3" == /* ]] || set -- "$1" "$2" "$PWD/$3" "$4" "$5" "$6"
+    [[ "$4" == /* ]] || set -- "$1" "$2" "$3" "$PWD/$4" "$5" "$6"
+    workspace="$(TMPDIR="$(dirname "$(pwd -P)")" make_clone_dir pr-review-verifier)" || return 1
+    trap 'rm -rf -- "${workspace%/*}"' EXIT
+    cd "$workspace" || return 1
   fi
   ui_event agent-start --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --model "$model" --harness "$harness"
   case "$harness" in
@@ -283,7 +290,9 @@ run_agent_claude() {
     args+=(--append-system-prompt-file "$raw.system.md")
   fi
   args+=(--model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT")
-  if [[ "$agent" == review-agent-risk-check ]]; then
+  if [[ "$agent" == review-agent-editor ]]; then
+    args+=(--tools '')
+  elif [[ "$agent" == review-agent-risk-check ]]; then
     args+=(--tools Read)
   else
     args+=(--tools Read Grep Glob Bash)
@@ -357,11 +366,13 @@ run_agent_codex() {
     agent_system_prompt "$agent" "$raw.system.md" || return 1
   fi
   here="$(dirname "${BASH_SOURCE[0]}")"
+  local tool_args=()
+  [[ "$agent" != review-agent-editor ]] || tool_args+=(--no-tools)
   while IFS= read -r -d '' arg; do
     argv+=("$arg")
   done < <(python3 "$here/codex_exec.py" argv --workdir "$workdir" --raw-out "$raw" \
     --model "$REVIEW_MODEL" --effort "$REVIEW_EFFORT" --gh-denies "$gh_denies" \
-    ${agent:+--system "$raw.system.md"})
+    ${agent:+--system "$raw.system.md"} "${tool_args[@]}")
   ((${#argv[@]} > 0)) || return 1
   # Descendants can hold a pipe open after timeout; follow a file instead.
   TIMEOUT_KILL_GROUPS=1 run_with_timeout "$secs" "${argv[@]}" \
@@ -415,6 +426,9 @@ run_agent_agy() {
   fi
   if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor || "$agent" == review-agent-risk-check ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
+  fi
+  if [[ "$agent" == review-agent-editor ]]; then
+    settings="$(jq -c '.permissions.deny += ["read_file(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
   if ! { mkdir -p "$run/home/Library" "$run/tmp" &&

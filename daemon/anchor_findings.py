@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_paths import metadata_changed_paths, parse_diff_path  # noqa: E402
+from diff_paths import file_metadata_changes, parse_diff_path  # noqa: E402
 
 HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
@@ -57,7 +57,7 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
     new_lineno: int | None = None
     old_lineno: int | None = None
     has_header = False
-    for line in text.splitlines():
+    for line in text.removesuffix("\n").split("\n") if text else ():
         if line.startswith("diff --git "):
             new_lineno = None
             old_lineno = None
@@ -98,24 +98,36 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
 
 
 @dataclass
+class DiffHunk:
+    old_path: str | None
+    new_path: str | None
+    rows: list[_DiffLine] = field(default_factory=list)
+
+
+@dataclass
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
-    changed_lines: set[tuple[str, str, int]] = field(default_factory=set)
-    metadata_paths: set[str] = field(default_factory=set)
+    metadata: dict[str, list[str]] = field(default_factory=dict)
+    snippet_hunks: dict[str, list[DiffHunk]] = field(default_factory=dict)
 
     @classmethod
     def parse(cls, text: str) -> "Diff":
-        d = cls(metadata_paths=metadata_changed_paths(text))
+        d = cls(metadata=file_metadata_changes(text))
         current_path: str | None = None
         old_path: str | None = None
+        hunk: DiffHunk | None = None
         for dl in _iter_diff_lines(text):
             if dl.raw.startswith("diff --git "):
                 current_path = old_path = None
+                hunk = None
             if dl.old_path is not None:
                 old_path = dl.old_path
-            if dl.removed_lineno is not None and old_path is not None:
-                d.changed_lines.add((old_path, "old", dl.removed_lineno))
+            if dl.hunk is not None and (path := current_path or old_path) is not None:
+                hunk = DiffHunk(old_path, current_path)
+                d.snippet_hunks.setdefault(path, []).append(hunk)
+            if hunk is not None and (dl.new_lineno is not None or dl.removed_lineno is not None):
+                hunk.rows.append(dl)
             if dl.new_path is not None:
                 current_path = dl.new_path
                 d.hunks.setdefault(current_path, [])
@@ -128,8 +140,6 @@ class Diff:
                     d.hunks[current_path].append((start, start + count - 1))
             elif dl.new_lineno is not None:
                 d.lines[current_path].append((dl.new_lineno, dl.raw[1:]))
-                if dl.raw.startswith("+"):
-                    d.changed_lines.add((current_path, "new", dl.new_lineno))
         return d
 
     def match_quote(self, path: str, quote: str) -> list[int]:

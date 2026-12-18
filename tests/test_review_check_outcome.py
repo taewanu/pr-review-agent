@@ -174,7 +174,8 @@ def _run_review(
         original = good["comments"][0]
         diff = (
             "diff --git a/src/main.py b/src/main.py\n"
-            "--- a/src/main.py\n+++ b/src/main.py\n@@ -42 +42 @@\n-sync(row)\n+show(row)\n"
+            "--- a/src/main.py\n+++ b/src/main.py\n"
+            "@@ -42,2 +42,2 @@\n-sync(row)\n+show(row)\n next()\n"
         )
         changed_path = {
             "path": "src/main.py",
