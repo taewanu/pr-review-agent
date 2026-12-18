@@ -41,7 +41,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
     terminal.rows - (view === 'diagram' ? 15 : 17) - (displayLogs ? logRows + 3 : 0),
   );
   const workflow = review ? liveWorkflow(steps, review) : steps;
-  const diagram = view === 'diagram' ? diagramRows(workflow, terminal.columns, now) : [];
+  const diagram = view === 'diagram' ? diagramRows(workflow, terminal.columns, now, route) : [];
   const totalRows = view === 'diagram' ? diagram.length : workflow.length;
   const maxOffset = Math.max(0, totalRows - visibleSteps);
   const start = Math.min(offset, maxOffset);

@@ -148,14 +148,16 @@ export function chooseStepModel(
 
 export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowStep[] {
   const known = new Set(steps.map((step) => step.id));
-  const extra = review.agents
+  const extra: WorkflowStep[] = review.agents
     .filter((agent) => !known.has(agent.name))
     .map((agent) => ({
-      id: agent.name,
+      id: known.has(agent.id) ? `${agent.name}:${agent.id}` : agent.id,
       label: agentLabel(agent.name),
       model: agent.model,
       condition: '',
       editable: false,
+      agent,
+      status: agent.status,
     }));
   const preparation: WorkflowStep[] = review.phases?.length
     ? preparationPhases.map(([id, label]) => {
@@ -173,7 +175,7 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
     : [];
   return [
     ...preparation,
-    ...[...steps, ...extra].map((step) => {
+    ...steps.map((step) => {
       const agent = review.agents.find((agent) => agent.name === step.id);
       if (agent) return { ...step, agent, model: agent.model, status: agent.status };
       if (step.id === 'router')
@@ -195,5 +197,6 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
         status: skipped ? 'skipped' : review.status === 'running' ? 'pending' : 'not run',
       };
     }),
+    ...extra,
   ];
 }
