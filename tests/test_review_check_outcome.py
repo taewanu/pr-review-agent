@@ -332,7 +332,9 @@ elif [[ "$scenario" == security-healthy ]]; then
   NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
   RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
 elif [[ "$scenario" == description-note* ]]; then
-  [[ "$scenario" != description-note ]] || DRY_RUN=1
+  if [[ "$scenario" == description-note ]]; then
+    DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
+  fi
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
   printf '%s\n' '## PR description' 'Hold arms on all releases.' 'Pen isolation is unfixed.' \
