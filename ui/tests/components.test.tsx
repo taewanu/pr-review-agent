@@ -141,8 +141,23 @@ test('live polling cannot start from the home screen without confirmation', asyn
   assert.equal(started, false);
   assert.match(app.lastFrame() ?? '', /reviews every open non-draft PR/);
   await press(app, '\x1b[B');
+  await press(app, '\x1b[B');
   await press(app, '\r');
   assert.equal(started, true);
+});
+
+test('live polling can be started in dry-run mode', async (t) => {
+  const onRun = t.mock.fn();
+  const app = await mount(<Home onRun={onRun} onSetup={() => {}} onQuit={() => {}} />);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  assert.match(app.lastFrame() ?? '', /Dry run · do not post/);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  assert.deepEqual(
+    onRun.mock.calls.map((call) => call.arguments),
+    [[{ kind: 'watch', dryRun: true }]],
+  );
 });
 
 test('every home screen shows the way back and how to reach Workflow and models', async () => {
@@ -273,7 +288,7 @@ test('dashboard retains the polling error and failure summary when output has ro
   const state = demoEvents(0).reduce(reduceEvent, emptyState());
   const app = await mount(
     <DashboardView
-      mode={{ kind: 'watch' }}
+      mode={{ kind: 'watch', dryRun: true }}
       onBack={() => {}}
       dashboard={{
         state,
@@ -290,6 +305,7 @@ test('dashboard retains the polling error and failure summary when output has ro
     />,
   );
   await press(app, 'l');
+  assert.match(app.lastFrame() ?? '', /Live polling loop · dry run · nothing posted to GitHub/);
   for (const [rows, count] of [
     [15, 1],
     [21, 1],

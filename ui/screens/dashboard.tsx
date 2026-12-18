@@ -71,7 +71,7 @@ export function DashboardView({
   const publishDetail =
     mode.kind === 'demo'
       ? 'combine findings · demo'
-      : mode.kind === 'review' && mode.dryRun
+      : mode.dryRun
         ? 'save .pr-review-payload.json'
         : 'combine findings & post review';
   const diagram =
@@ -98,7 +98,9 @@ export function DashboardView({
         {mode.kind === 'demo'
           ? 'DEMO · no network calls, no settings changed'
           : mode.kind === 'watch'
-            ? 'Live polling loop'
+            ? mode.dryRun
+              ? 'Live polling loop · dry run · nothing posted to GitHub'
+              : 'Live polling loop'
             : mode.dryRun
               ? 'Dry run · no review posted'
               : 'Live review · posts to GitHub'}

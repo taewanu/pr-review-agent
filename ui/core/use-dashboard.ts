@@ -17,7 +17,9 @@ import {
 import { defaultSettings, workflowSteps } from '../domain/workflow.js';
 
 export type ReviewMode =
-  { kind: 'demo' } | { kind: 'watch' } | { kind: 'review'; url: string; dryRun: boolean };
+  | { kind: 'demo' }
+  | { kind: 'watch'; dryRun: boolean }
+  | { kind: 'review'; url: string; dryRun: boolean };
 
 export function useDashboard(mode: ReviewMode) {
   const [view, setView] = useState<ReviewView>(readReviewView);
@@ -58,7 +60,7 @@ export function useDashboard(mode: ReviewMode) {
   const demoTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const { kind } = mode;
   const url = mode.kind === 'review' ? mode.url : '';
-  const dryRun = mode.kind === 'review' && mode.dryRun;
+  const dryRun = mode.kind !== 'demo' && mode.dryRun;
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now() / 1000), 1000);
     const event = (e: Parameters<typeof reduceEvent>[1]) => setState((s) => reduceEvent(s, e));
@@ -75,7 +77,7 @@ export function useDashboard(mode: ReviewMode) {
     } else {
       backend.current = startBackend(
         kind === 'watch' ? 'daemon/run.sh' : 'daemon/review-pr.sh',
-        kind === 'watch' ? [] : [...(dryRun ? ['--dry-run'] : []), url],
+        [...(dryRun ? ['--dry-run'] : []), ...(kind === 'review' ? [url] : [])],
         {
           event,
           log: (line) => setLogs((lines) => [...lines, clean(line)].slice(-40)),

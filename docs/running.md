@@ -134,6 +134,7 @@ bash daemon/run.sh
 ```
 
 - **Stop:** press Ctrl-C. The loop exits and releases its lock.
+- **Dry run:** choose **Start live reviews → Dry run · do not post** in the TUI, or run `bash daemon/run.sh --dry-run`. The loop uses the configured repos and concurrency, keeps local review previews, and skips GitHub posts and reply handling. It does not mark PRs as reviewed, so previews can repeat on later cycles and use model quota.
 - **Update:** stop it, run `git pull`, and start it again. A pull that changes only `daemon/poll.sh` or the review pipeline takes effect on the next polling cycle without a restart. `run.sh` starts `poll.sh` fresh each cycle.
 
 One loop runs at a time. A second `run.sh` prints `another pr-review loop is already running` and exits.

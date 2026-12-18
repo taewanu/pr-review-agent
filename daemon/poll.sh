@@ -7,6 +7,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 REPO_ROOT="$SCRIPT_DIR/.."
 
+dry_run=0
+if [[ $# -eq 1 && "$1" == --dry-run ]]; then
+  dry_run=1
+elif [[ $# -ne 0 ]]; then
+  log_err "usage: poll.sh [--dry-run]"
+  exit 1
+fi
+
 if PAUSE_UNTIL="$(session_pause_active)"; then
   log_info "session limit pause active, polling resumes at $(format_clock_time "$PAUSE_UNTIL")"
   exit 0
@@ -86,7 +94,9 @@ dispatch_review() {
   shift 5
   if PR_REVIEW_FROM_POLL=1 run_with_pr_timeout "review-dispatch" "$pr_url" "$head_sha" \
     bash "$SCRIPT_DIR/review-pr.sh" "$@"; then
-    state_write "$owner" "$repo_name" "$pr_number" "$head_sha" 0
+    if [[ "$dry_run" -eq 0 ]]; then
+      state_write "$owner" "$repo_name" "$pr_number" "$head_sha" 0
+    fi
     printf 'ok\n' >"$CYCLE_OUTCOME_DIR/${owner}-${repo_name}-${pr_number}"
   else
     log_err "review failed for $pr_url: state untouched, will retry next tick"
@@ -152,7 +162,7 @@ for ri in "${!REPOS[@]}"; do
     flush_idle_line
 
     # Run replies in the foreground so they can't mutate a thread concurrently with its review.
-    if ! run_with_pr_timeout "reply-dispatch" "$pr_url" "$head_sha" \
+    if [[ "$dry_run" -eq 0 ]] && ! run_with_pr_timeout "reply-dispatch" "$pr_url" "$head_sha" \
       bash "$SCRIPT_DIR/reply-pr.sh" --app-id "$GITHUB_APP_ID" "$pr_url"; then
       log_err "reply check failed for $pr_url — continuing to review step"
     fi
@@ -177,6 +187,9 @@ for ri in "${!REPOS[@]}"; do
 
     log_info "reviewing: $pr_url (HEAD ${head_sha:0:12})"
     review_args=(--app-id "$GITHUB_APP_ID")
+    if [[ "$dry_run" -eq 1 ]]; then
+      review_args+=(--dry-run)
+    fi
     if [[ -n "$last_sha" ]]; then
       review_args+=(--last-sha "$last_sha")
     fi

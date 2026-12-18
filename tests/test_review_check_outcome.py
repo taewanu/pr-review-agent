@@ -501,6 +501,8 @@ def test_dry_run_renders_verified_intent_corrections_in_one_body_note(tmp_path):
     findings = json.loads(Path(contract["dryrun_findings"]).read_text())
     assert [finding["line"] for finding in findings["comments"]] == [42, 43, 44]
     assert not (tmp_path / "posted.json").exists()
+    assert not (tmp_path / "check.json").exists()
+    assert not (tmp_path / "status.txt").exists()
 
 
 def test_posting_payload_contains_grouped_intent_corrections_and_no_duplicate_threads(tmp_path):
