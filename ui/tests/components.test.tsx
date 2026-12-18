@@ -284,6 +284,7 @@ test('review overview fits inside the terminal after shrinking width and height'
     for (const [columns, rows] of [
       [54, 39],
       [36, 14],
+      [36, 12],
       [24, 10],
     ]) {
       await resize(columns, rows);
@@ -291,6 +292,10 @@ test('review overview fits inside the terminal after shrinking width and height'
       const lines = frame.split('\n');
       assert.match(frame, /Pull requests/);
       assert.match(frame, /› e\S*/, `${columns}×${rows}: selected PR label`);
+      if (logs && rows >= 12) {
+        assert.match(frame, /Daemon output/, `${columns}×${rows}`);
+        assert.match(frame, /No daemon output yet\./);
+      }
       assert.ok(lines.length <= rows, `${columns}×${rows}: ${lines.length} rows`);
       for (const line of lines)
         assert.ok(line.length <= columns, `${columns}×${rows}: ${line.length} columns: ${line}`);

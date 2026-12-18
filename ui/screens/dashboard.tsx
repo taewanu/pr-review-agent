@@ -106,6 +106,11 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   );
   const output = displayLogs && (
     <Panel title="Daemon output">
+      {!logs.length && (
+        <Text dimColor wrap="truncate-end">
+          No daemon output yet.
+        </Text>
+      )}
       {logs.slice(-logRows).map((line, i) => (
         <Text key={i} wrap="truncate-end">
           {line}
@@ -115,7 +120,7 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
   );
   if (showReviewList) {
     const height = Math.max(0, terminal.rows - 4);
-    const logHeight = displayLogs && height >= logRows + 12 ? logRows + 3 : 0;
+    const logHeight = displayLogs && height >= logRows + 7 ? logRows + 3 : 0;
     return (
       <Box flexDirection="column" height={height < 2 ? height : undefined} overflow="hidden">
         {header}
