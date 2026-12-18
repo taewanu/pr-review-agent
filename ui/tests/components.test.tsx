@@ -72,7 +72,27 @@ test('home shows the banner above the menu and hides it when it cannot fit', asy
   const app = await mount(<Home onRun={() => {}} onSetup={() => {}} onQuit={() => {}} />);
   assert.match(app.lastFrame() ?? '', /[▀▄█][\s\S]+Try the demo/);
   await act(async () => {
-    Object.defineProperty(app.stdout, 'columns', { value: 40 });
+    Object.defineProperties(app.stdout, {
+      columns: { value: 78, configurable: true },
+      rows: { value: 24, configurable: true },
+    });
+    app.stdout.emit('resize');
+  });
+  assert.match(app.lastFrame() ?? '', /[▀▄█][\s\S]+Try the demo/);
+  await act(async () => {
+    Object.defineProperties(app.stdout, {
+      columns: { value: 77, configurable: true },
+      rows: { value: 24, configurable: true },
+    });
+    app.stdout.emit('resize');
+  });
+  assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
+  assert.match(app.lastFrame() ?? '', /Try the demo/);
+  await act(async () => {
+    Object.defineProperties(app.stdout, {
+      columns: { value: 80, configurable: true },
+      rows: { value: 23, configurable: true },
+    });
     app.stdout.emit('resize');
   });
   assert.doesNotMatch(app.lastFrame() ?? '', /[▀▄█]/);
