@@ -6,11 +6,27 @@ import {
   isSettingsRecord,
   isValidMaxParallel,
   normalizedMaxParallel,
+  parseModelCatalog,
   saveArguments,
   type Settings,
 } from '../domain/setup.js';
 
 const settings: Settings = { harness: 'claude', model: '', effort: 'high', council: '' };
+
+test('model catalogs keep CLI order and effort hints without duplicate or malformed names', () => {
+  const listing =
+    'gpt-example\tlow,high\r\ninvalid name\tmedium\nprovider/model:v2\txhigh\n' +
+    'gpt-example\tmax\nclaude-default\nother\t\x1b[31m\n';
+  const expected = [
+    { label: 'gpt-example', value: 'gpt-example', hint: 'low,high' },
+    { label: 'provider/model:v2', value: 'provider/model:v2', hint: 'xhigh' },
+    { label: 'claude-default', value: 'claude-default', hint: undefined },
+    { label: 'other', value: 'other', hint: undefined },
+  ];
+  for (let count = 1; count < 6; count++)
+    assert.deepEqual(parseModelCatalog(listing.repeat(count)), expected);
+  assert.deepEqual(parseModelCatalog('\nmissing executable\n\tlow\n'), []);
+});
 
 test('CLI selection only clears the model when switching away from its CLI', () => {
   for (const previous of [...harnesses, 'invalid-cli']) {

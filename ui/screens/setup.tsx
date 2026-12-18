@@ -9,6 +9,7 @@ import {
   maxParallelMin,
   maxParallelPresets,
   normalizedMaxParallel,
+  type CatalogModel,
 } from '../domain/setup.js';
 import {
   codeFinderModelLimit,
@@ -20,6 +21,10 @@ import {
 import { SetupNavigation } from './setup-navigation.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+
+function catalogMenuItem({ label, value, hint }: CatalogModel): MenuItem<string> {
+  return { label, value, detail: hint && `· Supported efforts: ${hint.replaceAll(',', ', ')}` };
+}
 
 function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
   switch (origin) {
@@ -58,6 +63,19 @@ export function Setup({ onBack }: { onBack: () => void }) {
     : councilReplaceIndex !== undefined
       ? councilList[councilReplaceIndex]
       : editing?.model;
+  const pickerCouncilIndex =
+    councilReplaceIndex ??
+    (setup.editingStep === 'code'
+      ? 0
+      : /^code-\d+$/.test(setup.editingStep)
+        ? Number(setup.editingStep.slice(5)) - 1
+        : undefined);
+  const includePickerModel = (model: string) =>
+    !model.includes('(') &&
+    (!councilAdd || !councilList.includes(model)) &&
+    (pickerCouncilIndex === undefined ||
+      !councilList.some((member, i) => i !== pickerCouncilIndex && member === model));
+  const configuredModels = uniqueEditableModels(setup.steps);
   const pickerSubtitle = councilAdd
     ? `CLI ${setup.pickerHarness} · appended to Code Finder council`
     : councilReplaceIndex !== undefined
@@ -336,6 +354,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
                 : `Editing ${pickerLabel} · current: ${pickerCurrentModel}`}
             </Text>
             <Text dimColor>{pickerSubtitle}</Text>
+            {setup.catalogLoading && <Text dimColor>Discovering CLI models…</Text>}
           </Box>
           <Menu
             onSelect={(value) => {
@@ -359,24 +378,26 @@ export function Setup({ onBack }: { onBack: () => void }) {
                     },
                   ]
                 : []),
-              ...uniqueEditableModels(setup.steps)
-                .filter((model) => {
-                  if (model.includes('(')) return false;
-                  if (councilAdd) return !councilList.includes(model);
-                  if (councilReplaceIndex !== undefined)
-                    return !councilList.some((m, i) => i !== councilReplaceIndex && m === model);
-                  return true;
-                })
-                .map((model) => ({
-                  label: model,
-                  value: model,
-                  current: pickerCurrentModel === model,
-                })),
+              ...configuredModels.filter(includePickerModel).map((model) => ({
+                label: model,
+                value: model,
+                current: pickerCurrentModel === model,
+              })),
               { label: 'Choose CLI', value: 'cli', detail: `currently ${setup.pickerHarness}` },
               ...(setup.pickerHarness !== 'claude'
                 ? [{ label: 'Discover available models', value: 'discover' }]
                 : []),
               { label: 'Enter model name…', value: 'custom' },
+              ...setup.catalogModels
+                .filter(
+                  (model) =>
+                    !configuredModels.includes(model.value) && includePickerModel(model.value),
+                )
+                .map((model) => ({
+                  ...catalogMenuItem(model),
+                  section: 'CLI models',
+                  current: pickerCurrentModel === model.value,
+                })),
             ]}
           />
         </>
@@ -639,7 +660,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
           </Box>
           <Menu
             items={setup.models.map((item) => ({
-              ...item,
+              ...catalogMenuItem(item),
               current: setup.editingStep
                 ? pickerCurrentModel === `${setup.pickerHarness}:${item.value}` ||
                   pickerCurrentModel === item.value
@@ -678,7 +699,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
               )}
               <Text dimColor>
                 Test calls send only “Reply with OK” (no repo code) to:{' '}
-                {uniqueEditableModels(setup.steps).join(', ')}
+                {configuredModels.join(', ')}
               </Text>
               <Text dimColor>
                 Claude: claude.ai/settings/data-privacy-controls · Codex: ChatGPT Data controls ·
