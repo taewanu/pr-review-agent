@@ -1,6 +1,7 @@
 import type { ProgressEvent } from './review.js';
 
 const review = 'example/payments#42';
+export const demoIntervalMs = 600;
 const steps: Omit<ProgressEvent, 'time' | 'version' | 'review'>[] = [
   { event: 'review-start', message: 'DEMO · no GitHub or model calls' },
   { event: 'phase-start', name: 'preflight', message: 'Checking review CLI and GitHub App access' },
@@ -104,5 +105,25 @@ export const demoEvents = (start: number): ProgressEvent[] =>
     ...step,
     version: 1,
     review,
-    time: start + i * 0.6,
+    time: start + (i * demoIntervalMs) / 1000,
   }));
+
+export function concurrentDemoFrames(start: number): ProgressEvent[][] {
+  const frames: ProgressEvent[][] = [];
+  const schedules = [
+    { label: review, delay: 0, usage: 1 },
+    { label: 'example/web#108', delay: 4, usage: 0.75 },
+    { label: 'example/platform#7', delay: 9, usage: 1.2 },
+  ];
+  for (const { label, delay, usage } of schedules) {
+    demoEvents(start + (delay * demoIntervalMs) / 1000).forEach((event, i) => {
+      (frames[delay + i] ??= []).push({
+        ...event,
+        review: label,
+        tokens: event.tokens === undefined ? undefined : Math.round(event.tokens * usage),
+        cost: event.cost === undefined ? undefined : event.cost * usage,
+      });
+    });
+  }
+  return frames;
+}

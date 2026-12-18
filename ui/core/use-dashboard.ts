@@ -7,7 +7,7 @@ import {
   reduceEvent,
   type DashboardState,
 } from '../domain/review.js';
-import { demoEvents } from '../domain/demo.js';
+import { concurrentDemoFrames, demoIntervalMs } from '../domain/demo.js';
 import {
   readConfiguration,
   readReviewView,
@@ -22,12 +22,12 @@ export type ReviewMode =
 export function useDashboard(mode: ReviewMode) {
   const [view, setView] = useState<ReviewView>(readReviewView);
   const [viewNotice, setViewNotice] = useState('');
-  const toggleView = () => {
-    const next = view === 'diagram' ? 'list' : 'diagram';
+  const changeView = (next: ReviewView, remember: boolean) => {
     setView(next);
+    setViewNotice('');
+    if (!remember || mode.kind === 'demo') return;
     try {
       writeReviewView(next);
-      setViewNotice('');
     } catch {
       setViewNotice('View changed; could not remember it for the next run.');
     }
@@ -63,15 +63,16 @@ export function useDashboard(mode: ReviewMode) {
     const clock = setInterval(() => setNow(Date.now() / 1000), 1000);
     const event = (e: Parameters<typeof reduceEvent>[1]) => setState((s) => reduceEvent(s, e));
     if (kind === 'demo') {
-      const events = demoEvents(Date.now() / 1000);
+      const frames = concurrentDemoFrames(Date.now() / 1000 + demoIntervalMs / 1000);
       let cursor = 0;
       demoTimer.current = setInterval(() => {
-        event(events[cursor++]);
-        if (cursor === events.length) {
+        const frame = frames[cursor++];
+        setState((s) => frame.reduce(reduceEvent, s));
+        if (cursor === frames.length) {
           clearInterval(demoTimer.current);
           setExitCode(0);
         }
-      }, 600);
+      }, demoIntervalMs);
     } else {
       backend.current = startBackend(
         kind === 'watch' ? 'daemon/run.sh' : 'daemon/review-pr.sh',
@@ -97,5 +98,5 @@ export function useDashboard(mode: ReviewMode) {
     clearInterval(demoTimer.current);
     await backend.current?.stop();
   };
-  return { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice };
+  return { state, logs, exitCode, now, stopping, stop, steps, view, changeView, viewNotice };
 }

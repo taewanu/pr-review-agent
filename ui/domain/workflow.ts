@@ -33,14 +33,32 @@ export function elapsed(activity: { started: number; ended?: number }, now: numb
   return Math.max(0, Math.floor((activity.ended ?? now) - activity.started));
 }
 
+function phaseLabel(phase: Phase): string {
+  return (
+    preparationPhases.find(([id]) => id === phase.id)?.[1] ??
+    (phase.id === 'publish' ? 'Publish' : phase.name)
+  );
+}
+
+export function reviewStage(review: Review): string {
+  if (review.status !== 'running') return review.status;
+  const phase = review.phases?.find((item) => item.status === 'running');
+  if (phase) return phaseLabel(phase);
+  const stages = new Set(
+    review.agents
+      .filter((agent) => agent.status === 'running')
+      .map(({ name }) => {
+        if (/^(code(-\d+)?|intent|security)$/.test(name)) return 'Finders';
+        if (name === 'editor' || name.startsWith('verifier-')) return 'Verifiers';
+        return agentLabel(name);
+      }),
+  );
+  return [...stages].join(' + ') || 'Preparing next step';
+}
+
 export function currentActivity(review: Review, now: number): string {
   const phase = review.phases?.find((item) => item.status === 'running');
-  if (phase) {
-    const label =
-      preparationPhases.find(([id]) => id === phase.id)?.[1] ??
-      (phase.id === 'publish' ? 'Publish' : phase.name);
-    return `${label} · ${elapsed(phase, now)}s`;
-  }
+  if (phase) return `${phaseLabel(phase)} · ${elapsed(phase, now)}s`;
   const active = review.agents.filter((agent) => agent.status === 'running');
   if (active.length) {
     const multipleCode =

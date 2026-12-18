@@ -4,34 +4,64 @@ import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
 import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
 import { costSummary } from '../domain/review.js';
+import { latestPerPullRequest, reviewPage } from '../domain/review-list.js';
+import { ReviewList } from './review-list.js';
 import { diagramRows } from './workflow-diagram.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
-  const { state, logs, exitCode, now, stopping, stop, steps, view, toggleView, viewNotice } =
+  const { state, logs, exitCode, now, stopping, stop, steps, view, changeView, viewNotice } =
     useDashboard(mode);
-  const [index, setIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [openedId, setOpenedId] = useState<string>();
   const [showLogs, setShowLogs] = useState(false);
   const [offset, setOffset] = useState(0);
   const terminal = useTerminalSize();
+  const reviews = latestPerPullRequest(state.reviews);
+  const opened = state.reviews.find((review) => review.id === openedId);
+  const showReviewList = reviews.length > 1 && !opened;
+  const { index: selectedIndex } = reviewPage(reviews, selectedId, 1);
+  const review = opened ?? reviews[0];
+  const index = review ? state.reviews.indexOf(review) : 0;
   useInput((input, key) => {
-    if ((input === 'q' || key.escape) && !stopping) void stop().then(onBack);
+    if (stopping) return;
+    if (input === 'q' || key.escape) {
+      if (key.escape && !showReviewList && reviews.length > 1) {
+        setSelectedId(reviews.find((item) => item.label === review?.label)?.id);
+        setOpenedId(undefined);
+      } else void stop().then(onBack);
+      return;
+    }
     if (input === 'l') setShowLogs((s) => !s);
+    if (showReviewList) {
+      const direction = key.downArrow ? 1 : key.upArrow ? -1 : 0;
+      if (direction) {
+        setSelectedId((id) => {
+          const { index } = reviewPage(reviews, id, 1);
+          return reviews[Math.max(0, Math.min(index + direction, reviews.length - 1))].id;
+        });
+      }
+      if (key.return) {
+        setOpenedId(reviews[selectedIndex].id);
+        setOffset(0);
+        changeView('diagram', false);
+      }
+      return;
+    }
     if (input === 'v') {
-      toggleView();
+      changeView(view === 'diagram' ? 'list' : 'diagram', true);
       setOffset(0);
     }
-    if (key.rightArrow) {
-      setIndex((i) => Math.min(i + 1, state.reviews.length - 1));
-      setOffset(0);
-    }
-    if (key.leftArrow) {
-      setIndex((i) => Math.max(0, i - 1));
+    if (state.reviews.length && (key.rightArrow || key.leftArrow)) {
+      const next = Math.max(
+        0,
+        Math.min(index + (key.rightArrow ? 1 : -1), state.reviews.length - 1),
+      );
+      if (next !== index) setOpenedId(state.reviews[next].id);
       setOffset(0);
     }
     if (key.downArrow) setOffset((i) => Math.min(i + 1, maxOffset));
     if (key.upArrow) setOffset((i) => Math.max(0, Math.min(i, maxOffset) - 1));
   });
-  const review = state.reviews[Math.max(0, Math.min(index, state.reviews.length - 1))];
   const route = review?.route;
   const tokens = review?.agents.reduce((sum, a) => sum + (a.tokens ?? 0), 0) ?? 0;
   const displayLogs = showLogs || (exitCode !== undefined && exitCode !== 0);
@@ -58,8 +88,8 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
     : exitCode === undefined
       ? 'Running'
       : `Stopped · exit ${exitCode}`;
-  return (
-    <Box flexDirection="column">
+  const header = (
+    <>
       <Text bold color="cyan" wrap="truncate-end">
         {mode.kind === 'demo'
           ? 'DEMO · no network calls, no settings changed'
@@ -70,8 +100,36 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
               : 'Live review · posts to GitHub'}
       </Text>
       <Text wrap="truncate-end">
-        {status} · {state.reviews.filter((r) => r.status === 'running').length} active reviews
+        {status} · {reviews.filter((r) => r.status === 'running').length} active reviews
       </Text>
+    </>
+  );
+  const output = displayLogs && (
+    <Panel title="Daemon output">
+      {logs.slice(-logRows).map((line, i) => (
+        <Text key={i} wrap="truncate-end">
+          {line}
+        </Text>
+      ))}
+    </Panel>
+  );
+  if (showReviewList)
+    return (
+      <Box flexDirection="column">
+        {header}
+        <ReviewList
+          reviews={reviews}
+          selectedId={selectedId}
+          now={now}
+          columns={terminal.columns}
+          capacity={Math.max(1, terminal.rows - 11 - (displayLogs ? logRows + 3 : 0))}
+        />
+        {output}
+      </Box>
+    );
+  return (
+    <Box flexDirection="column">
+      {header}
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
       >
@@ -153,19 +211,11 @@ export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => vo
       </Text>
       {state.reviews.length > 1 && (
         <Text dimColor wrap="truncate-end">
-          Review {Math.max(0, Math.min(index, state.reviews.length - 1)) + 1}/{state.reviews.length}{' '}
-          · ←→ switch
+          Review {index + 1}/{state.reviews.length} · ←→ switch
+          {reviews.length > 1 && ' · Esc pull requests'}
         </Text>
       )}
-      {displayLogs && (
-        <Panel title="Daemon output">
-          {logs.slice(-logRows).map((line, i) => (
-            <Text key={i} wrap="truncate-end">
-              {line}
-            </Text>
-          ))}
-        </Panel>
-      )}
+      {output}
       <Text dimColor wrap="truncate-end">
         {viewNotice ||
           'v list/diagram · ↑↓ scroll · ←→ reviews · l logs · q/Esc back · Ctrl+C quit'}

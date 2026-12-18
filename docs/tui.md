@@ -12,8 +12,8 @@ npm ci
 npm start -- --demo
 ```
 
-The demo is an explicitly labeled replay through the same state reducer as live
-reviews. It never starts a daemon, calls a provider, accesses GitHub, or changes
+The demo is an explicitly labeled replay of three concurrent PRs through the same
+state reducer as live reviews. It never starts a daemon, calls a provider, accesses GitHub, or changes
 settings. Example model names and usage are illustrative, not model recommendations.
 
 Run `npm start` for the home screen or `npm start -- setup` for setup prompts.
@@ -39,16 +39,22 @@ starting the TUI. The TUI does not install or sign in to providers for you.
 | Key | Action |
 | --- | --- |
 | ↑ / ↓, Enter | Choose and confirm a menu item. Long model lists scroll. |
+| ↑ / ↓, Enter in the PR overview | Select a PR and open its workflow diagram. |
 | ← / → in a review | Switch between concurrent/recent reviews. |
 | ↑ / ↓ in a review | Scroll the workflow steps. |
 | `l` in a review | Toggle bounded daemon output. Failures open it automatically. |
 | `v` in a review | Switch between the workflow diagram and detailed list. The last choice is remembered. |
-| `q` / Esc in a review | Stop the TUI-owned process group, then return home. |
+| Esc in a workflow with multiple PRs | Return to the PR overview without stopping reviews. |
+| `q` / Esc in the PR overview or a single-PR workflow | Stop the TUI-owned process group, then return home. (`q` also works from a multi-PR workflow.) |
 | Esc in setup | Back to the summary/home; cancel an active operation. |
 | Ctrl+U in a text field | Clear the field. Backspace edits from the end. |
 | Ctrl+C | Stop owned processes and exit. |
 
-The dashboard opens in diagram view unless you previously chose the list. It
+The dashboard shows a PR overview when multiple PRs are available. Each row
+shows the PR, current stage, total elapsed time, and tokens reported so far.
+The overview keeps recent completed reviews available to inspect. Enter always
+opens the selected PR's diagram; the single-PR dashboard uses your saved workflow view.
+The diagram
 branches from Risk Check and Router into Code, Intent, and Security Finders,
 each connected to its own Verifier. Skipped branches are dimmed. Wide terminals
 show parallel columns; narrow terminals stack the branches. The list shows full

@@ -9,7 +9,7 @@ import { Home } from '../screens/home.js';
 import { Dashboard } from '../screens/dashboard.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
-import { demoEvents } from '../domain/demo.js';
+import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -225,5 +225,34 @@ test('dashboard never presents partial reported costs as the full review cost', 
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
   await act(async () => t.mock.timers.tick(600 * demoEvents(0).length));
+  await press(app, '\r');
   assert.match(app.lastFrame() ?? '', /Tokens 68,140 · Cost unknown \(\$0\.362 reported\)/);
+});
+
+test('overview opens the selected PR diagram and Escape returns without stopping the replay', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let backs = 0;
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => backs++} />);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  let frame = app.lastFrame() ?? '';
+  assert.match(frame, /3 active reviews/);
+  assert.match(frame, /Pull request\s+Stage\s+Elapsed\s+Tokens/);
+  assert.match(frame, /example\/payments#42\s+Finders\s+\d+s\s+840/);
+  assert.match(frame, /example\/web#108\s+Preparing next step\s+\d+s\s+630/);
+  assert.match(frame, /example\/platform#7\s+Checkout PR commit\s+\d+s\s+—/);
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  frame = app.lastFrame() ?? '';
+  assert.match(frame, /example\/web#108\s+·\s+running/);
+  assert.match(frame, /Workflow · diagram/);
+  await press(app, '\x1b[C');
+  assert.match(app.lastFrame() ?? '', /example\/platform#7\s+·\s+running/);
+  await press(app, '\x1b');
+  assert.match(app.lastFrame() ?? '', /› example\/platform#7/);
+  assert.equal(backs, 0);
+  await act(async () => t.mock.timers.tick(concurrentDemoFrames(0).length * demoIntervalMs));
+  assert.match(app.lastFrame() ?? '', /0 active reviews/);
+  assert.match(app.lastFrame() ?? '', /› example\/platform#7\s+done/);
+  await press(app, 'q');
+  assert.equal(backs, 1);
 });
