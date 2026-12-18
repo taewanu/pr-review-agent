@@ -303,14 +303,15 @@ def format_stream(
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("type") == "turn.completed":
+        event_type = event.get("type")
+        if event_type == "turn.completed":
             tokens = (tokens or 0) + usage_tokens(event)
-        failed = failed or event.get("type") == "turn.failed"
+        failed = failed or event_type == "turn.failed"
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
-            emit(rendered, prefix, None if event.get("type") in ERROR_EVENTS else width)
-            if event.get("type") == "turn.failed":
+            emit(rendered, prefix, None if event_type in ERROR_EVENTS else width)
+            if event_type in ERROR_EVENTS:
                 failure = rendered
     if failure and stderr_out is not None:
         with stderr_out.open("a") as stream:
