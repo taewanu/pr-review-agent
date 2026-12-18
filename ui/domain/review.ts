@@ -225,7 +225,8 @@ export function agentLabel(name: string): string {
   if (name === 'risk-check') return 'Risk Check';
   if (name === 'editor') return 'Verifier';
   if (name.startsWith('verifier-')) return `Verifier · ${name.slice(9)}`;
-  if (name.startsWith('code')) return `Code Finder${name.slice(4)}`;
+  if (name === 'code') return 'Code Finder';
+  if (/^code-\d+$/.test(name)) return `Code Finder ${name.slice(5)}`;
   if (name === 'intent') return 'Intent Finder';
   if (name === 'security') return 'Security Finder';
   return name;

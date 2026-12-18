@@ -40,8 +40,18 @@ export function currentActivity(review: Review, now: number): string {
     return `${label} · ${elapsed(phase, now)}s`;
   }
   const active = review.agents.filter((agent) => agent.status === 'running');
-  if (active.length)
-    return active.map((agent) => `${agentLabel(agent.name)} · ${elapsed(agent, now)}s`).join(' | ');
+  if (active.length) {
+    const multipleCode =
+      (review.route?.code_finder_models ?? 0) > 1 ||
+      review.agents.some((agent) => /^code-\d+$/.test(agent.name));
+    return active
+      .map((agent) => {
+        const label =
+          agent.name === 'code' && multipleCode ? 'Code Finder 1' : agentLabel(agent.name);
+        return `${label} · ${elapsed(agent, now)}s`;
+      })
+      .join(' | ');
+  }
   return `${review.status === 'running' ? 'Preparing next step' : review.status} · ${elapsed(review, now)}s total`;
 }
 
@@ -64,6 +74,7 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
     editable: true,
     model: settings.steps?.[id] ? modelTarget(settings.steps[id], settings.harness) : fallback,
   });
+  const codeSteps = codeModels(settings, defaultModel).slice(0, codeFinderModelLimit);
   return [
     step(
       'risk-check',
@@ -77,15 +88,13 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
       condition: 'routes the diff',
       editable: false,
     },
-    ...codeModels(settings, defaultModel)
-      .slice(0, codeFinderModelLimit)
-      .map((model, i) => ({
-        id: i ? `code-${i + 1}` : 'code',
-        label: `Code Finder${i ? ` ${i + 1}` : ''}`,
-        model,
-        condition: i ? 'behavior changes or mixed PRs; skipped for tidying' : 'every PR',
-        editable: true,
-      })),
+    ...codeSteps.map((model, i) => ({
+      id: i ? `code-${i + 1}` : 'code',
+      label: codeSteps.length > 1 ? `Code Finder ${i + 1}` : 'Code Finder',
+      model,
+      condition: i ? 'behavior changes or mixed PRs; skipped for tidying' : 'every PR',
+      editable: true,
+    })),
     step('intent', 'when description or linked issue exists'),
     step('security', 'when risk is detected'),
     step('verifier-code', 'when Code Finder has findings'),
@@ -173,27 +182,32 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
         };
       })
     : [];
+  const multipleCode =
+    steps.some((step) => /^code-\d+$/.test(step.id)) ||
+    review.agents.some((agent) => /^code-\d+$/.test(agent.name));
   return [
     ...preparation,
     ...steps.map((step) => {
-      const agent = review.agents.find((agent) => agent.name === step.id);
-      if (agent) return { ...step, agent, model: agent.model, status: agent.status };
-      if (step.id === 'router')
+      const normalized =
+        step.id === 'code' && multipleCode ? { ...step, label: 'Code Finder 1' } : step;
+      const agent = review.agents.find((agent) => agent.name === normalized.id);
+      if (agent) return { ...normalized, agent, model: agent.model, status: agent.status };
+      if (normalized.id === 'router')
         return {
-          ...step,
+          ...normalized,
           status: review.route ? 'done' : review.status === 'running' ? 'pending' : 'not run',
         };
       const skipped =
         review.route &&
-        (step.id === 'risk-check' ||
-          (step.id === 'intent' && !review.route.run_intent_finder) ||
-          (step.id === 'security' && !review.route.run_security_finder) ||
-          (step.id === 'verifier-intent' && !review.route.run_intent_finder) ||
-          (step.id === 'verifier-security' && !review.route.run_security_finder) ||
-          (/^code-\d+$/.test(step.id) &&
-            Number(step.id.slice(5)) > (review.route.code_finder_models ?? 1)));
+        (normalized.id === 'risk-check' ||
+          (normalized.id === 'intent' && !review.route.run_intent_finder) ||
+          (normalized.id === 'security' && !review.route.run_security_finder) ||
+          (normalized.id === 'verifier-intent' && !review.route.run_intent_finder) ||
+          (normalized.id === 'verifier-security' && !review.route.run_security_finder) ||
+          (/^code-\d+$/.test(normalized.id) &&
+            Number(normalized.id.slice(5)) > (review.route.code_finder_models ?? 1)));
       return {
-        ...step,
+        ...normalized,
         status: skipped ? 'skipped' : review.status === 'running' ? 'pending' : 'not run',
       };
     }),

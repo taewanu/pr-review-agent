@@ -107,7 +107,7 @@ test('parallel council members are grouped in the Code Finder box, never shown a
     const rows = buildWorkflowDiagram(steps, columns, 200, review.route);
     const full = rows.map(rowText).join('\n');
     assert.match(full, /CODE · 2 parallel/);
-    assert.match(full, /║ ✓ Code Finder · done/);
+    assert.match(full, /║ ✓ Code Finder 1 · done/);
     assert.match(full, /║ ✓ Code Finder 2 · done/);
   }
 });

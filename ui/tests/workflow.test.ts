@@ -150,3 +150,24 @@ test('invalid step drafts cannot restore unbounded or unknown settings', () => {
   ])
     assert.equal(isSettingsRecord({ ...defaultSettings, steps }), false);
 });
+
+test('code finders are numbered 1 and 2 when a council is configured, and unnumbered for a single model', () => {
+  const single = workflowSteps(defaultSettings, 'review-model');
+  assert.equal(single.find((step) => step.id === 'code')?.label, 'Code Finder');
+
+  const council = workflowSteps({ ...defaultSettings, council: 'claude:a,codex:b' });
+  assert.equal(council.find((step) => step.id === 'code')?.label, 'Code Finder 1');
+  assert.equal(council.find((step) => step.id === 'code-2')?.label, 'Code Finder 2');
+
+  const running = {
+    id: 'r',
+    label: 'r',
+    started: 0,
+    status: 'running',
+    agents: [
+      { id: 'code', name: 'code', model: 'claude:a', status: 'running', started: 1 },
+      { id: 'code2', name: 'code-2', model: 'codex:b', status: 'running', started: 2 },
+    ],
+  };
+  assert.equal(currentActivity(running, 5), 'Code Finder 1 · 4s | Code Finder 2 · 3s');
+});
