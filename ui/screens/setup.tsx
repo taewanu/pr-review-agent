@@ -180,7 +180,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         ? `Draft change: ${fieldDiff.before} → ${fieldDiff.after}`
         : '';
     const canCycle =
-      ['harness', 'effort', 'parallel'].includes(item.value) ||
+      ['effort', 'parallel'].includes(item.value) ||
       setup.steps.some((step) => step.id === item.value && step.editable);
     const actionLabel =
       item.value === 'confirm'

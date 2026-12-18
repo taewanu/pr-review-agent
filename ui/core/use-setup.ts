@@ -26,7 +26,6 @@ import {
 import {
   changeHarness,
   efforts,
-  harnesses,
   isHarness,
   isValidMaxParallel,
   maxParallelMax,
@@ -305,12 +304,6 @@ export function useSetup() {
     setNotice('Code Finder council cleared in draft (using workflow default). Save to apply.');
   };
   const cycleSummaryItem = (id: string, delta: -1 | 1) => {
-    if (id === 'harness') {
-      const idx = harnesses.indexOf(settings.harness as Harness);
-      const next = harnesses[(idx === -1 ? 0 : idx + delta + harnesses.length) % harnesses.length];
-      selectHarness(next);
-      return;
-    }
     if (id === 'effort') {
       const idx = efforts.indexOf(settings.effort as Effort);
       const next = efforts[(idx === -1 ? 0 : idx + delta + efforts.length) % efforts.length];
