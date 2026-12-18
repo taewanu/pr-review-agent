@@ -231,11 +231,16 @@ run_agent() (
     gh_denies="$(python3 "$(dirname "${BASH_SOURCE[0]}")/agent_isolation.py")" || return 1
   fi
   local harness="${REVIEW_HARNESS:-claude}" model="${REVIEW_MODEL:-default}" rc=0 reason step target
+  local effort="${REVIEW_EFFORT:-}" spec
   step="${PRA_UI_AGENT_NAME:-$5}"
   case "$step" in
     intent | security | verifier-code | verifier-intent | verifier-security)
-      target="$(resolve_step_target "$step" "$(dirname "${BASH_SOURCE[0]}")/../.env" "$harness" "${REVIEW_MODEL:-default}")" || return 1
+      spec="$(resolve_tunable "$(step_model_key "$step")" "$(dirname "${BASH_SOURCE[0]}")/../.env")"
+      target="$(parse_step_target "$step" "$spec" "$harness" "$model")" || return 1
       [[ "${target%%:*}" == "$harness" ]] || require_review_harness "${target%%:*}" || return 1
+      if [[ "$step" == verifier-* && -z "$spec" ]]; then
+        effort="$(small_step_effort "${target%%:*}" "${target#*:}" "$model" "$effort")"
+      fi
       harness="${target%%:*}"
       model="${target#*:}"
       ;;
@@ -245,9 +250,9 @@ run_agent() (
   fi
   ui_event agent-start --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --model "$model" --harness "$harness"
   case "$harness" in
-    claude) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
-    codex) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
-    agy) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
+    claude) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
+    codex) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
+    agy) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
     *)
       log_err "run_agent: unknown harness '${REVIEW_HARNESS}'"
       return 1
@@ -488,9 +493,9 @@ run_role_agents() {
 }
 
 run_risk_check() (
-  local diff="$1" outputs="$2" model="$3"
-  local workdir target harness slot="" effort="${REVIEW_EFFORT}" raw="$outputs/.pr-review-raw-risk-check.txt"
-  target="$(resolve_step_target risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model")" || return 1
+  local diff="$1" outputs="$2" model
+  local workdir target harness slot="" effort raw="$outputs/.pr-review-raw-risk-check.txt"
+  target="$(resolve_step_target risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL")" || return 1
   [[ "${target%%:*}" == "$REVIEW_HARNESS" ]] || require_review_harness "${target%%:*}" || return 1
   harness="${target%%:*}"
   model="${target#*:}"
@@ -501,7 +506,7 @@ run_risk_check() (
   cp -- "$diff" "$workdir/" || return 1
   write_run_file "$outputs/.pr-review-prompt-risk-check.txt" "${diff##*/}" || return 1
   cd "$workdir" || return 1
-  effort="$(risk_check_effort "$harness" "$model" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
+  effort="$(small_step_effort "$harness" "$model" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
   slot="$(REVIEW_HARNESS="$harness" acquire_claude_slot "risk check")" || return 1
   REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
     "$outputs/.pr-review-prompt-risk-check.txt" "$raw" risk-check review-agent-risk-check >&2 || return 1

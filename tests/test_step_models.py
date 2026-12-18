@@ -10,6 +10,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize(
+    "harness,cheap", [("claude", "haiku"), ("codex", "gpt-5-mini"), ("agy", "gemini-4-flash")]
+)
+def test_default_small_steps_use_the_review_harness_without_changing_finders(harness, cheap):
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+set -euo pipefail
+source "$1/daemon/lib.sh"
+for step in risk-check verifier-code verifier-intent verifier-security intent security; do
+  unset "$(step_model_key "$step")"
+  resolve_step_target "$step" /dev/null "$2" strong
+done
+unset CODE_FINDER_COUNCIL_MODELS
+resolve_code_finder_council /dev/null 1 "$2" strong
+""",
+            "test",
+            str(ROOT),
+            harness,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{harness}:{cheap}"] * 4 + [f"{harness}:strong"] * 3
+
+
+@pytest.mark.parametrize(
     "step,key,agent",
     [
         ("intent", "INTENT_FINDER_MODEL", "review-agent-intent"),
