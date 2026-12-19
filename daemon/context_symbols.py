@@ -145,7 +145,10 @@ def analyze(lang: str, source: bytes):
             }:
                 name = _name(node, "name", {"identifier"})
         if name:
-            definitions.append((name, line(node.start_byte), line(node.end_byte - 1)))
+            start = node.start_byte
+            if lang == "python" and node.parent and node.parent.type == "decorated_definition":
+                start = node.parent.start_byte
+            definitions.append((name, line(start), line(node.end_byte - 1)))
 
         call_name = None
         if lang == "python" and node.type == "call":

@@ -183,6 +183,50 @@ def test_deletion_inside_a_surviving_function_keeps_its_callers(tmp_path, hunk):
     assert not cm.build_map(tmp_path, header + "@@ -1 +0,0 @@\n-# header\n")
 
 
+@pytest.mark.parametrize("extension", ["ts", "tsx"])
+def test_runtime_js_specifier_points_to_unique_typescript_source(tmp_path, extension):
+    path = "ui/work." + extension
+    commit(
+        tmp_path,
+        {
+            path: "export function work() {}\n",
+            "ui/page.ts": "import { work as invoke } from './work.js'\ninvoke()\n",
+        },
+    )
+    assert json.loads(cm.build_map(tmp_path, diff(path, 1))) == [
+        {"symbol": "work", "at": path + ":1", "callers": ["ui/page.ts:2"]}
+    ]
+
+
+def test_sibling_import_and_decorator_only_edit_keep_the_caller(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "src/work.py": "@cache\ndef work(): return 1\n",
+            "src/run.py": "from work import work as invoke\ninvoke()\n",
+        },
+    )
+    assert json.loads(cm.build_map(tmp_path, diff("src/work.py", 1))) == [
+        {"symbol": "work", "at": "src/work.py:1", "callers": ["src/run.py:2"]}
+    ]
+
+
+def test_ambiguous_module_roots_and_source_extensions_omit_import_edges(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "work.py": "def work(): pass\n",
+            "src/work.py": "def work(): pass\n",
+            "src/run.py": "from work import work\nwork()\n",
+            "ui/work.ts": "export function work() {}\n",
+            "ui/work.js": "export function work() {}\n",
+            "ui/run.ts": "import { work } from './work.js'\nwork()\n",
+        },
+    )
+    for path in ("work.py", "src/work.py", "ui/work.ts", "ui/work.js"):
+        assert cm.build_map(tmp_path, diff(path, 1)) == ""
+
+
 def test_oversized_tree_is_rejected_before_reading_blobs(tmp_path, monkeypatch):
     commit(tmp_path, {"lib.py": "def work(): pass\n"})
     monkeypatch.setattr(cm, "MAX_TREE_BYTES", 10)

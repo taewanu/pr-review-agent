@@ -100,31 +100,35 @@ def _outgoing(functions, calls):
 
 def _module_path(source_path, lang, module, paths):
     if lang in {"typescript", "tsx"}:
-        if not module.startswith("."):
+        if not module.startswith(("./", "../")):
             return None
         base = posixpath.normpath(posixpath.join(posixpath.dirname(source_path), module))
+        if base == ".." or base.startswith("../"):
+            return None
         suffixes = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+        stem, suffix = posixpath.splitext(base)
+        if suffix in suffixes:
+            candidates = [base]
+            if suffix == ".js":
+                candidates.extend((stem + ".ts", stem + ".tsx"))
+        else:
+            candidates = [base + ext for ext in suffixes]
+            candidates.extend(posixpath.join(base, "index" + ext) for ext in suffixes)
     else:
         dots = len(module) - len(module.lstrip("."))
+        folder = posixpath.dirname(source_path)
+        roots = {"", folder}
         if dots:
-            base_dir = posixpath.dirname(source_path)
-            if dots > len([part for part in base_dir.split("/") if part]):
+            if dots > len([part for part in folder.split("/") if part]):
                 return None
             for _ in range(dots - 1):
-                base_dir = posixpath.dirname(base_dir)
-            rest = module[dots:].replace(".", "/")
-            base = posixpath.join(base_dir, rest) if rest else base_dir
-        else:
-            base = module.replace(".", "/")
-        base = posixpath.normpath(base)
-        suffixes = (".py",)
-    if base == ".." or base.startswith("../"):
-        return None
-    candidates = [base] if posixpath.splitext(base)[1] in suffixes else []
-    candidates.extend(base + suffix for suffix in suffixes)
-    candidates.extend(posixpath.join(base, "index" + suffix) for suffix in suffixes)
-    if lang == "python":
-        candidates = [base + ".py", posixpath.join(base, "__init__.py")]
+                folder = posixpath.dirname(folder)
+            roots = {folder}
+        rest = module[dots:].replace(".", "/")
+        candidates = []
+        for root in roots:
+            base = posixpath.join(root, rest) if rest else root
+            candidates.extend((base + ".py", posixpath.join(base, "__init__.py")))
     matches = [path for path in candidates if path in paths]
     return matches[0] if len(matches) == 1 else None
 
