@@ -1,0 +1,86 @@
+import pytest
+
+pytest.importorskip("tree_sitter")
+pytest.importorskip("tree_sitter_python")
+pytest.importorskip("tree_sitter_typescript")
+pytest.importorskip("tree_sitter_bash")
+
+from daemon.context_symbols import language, symbols
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("src/main.py", "python"),
+        ("src/main.ts", "typescript"),
+        ("src/main.js", "typescript"),
+        ("src/main.tsx", "tsx"),
+        ("src/main.jsx", "tsx"),
+        ("bin/run.sh", "bash"),
+        ("bin/run.bash", "bash"),
+        ("README.md", None),
+    ],
+)
+def test_language(path, expected):
+    assert language(path) == expected
+
+
+def test_python_symbols_include_nested_methods_and_attribute_calls():
+    source = b"""def outer():
+    helper()
+    class Inner:
+        def method(self):
+            self.save()
+"""
+
+    assert symbols("python", source) == (
+        [("outer", 1, 5), ("method", 4, 5)],
+        [("helper", 2), ("save", 5)],
+    )
+
+
+@pytest.mark.parametrize("lang", ["typescript", "tsx"])
+def test_typescript_symbols_include_methods_arrows_and_member_calls(lang):
+    source = b"""function top() {
+  api.load()
+}
+class Store {
+  save() { top() }
+}
+const render = () => client.render()
+const { skipped } = factory
+"""
+
+    assert symbols(lang, source) == (
+        [("top", 1, 3), ("save", 5, 5), ("render", 7, 7)],
+        [("load", 2), ("top", 5), ("render", 7)],
+    )
+
+
+def test_jsx_uses_component_names_and_skips_html_tags():
+    assert symbols("tsx", b"const App = () => <div><Card /><Panel></Panel></div>") == (
+        [("App", 1, 1)],
+        [("Card", 1), ("Panel", 1)],
+    )
+
+
+def test_bash_symbols_include_functions_and_static_commands():
+    source = b"""build() {
+  compile target
+}
+function deploy {
+  build
+  $HOOK
+}
+"""
+
+    assert symbols("bash", source) == (
+        [("build", 1, 3), ("deploy", 4, 7)],
+        [("compile", 2), ("build", 5)],
+    )
+
+
+def test_dynamic_names_and_malformed_files_are_skipped_safely():
+    assert symbols("typescript", b"const {run} = service; obj[key]();") == ([], [])
+    assert symbols("python", b"def broken(\n") == ([], [])
+    assert symbols("unknown", b"anything()") == ([], [])

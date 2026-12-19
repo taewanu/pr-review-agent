@@ -13,6 +13,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+context = [
+  "tree-sitter",
+  "tree-sitter-bash",
+  "tree-sitter-python",
+  "tree-sitter-typescript",
+]
 dev = [
   "pytest>=8",
 ]

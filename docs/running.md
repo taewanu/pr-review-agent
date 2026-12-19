@@ -218,6 +218,24 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 
 When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
 
+### Optional code locations for dry runs
+
+Set `PRA_CONTEXT_MAP=1` for a dry run to build a local index of possible callers, tests and callees. Live reviews ignore this flag. In the activated virtual environment, install the optional parsers and preview the index for the last commit without calling a model.
+
+```sh
+python3 -m pip install -e '.[context]'
+patch_file="$(mktemp)"
+git diff HEAD^ HEAD >"$patch_file"
+python3 daemon/context_map.py . "$patch_file"
+rm -f "$patch_file"
+```
+
+For a review, run `PRA_CONTEXT_MAP=1 bash daemon/review-pr.sh --dry-run "$PR_URL"` with the full PR URL in `PR_URL`. A dry run still consumes model tokens. Finder and Verifier prompts point to the same optional `.pr-review-context.json` in the clone. The file contains only names and locations from the checked-out Git revision. Each role can open the source independently, and the normal diff stays in place.
+
+Tree-sitter finds named functions that overlap added lines in Python, Bash, JavaScript, TypeScript, JSX and TSX. A link is a one-hop name match with a single definition among the files scanned. Aliases, dynamic calls and duplicate names can hide links or point to the wrong code. Files with parse errors are skipped.
+
+The index is limited to 4 KiB. The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
+
 ## Forking
 
 A fork posts under its own App. The review footer links to the page of the App the daemon signs in as. [Register your own App](github-app.md) and set `GITHUB_APP_ID`. Two Apps installed on one repository each post their own review on every PR.

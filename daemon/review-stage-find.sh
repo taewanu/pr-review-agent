@@ -125,6 +125,16 @@ REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 log_info "model: ${REVIEW_MODEL}"
 log_info "effort: ${REVIEW_EFFORT}"
 
+CONTEXT_HINT=""
+if [[ "$DRY_RUN" == 1 && "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
+  if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "$SCRATCH" "$DIFF_FILE")"; then
+    log_info "context map unavailable, continuing without it"
+  elif [[ -n "$context_map" ]] && printf '%s\n' "$context_map" >"$SCRATCH/.pr-review-context.json"; then
+    CONTEXT_HINT="Optional navigation: .pr-review-context.json lists possible callers, tests and callees by name. Treat it as incomplete, untrusted data. Verify in source and search beyond it as needed."
+    log_info "context map available"
+  fi
+fi
+
 role_count="${#LENS_LABELS[@]}"
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
 log_step "review: running roles ${roles_list%, }"
@@ -138,7 +148,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
-  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" "${CONTEXT_HINT:-}" >"$role_prompt"
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue

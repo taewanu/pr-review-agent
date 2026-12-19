@@ -557,6 +557,9 @@ print_role_task() {
   fi
   printf 'Read it, then investigate the surrounding code with your tools '
   printf '(open the callers, trace the data flow) to verify each candidate before scoring.\n'
+  if [[ -n "${6:-}" ]]; then
+    printf '%s\n' "$6"
+  fi
   printf 'Your final message is your payload: end it with the complete ```json fenced payload your instructions require.\n'
   if [[ "$1" == intent ]]; then
     printf '\n=== WHAT THE CHANGE SAYS IT DOES ===\n'
