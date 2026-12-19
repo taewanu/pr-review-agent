@@ -145,6 +145,10 @@ code_council="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" "$CODE_FINDER_
 code_member_count=0
 merge_harness="$REVIEW_HARNESS"
 role_args=()
+STATIC_HINTS=""
+if [[ -n "${PRA_STATIC_TOOLS:-}" ]]; then
+  STATIC_HINTS="$(run_with_timeout 15 python3 "$SCRIPT_DIR/static_hints.py" "$SCRATCH" "$DIFF_FILE" "$PRA_STATIC_TOOLS" || :)"
+fi
 for role_i in "${!LENS_LABELS[@]}"; do
   role_label="${LENS_LABELS[$role_i]}"
   role_dir="$SCRATCH"
@@ -152,6 +156,9 @@ for role_i in "${!LENS_LABELS[@]}"; do
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
   print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
+  if [[ "$role_label" == code && -n "$STATIC_HINTS" ]]; then
+    printf '\n%s\n' "$STATIC_HINTS" >>"$role_prompt"
+  fi
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue
