@@ -85,14 +85,18 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     batch_results+=("$edit_rc")
   done
 
+  # A failed batch must not discard the cost of its completed peers.
+  for batch_raw in "${batch_raw_files[@]}"; do
+    for artifact in "${batch_raw}.cost" "${batch_raw}.tokens"; do
+      [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
+    done
+  done
+
   for ((batch_idx = 0; batch_idx < ${#batch_pids[@]}; batch_idx++)); do
     batch_finder="${batch_finders[$batch_idx]}"
     batch_raw="${batch_raw_files[$batch_idx]}"
     edit_rc="${batch_results[$batch_idx]}"
     if ((edit_rc != 0)); then stop_on_review_account_failure "$batch_raw"; fi
-    for artifact in "${batch_raw}.cost" "${batch_raw}.tokens"; do
-      [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
-    done
     if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
       log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) exceeded ${EDITOR_AGENT_TIMEOUT}s"
       exit 1

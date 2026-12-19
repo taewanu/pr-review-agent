@@ -338,6 +338,27 @@ def test_numbered_diff_preserves_non_geometry_and_non_svg_content():
     assert f'1│+<path d="{geometry}"/>' in rendered
 
 
+def test_numbered_diff_keeps_svg_templates_in_scripts_and_partial_hunks():
+    geometry = "M0 0" + "L1 2" * 35
+    template = f'+const template = `<path d="{geometry}"/>`;\n'
+    header = "diff --git a/icon.svg b/icon.svg\n--- a/icon.svg\n+++ b/icon.svg\n"
+    diff = (
+        header
+        + "@@ -0,0 +1,3 @@\n+<script>\n"
+        + template
+        + "+</script>\n"
+        + header
+        + "@@ -9,0 +10 @@\n"
+        + template
+        + header
+        + "@@ -0,0 +1 @@\n"
+        + f'+<path d="{geometry}"/>\n'
+    )
+    rendered = anchor_findings.numbered_diff(diff)
+    assert rendered.count(template) == 2
+    assert rendered.count(" chars …]") == 1
+
+
 def test_numbered_diff_preserves_similar_attribute_names_and_single_quotes():
     geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
     diff = (

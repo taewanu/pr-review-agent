@@ -48,6 +48,7 @@ class _DiffLine:
     new_lineno: int | None = None  # new-file line number for an added/context line
     new_path: str | None = None  # new path, set on the `+++ b/` header
     hunk: tuple[int, int] | None = None  # (start, count), set on a `@@` header
+    omitted_prefix: bool = False
     removed_lineno: int | None = None
     old_path: str | None = None
 
@@ -89,7 +90,7 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
             count = int(m.group("count")) if m.group("count") else 1
             new_lineno = start
             old_lineno = int(m.group("old_start"))
-            yield _DiffLine(line, hunk=(start, count))
+            yield _DiffLine(line, hunk=(start, count), omitted_prefix=start > 1 or old_lineno > 1)
             continue
         if new_lineno is not None and line.startswith(("+", " ")):
             yield _DiffLine(line, new_lineno=new_lineno)
@@ -165,9 +166,6 @@ LINE_NUM_SEP = "│"  # U+2502, distinct from a `|` inside code
 
 
 def _elide_svg_path_data(line: str) -> str:
-    if "<script" in line.lower():
-        return line
-
     def replace(match: re.Match[str]) -> str:
         data = match.group("data")
         if len(data) < SVG_PATH_DATA_MIN_LENGTH or not SVG_PATH_DATA_CHARS_RE.fullmatch(data):
@@ -186,20 +184,24 @@ def numbered_diff(text: str, *, include_removed: bool = False) -> str:
     Added and context lines always use new-file numbers. With include_removed,
     removed lines use old-file numbers. Headers are never numbered."""
     lines = []
-    svg_file = False
+    compact_svg = False
     for dl in _iter_diff_lines(text):
         if dl.raw.startswith("diff --git "):
-            svg_file = False
-        if dl.new_path is not None:
-            svg_file = dl.new_path.lower().endswith(".svg")
-        elif dl.old_path is not None and not svg_file:
-            svg_file = dl.old_path.lower().endswith(".svg")
+            compact_svg = False
+        if path := dl.new_path or dl.old_path:
+            compact_svg = path.lower().endswith(".svg")
+        # A gap in the diff can hide the opening tag of a script.
+        if compact_svg and (
+            dl.omitted_prefix
+            or re.search(r"<(?:[\w.-]+:)?script\b|<!\[CDATA\[", dl.raw, re.IGNORECASE)
+        ):
+            compact_svg = False
         number = (
             dl.removed_lineno
             if include_removed and dl.removed_lineno is not None
             else dl.new_lineno
         )
-        raw = _elide_svg_path_data(dl.raw) if svg_file else dl.raw
+        raw = _elide_svg_path_data(dl.raw) if compact_svg else dl.raw
         lines.append((number, raw))
     width = max((len(str(number)) for number, _ in lines if number is not None), default=1)
     return "".join(

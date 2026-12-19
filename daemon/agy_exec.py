@@ -76,15 +76,9 @@ def format_stream(
             emit(rendered, prefix, width)
     if result is None:
         return 0
-    if result.get("status") != "SUCCESS":
-        emit(f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}", prefix)
-        return 1
-    raw_out.write_text(str(result.get("response") or ""))
     usage = result.get("usage") or {}
-    tokens = sum(
-        int(v) for k in ("input_tokens", "output_tokens") if isinstance(v := usage.get(k), int)
-    )
-    tokens_out.write_text(str(tokens))
+    if not isinstance(usage, dict):
+        usage = {}
     counters = usage_fields(
         usage,
         {
@@ -99,6 +93,12 @@ def format_stream(
         },
     )
     write_usage(usage_out, [counters], tool_calls)
+    if result.get("status") != "SUCCESS":
+        emit(f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}", prefix)
+        return 1
+    raw_out.write_text(str(result.get("response") or ""))
+    tokens = counters.get("input_tokens", 0) + counters.get("output_tokens", 0)
+    tokens_out.write_text(str(tokens))
     emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
     return 0
 

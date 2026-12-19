@@ -151,9 +151,18 @@ def test_acquire_blocks_until_a_held_slot_is_released(tmp_path: Path):
 
 
 def test_release_removes_slot_and_allows_reacquire(tmp_path: Path):
-    out, rc = _acquire(tmp_path, pool_size=1)
-    assert rc == 0
-    assert _release(tmp_path, out) == 0
+    subprocess.run(
+        [
+            "bash",
+            "-euc",
+            'source "$1"; slot="$(acquire_claude_slot)"; release_claude_slot "$slot"',
+            "bash",
+            LIB,
+        ],
+        env=_env(tmp_path, pool_size=1),
+        check=True,
+        timeout=10,
+    )
     assert not _slot_file(tmp_path, 1).exists()
     _, rc2 = _acquire(tmp_path, pool_size=1)
     assert rc2 == 0
@@ -161,6 +170,13 @@ def test_release_removes_slot_and_allows_reacquire(tmp_path: Path):
 
 def test_release_is_noop_on_empty_path(tmp_path: Path):
     assert _release(tmp_path, "") == 0
+
+
+def test_release_preserves_a_slot_reclaimed_by_another_owner(tmp_path):
+    slot = _slot_file(tmp_path, 1)
+    slot.write_text(f"{os.getpid()} {int(time.time())}\n")
+    assert _release(tmp_path, str(slot)) == 0
+    assert slot.read_text().startswith(f"{os.getpid()} ")
 
 
 def test_interrupted_finder_does_not_release_reclaimed_slot(tmp_path):

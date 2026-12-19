@@ -74,7 +74,7 @@ The daemon reviews each remaining PR in five steps.
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
 
-Numbered diffs replace long SVG path coordinates with their character count. Each Verifier starts with the files named by its candidates and receives the entire numbered diff if any path is missing. Finders and Verifiers can inspect the original diff in the clone. The daemon uses the original diff to place comments.
+Numbered diffs replace long SVG path coordinates with their character count until a script, CDATA section or gap in the diff makes the context uncertain. Each Verifier starts with the files named by its candidates and receives the entire numbered diff if any path is missing. Finders and Verifiers can inspect the original diff in the clone. The daemon uses the original diff to place comments.
 
 On later commits, the daemon reviews only the new changes. It resolves threads whose findings the new code fixed ([ADR 0017](adr/0017-commit-driven-thread-resolution.md)).
 

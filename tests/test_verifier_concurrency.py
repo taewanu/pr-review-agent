@@ -72,6 +72,7 @@ run_agent() {{
   [[ "$(find "$SCRATCH" -name 'started-*' | wc -l | tr -d ' ')" == 3 ]] || return 90
   printf '%s' "$finder" >"$4"
   printf '%s' "$finder-cost" >"$4.cost"
+  printf '%s' "$finder-tokens" >"$4.tokens"
   touch "$SCRATCH/done-$finder"
   [[ "$finder" != "{failure}" ]] || return 7
 }}
@@ -125,6 +126,10 @@ def test_verifier_failure_waits_for_every_batch_and_reports_input_order(tmp_path
     result = _run_batches(tmp_path, failure="code")
     assert result.returncode == 1
     assert "failure:edit-agent:verifier (code) exited 7" in result.stderr
+    for suffix in ("cost", "tokens"):
+        assert sorted(path.read_text() for path in (tmp_path / "scratch").glob(f"*.{suffix}")) == [
+            f"{finder}-{suffix}" for finder in ("code", "intent", "security")
+        ]
     assert sorted(path.name for path in (tmp_path / "scratch").glob("done-*")) == [
         "done-code",
         "done-intent",
