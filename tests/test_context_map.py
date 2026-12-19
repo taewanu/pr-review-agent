@@ -71,7 +71,7 @@ def test_changed_function_links_to_calls_tests_and_callees_without_source(tmp_pa
         }
     ]
     assert "private_marker" not in result
-    assert json.loads(cm.build_map(tmp_path, patch, select=True))["selected"] == []
+    assert json.loads(cm.build_map(tmp_path, patch, select=True))["selected"] == {}
 
 
 def test_only_regular_tracked_head_blobs_are_eligible(tmp_path):
@@ -328,10 +328,16 @@ def test_selection_prioritizes_imported_callers_outside_diff_before_map_truncati
     monkeypatch.setattr(cm, "MAX_MAP_BYTES", 100)
     result = json.loads(cm.build_map(tmp_path, patch, select=True))
     assert result["map"] == json.loads(cm.build_map(tmp_path, patch))
-    assert result["selected"] == [
-        {"symbol": f"run{i}", "at": f"api.ts:{i + 1}", "caller": f"client.ts:{line}"}
-        for i, line in [(3, 4), (4, 6), (5, 7)]
-    ]
+    assert result["selected"] == {
+        "caller": {
+            "client.ts": {
+                "4": ["run3", "api.ts:4"],
+                "6": ["run4", "api.ts:5"],
+                "7": ["run5", "api.ts:6"],
+            }
+        },
+        "test": {"tests/api.ts": {"2": ["run1", "api.ts:2"]}},
+    }
 
 
 def test_code_finder_keeps_short_link_when_no_index_record_fits(tmp_path, monkeypatch):
@@ -354,7 +360,9 @@ def test_code_finder_keeps_short_link_when_no_index_record_fits(tmp_path, monkey
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
         assert ".pr-review-context.json" not in text
-        assert ("short.py:2" in text) is (prompt == "finder-input")
+        assert ('"short.py":{"2":["refresh","src/main.py:41"]}' in text) is (
+            prompt == "finder-input"
+        )
 
 
 def test_selection_skips_oversized_links_and_repeated_locations(monkeypatch):
@@ -367,7 +375,27 @@ def test_selection_skips_oversized_links_and_repeated_locations(monkeypatch):
         ],
         "",
     )
-    assert selected == [{"symbol": "b", "at": "api.py:2", "test": "test.py:2"}]
+    assert selected == {"test": {"test.py": {2: ["b", "api.py:2"]}}}
+
+
+def test_rank_counts_distinct_changed_functions_outside_the_diff(monkeypatch):
+    links = [
+        (False, "api.py:1", "a", "a.py", 1),
+        (False, "api.py:1", "a", "a.py", 2),
+        (False, "api.py:2", "b", "a.py", 3),
+        (False, "api.py:1", "a", "shared.py", 2),
+        (False, "api.py:2", "b", "shared.py", 5),
+        (True, "api.py:3", "c", "test.py", 1),
+    ]
+    expected = {"caller": {"shared.py": {2: ["a", "api.py:1"], 5: ["b", "api.py:2"]}}}
+    budget = len(json.dumps(expected, separators=(",", ":")))
+    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", budget)
+    assert cm._select_callers(links, diff("a.py", 3)) == expected
+    assert cm._select_callers(links[::-1], diff("a.py", 3)) == expected
+    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", budget - 1)
+    assert cm._select_callers(links, diff("a.py", 3)) == {
+        "caller": {"shared.py": {2: ["a", "api.py:1"]}}
+    }
 
 
 @pytest.mark.parametrize(
@@ -406,7 +434,7 @@ def test_only_opted_in_reviews_share_locations_when_available(
         text = (tmp_path / prompt).read_text()
         assert (name in text) is expected
         show = flag == "select" and expected and prompt == "finder-input"
-        assert ("caller.py:2" in text) is show
+        assert ('"caller.py":{"2":["refresh","src/main.py:41"]}' in text) is show
         assert "private value" not in text
     if expected:
         assert json.loads((tmp_path / name).read_text()) == [

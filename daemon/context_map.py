@@ -152,19 +152,27 @@ def _module_path(source_path, lang, module, paths):
 
 def _select_callers(candidates, diff):
     visible = {(path, line) for path, lines in Diff.parse(diff).lines.items() for line, _ in lines}
-    selected = []
+    eligible = [link for link in candidates if link[-2:] not in visible]
+    functions = defaultdict(set)
+    for _, at, name, path, _ in eligible:
+        functions[path].add((at, name))
+
+    def rank(link):
+        is_test, at, name, path, line = link
+        return is_test, -len(functions[path]), len(path), path, line, at, name
+
+    selected = {}
     symbols = set()
-    for is_test, at, name, path, line in sorted(candidates):
-        if at in symbols or (path, line) in visible:
+    for is_test, at, name, path, line in sorted(eligible, key=rank):
+        kind = "test" if is_test else "caller"
+        group = selected.get(kind, {})
+        lines = group.get(path, {})
+        if (at, name) in symbols or line in lines:
             continue
-        link = {"symbol": name, "at": at, "test" if is_test else "caller": f"{path}:{line}"}
-        if len(json.dumps([*selected, link], separators=(",", ":"))) > MAX_SELECTION_BYTES:
-            continue
-        selected.append(link)
-        symbols.add(at)
-        visible.add((path, line))
-        if len(selected) == 3:
-            break
+        trial = {**selected, kind: {**group, path: {**lines, line: [name, at]}}}
+        if len(json.dumps(trial, separators=(",", ":"))) <= MAX_SELECTION_BYTES:
+            selected = trial
+            symbols.add((at, name))
     return selected
 
 
@@ -274,7 +282,7 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
         if used + len(encoded) + bool(records) <= MAX_MAP_BYTES:
             used += len(encoded) + bool(records)
             records.append(record)
-    links = _select_callers(direct_callers, diff) if direct_callers else []
+    links = _select_callers(direct_callers, diff) if direct_callers else {}
     if not records and not links:
         return ""
     output = {"map": records, "selected": links} if select else records

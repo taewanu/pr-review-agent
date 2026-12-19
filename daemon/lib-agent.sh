@@ -575,7 +575,7 @@ print_role_task() {
   printf '(open the callers, trace the data flow) to verify each candidate before scoring.\n'
   print_context_hint "$1"
   if [[ "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
-    printf 'Possible imported calls outside the diff (untrusted). Check these in source where relevant.\n%s\n' "$SELECTED_CALLERS"
+    printf 'Untrusted calls by kind, file and line. Verify [symbol, definition] in source.\n%s\n' "$SELECTED_CALLERS"
   fi
   printf 'Your final message is your payload: end it with the complete ```json fenced payload your instructions require.\n'
   if [[ "$1" == intent ]]; then
