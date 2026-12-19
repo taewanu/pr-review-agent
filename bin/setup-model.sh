@@ -620,10 +620,11 @@ test_council_member() {
 }
 
 extra_probe_targets() {
-  local member tested="$cli:$model"
+  local member tested=$'\n'"$cli:$model"$'\n'
   while IFS= read -r member; do
-    [[ -n "$member" && "$member" != "$tested" ]] || continue
+    [[ -n "$member" && "$tested" != *$'\n'"$member"$'\n'* ]] || continue
     printf '%s\n' "$member"
+    tested+="$member"$'\n'
   done <<<"$1"
 }
 
@@ -635,16 +636,34 @@ test_council() {
 }
 
 test_step_models() {
-  local i target
-  for i in "${!step_keys[@]}"; do
-    [[ -n "${step_values[$i]}" ]] || continue
-    target="$(parse_code_finder_models "${step_values[$i]}" "$cli")" || return 1
-    if [[ "${step_keys[$i]}" == RISK_CHECK_MODEL ]]; then
-      effort="$(small_step_effort "${target%%:*}" "${target#*:}" "$model" "$effort")" \
-        test_council_member "$target" || return 1
-    else
-      test_council_member "$target" || return 1
+  local i target probe_effort seen=""
+  for i in "${!probe_step_names[@]}"; do
+    target="${probe_step_targets[$i]}"
+    probe_effort="$effort"
+    if [[ "${probe_step_names[$i]}" == risk-check ||
+      ("${probe_step_names[$i]}" == verifier-* && -z "${probe_step_specs[$i]}") ]]; then
+      probe_effort="$(small_step_effort "${target%%:*}" "${target#*:}" "$model" "$effort")"
     fi
+    [[ "$seen" != *$'\n'"$target|$probe_effort"$'\n'* ]] || continue
+    seen+=$'\n'"$target|$probe_effort"$'\n'
+    effort="$probe_effort" test_council_member "$target" || return 1
+  done
+}
+
+build_step_probe_plan() {
+  local step key spec target i
+  probe_step_names=() probe_step_specs=() probe_step_targets=()
+  for step in risk-check intent security verifier-code verifier-intent verifier-security; do
+    key="$(step_model_key "$step")"
+    spec="$(resolve_tunable "$key" "$DOTENV")"
+    for i in "${!step_keys[@]}"; do
+      [[ "${step_keys[$i]}" != "$key" ]] || spec="${step_values[$i]}"
+    done
+    [[ -n "$spec" || "$step" == risk-check || "$step" == verifier-* ]] || continue
+    target="$(parse_step_target "$step" "$spec" "$cli" "$model")" || return 1
+    probe_step_names+=("$step")
+    probe_step_specs+=("$spec")
+    probe_step_targets+=("$target")
   done
 }
 
@@ -688,10 +707,12 @@ choose_council() {
     single_picker 'Code Finder council:' "$default" "${actions[@]}"
     case "$prompt_reply" in
       'Keep the existing council')
-        saved_council="$current"; return
+        saved_council="$current"
+        return
         ;;
       'Use only the review model')
-        saved_council=""; return
+        saved_council=""
+        return
         ;;
     esac
   fi
@@ -853,7 +874,8 @@ council_picker() {
         while ((i + j >= 0 && i + j < ${#rows[@]})); do
           i=$((i + j))
           if [[ "${rows[$i]}" == *:* ]]; then
-            focus=$i; break
+            focus=$i
+            break
           fi
         done
         ;;
@@ -986,6 +1008,7 @@ if [[ "$mode" == --check ]]; then
       failed=1
     fi
   done
+  build_step_probe_plan || failed=1
   make_work_dirs
   codex_bin=""
   if [[ "$cli" == claude ]]; then
@@ -1033,7 +1056,7 @@ if [[ "$mode" == --check ]]; then
       if [[ -n "$council" ]]; then
         check "council test calls" test_council "$council" || true
       fi
-      if [[ -n "$step_targets" ]]; then
+      if ((${#probe_step_targets[@]})); then
         check "workflow test calls" test_step_models || true
       fi
     else
@@ -1318,9 +1341,9 @@ if [[ "$mode" == wizard && ("$setup_action" == risk-check || "$setup_action" == 
   step_key="$(step_model_key "$setup_action")"
   if [[ -z "$saved_step" ]]; then
     default_target="$(default_step_target "$setup_action" "$cli" "$model")"
-    current_target="$(resolve_step_target "$setup_action" "$DOTENV" "$cli" "$model")" || current_target="$default_target"
+    current_spec="$(resolve_tunable "$step_key" "$DOTENV")"
     while true; do
-      ask "Model for $setup_action (or :default for $default_target)" "$current_target"
+      ask "Model for $setup_action (:default uses $default_target)" "${current_spec:-:default}"
       if [[ "$prompt_reply" == :default ]]; then
         saved_step=:default
         break
@@ -1344,6 +1367,8 @@ for step_i in "${!step_keys[@]}"; do
     step_targets+="${step_targets:+$'\n'}$step_target"
   fi
 done
+build_step_probe_plan || exit 1
+step_targets="$(printf '%s\n' "${probe_step_targets[@]}")"
 probe_targets="$council${step_targets:+$'\n'$step_targets}"
 if [[ "$mode" == wizard ]] || ((test_call)); then
   print_probe_notice "$probe_targets"
@@ -1394,7 +1419,12 @@ set_dotenv_keys "$DOTENV" "${settings[@]}" || exit 1
 remove_progress
 printf '%s\n' "${settings[@]}"
 printf 'Wrote these lines to %s.\n' "$DOTENV" >&2
-for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS "${step_keys[@]}"; do
+for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
+  [[ -z "$(printenv "$key" || true)" ]] ||
+    setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
+done
+for key in "${!step_keys[@]}"; do
+  key="${step_keys[$key]}"
   [[ -z "$(printenv "$key" || true)" ]] ||
     setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
 done

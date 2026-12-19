@@ -12,28 +12,27 @@ fi
 route="$(python3 "$SCRIPT_DIR/route_diff.py" route "${route_args[@]}" <<<"$meta")"
 PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
 PR_RISKY="$(jq -r '.risky' <<<"$route")"
-CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
 RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
-RUN_SECURITY_FINDER="$(jq -r '.run_security_finder' <<<"$route")"
 risky_path_count="$(jq '.risky_paths | length' <<<"$route")"
 semgrep_rule_count="$(jq '.semgrep_findings | length' <<<"$route")"
+REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
+CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
+[[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
 model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
-  if ! model_risky="$(
-    REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")" \
-      CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")" \
-      run_risk_check "$NUMBERED_FILE" "$CODE_DIR"
-  )"; then
+  if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
   elif [[ "$model_risky" == true ]]; then
     PR_RISKY=true
-    RUN_SECURITY_FINDER=true
+    route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin --model-risky <<<"$meta")"
   fi
 fi
+CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
+RUN_SECURITY_FINDER="$(jq -r '.run_security_finder' <<<"$route")"
 log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER risky_paths=$risky_path_count semgrep_rules=$semgrep_rule_count model_risky=$model_risky"
-ui_event route --detail "$route" --risky "$PR_RISKY" --security "$RUN_SECURITY_FINDER"
+ui_event route --detail "$route"
 if [[ "$PR_KIND" == tidying ]]; then
   ROUTE_VERDICT="prose-only"
 else
@@ -121,11 +120,7 @@ fi
 # Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
-CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
-[[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
-
 log_info "model: ${REVIEW_MODEL}"
-REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 log_info "effort: ${REVIEW_EFFORT}"
 
 role_count="${#LENS_LABELS[@]}"
@@ -141,7 +136,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
-  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" >"$role_prompt"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue
@@ -163,7 +158,8 @@ for role_i in "${!LENS_LABELS[@]}"; do
         codex) require_real_codex ;;
         agy)
           command -v agy >/dev/null 2>&1 || {
-            log_err "Code Finder council requires 'agy' on PATH"; exit 1
+            log_err "Code Finder council requires 'agy' on PATH"
+            exit 1
           }
           ;;
       esac

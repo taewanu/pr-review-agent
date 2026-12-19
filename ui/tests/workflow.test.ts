@@ -170,6 +170,7 @@ test('code finders are numbered 1 and 2 when a council is configured, and unnumb
   const council = workflowSteps({ ...defaultSettings, council: 'claude:a,codex:b' });
   assert.equal(council.find((step) => step.id === 'code')?.label, 'Code Finder 1');
   assert.equal(council.find((step) => step.id === 'code-2')?.label, 'Code Finder 2');
+  assert.equal(council.find((step) => step.id === 'code-2')?.condition, 'when risk is detected');
 
   const running = {
     id: 'r',

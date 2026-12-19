@@ -54,7 +54,7 @@ def _acquire(state_dir: Path, *, timeout=10, **kwargs) -> tuple[str, int]:
         env=_env(state_dir, **kwargs),
         timeout=timeout,
     )
-    return result.stdout.strip(), result.returncode
+    return result.stdout.strip().partition(":")[2], result.returncode
 
 
 def _acquire_with_label(state_dir: Path, label: str, *, timeout=10, **kwargs):
@@ -151,9 +151,18 @@ def test_acquire_blocks_until_a_held_slot_is_released(tmp_path: Path):
 
 
 def test_release_removes_slot_and_allows_reacquire(tmp_path: Path):
-    out, rc = _acquire(tmp_path, pool_size=1)
-    assert rc == 0
-    assert _release(tmp_path, out) == 0
+    subprocess.run(
+        [
+            "bash",
+            "-euc",
+            'source "$1"; slot="$(acquire_claude_slot)"; release_claude_slot "$slot"',
+            "bash",
+            LIB,
+        ],
+        env=_env(tmp_path, pool_size=1),
+        check=True,
+        timeout=10,
+    )
     assert not _slot_file(tmp_path, 1).exists()
     _, rc2 = _acquire(tmp_path, pool_size=1)
     assert rc2 == 0
@@ -161,6 +170,41 @@ def test_release_removes_slot_and_allows_reacquire(tmp_path: Path):
 
 def test_release_is_noop_on_empty_path(tmp_path: Path):
     assert _release(tmp_path, "") == 0
+
+
+def test_release_preserves_a_slot_reclaimed_by_another_owner(tmp_path):
+    slot = _slot_file(tmp_path, 1)
+    slot.write_text(f"{os.getpid()} {int(time.time())} replacement\n")
+    assert _release(tmp_path, f"replacement:{slot}") == 0
+    assert slot.read_text().startswith(f"{os.getpid()} ")
+
+
+def test_sibling_workers_cannot_release_each_others_reclaimed_slot(tmp_path):
+    script = r"""
+set -euo pipefail
+source "$1"
+(
+  slot="$(acquire_claude_slot)"
+  trap 'release_claude_slot "$slot"' EXIT
+  printf '%s 1 %s\n' "$$" "${slot%%:*}" >"$2"
+  touch "$3/ready"
+  while [[ ! -e "$3/reclaimed" ]]; do sleep 0.02; done
+) &
+first=$!
+while [[ ! -e "$3/ready" ]]; do sleep 0.02; done
+second="$(acquire_claude_slot)"
+touch "$3/reclaimed"
+wait "$first"
+[[ -f "$2" ]]
+release_claude_slot "$second"
+[[ ! -e "$2" ]]
+"""
+    subprocess.run(
+        ["bash", "-c", script, "bash", LIB, _slot_file(tmp_path, 1), tmp_path],
+        env=_env(tmp_path, pool_size=1, poll=0.02),
+        timeout=5,
+        check=True,
+    )
 
 
 def test_interrupted_finder_does_not_release_reclaimed_slot(tmp_path):
@@ -204,7 +248,7 @@ exit "$rc"
             ) as rerun:
                 try:
                     assert select.select([rerun.stdout], [], [], 5)[0]
-                    assert rerun.stdout.readline().decode().strip() == str(slot)
+                    assert rerun.stdout.readline().decode().strip().partition(":")[2] == str(slot)
                     finish.touch()
                     original.communicate(timeout=5)
                     assert slot.read_text().startswith(f"{rerun.pid} ")
@@ -228,7 +272,7 @@ def test_label_logs_the_claim_and_pool_size(tmp_path: Path):
     # is the split: the claim against the pool, and how long the wait was.
     result = _acquire_with_label(tmp_path, "perf lens", pool_size=3)
     assert result.returncode == 0
-    assert result.stdout.strip() == str(_slot_file(tmp_path, 1))
+    assert result.stdout.strip().partition(":")[2] == str(_slot_file(tmp_path, 1))
     assert "perf lens: acquired 1 of 3 slots" in result.stderr
 
 

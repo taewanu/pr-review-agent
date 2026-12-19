@@ -95,6 +95,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     ]}}'
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
+      grep -q 'copy the exact quote from diff without its diff marker' "$3" || return 1
       case "$6" in
         review-agent-code)
           [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
@@ -224,7 +225,7 @@ def _run_routing(
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
     scripts.mkdir(parents=True)
-    for name in ("route_diff.py", "anchor_findings.py"):
+    for name in ("route_diff.py", "anchor_findings.py", "ui_events.py"):
         (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(
@@ -250,6 +251,8 @@ def _run_routing(
     trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
     meta="$4"
     export PR_REVIEW_STATE_DIR="$SCRATCH/state"
+    export PRA_UI_EVENTS="$SCRATCH/events"
+    touch "$PRA_UI_EVENTS"
     source "$5"
     REVIEW_HARNESS=claude REVIEW_MODEL=default REVIEW_EFFORT=high
     RISK_CHECK_MODEL=
@@ -340,12 +343,12 @@ def test_the_skip_leaves_the_code_role(tmp_path):
     ("path", "extra_path", "kind", "risky", "count"),
     [
         ("README.md", None, "tidying", False, 1),
-        ("main.py", None, "behavior_change", False, 2),
+        ("main.py", None, "behavior_change", False, 1),
         ("src/auth.py", None, "behavior_change", True, 2),
-        ("main.py", "README.md", "mixed", False, 2),
+        ("main.py", "README.md", "mixed", False, 1),
     ],
 )
-def test_routing_selects_council_size_by_pr_kind(tmp_path, path, extra_path, kind, risky, count):
+def test_routing_selects_council_size_by_risk(tmp_path, path, extra_path, kind, risky, count):
     output = _run_routing(tmp_path, "", 0, path=path, extra_path=extra_path)
     assert any(
         f"kind={kind} risky={str(risky).lower()} code_models={count} " in line for line in output
@@ -366,7 +369,7 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
         "verdict=behaviour",
     ]
     assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
-    assert "code_models=2" in risky[0] and "code_models=2" in ordinary[0]
+    assert "code_models=2" in risky[0] and "code_models=1" in ordinary[0]
 
 
 def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):
@@ -380,6 +383,10 @@ def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(t
     assert "risky_paths=0 semgrep_rules=0 model_risky=true" in output[0]
     assert "code_models=2" in output[0]
     assert output[-3] == "roles=code intent security"
+    events = [json.loads(line) for line in (tmp_path / "events").read_text().splitlines()]
+    route = next(event["route"] for event in events if event["event"] == "route")
+    assert route["risky"] and route["run_security_finder"]
+    assert route["code_finder_models"] == 2
 
 
 @pytest.mark.parametrize("response", ["", '{"risky":"true"}', "invalid JSON", "exit-error"])
