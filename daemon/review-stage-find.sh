@@ -137,7 +137,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
-  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" >"$role_prompt"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue

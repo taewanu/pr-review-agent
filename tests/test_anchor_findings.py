@@ -311,6 +311,12 @@ def test_numbered_diff_elides_only_long_svg_path_geometry():
     assert '1│+<path id="outline" d="[… ' in rendered
     assert ' chars …]" fill="red"/>' in rendered
     assert geometry not in rendered
+    original = f'<path id="outline" d="{geometry}" fill="red"/>'
+    finding = {"path": "icon.svg", "line": 1, "quote": original, "body": "Wrong fill."}
+    parsed = anchor_findings.Diff.parse(diff)
+    assert _surface(finding, parsed) == anchor_findings.INLINE
+    shortened = rendered.split("1│+")[1].strip()
+    assert _surface(finding | {"quote": shortened}, parsed) == anchor_findings.FILE_LEVEL
 
 
 def test_numbered_diff_preserves_non_geometry_and_non_svg_content():

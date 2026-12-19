@@ -95,6 +95,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     ]}}'
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
+      grep -q 'copy the exact quote from diff without its diff marker' "$3" || return 1
       case "$6" in
         review-agent-code)
           [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
