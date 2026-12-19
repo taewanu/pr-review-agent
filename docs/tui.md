@@ -75,8 +75,7 @@ estimated. An interrupted call is not shown as successful.
 
 Cost is `unknown` if any started model call has no reported cost, including
 models without pricing. A known subtotal is labeled `reported`, never presented
-as the full cost. Missing cost is never replaced with `$0.000`; before any call
-starts, cost is `—`.
+as the full cost. A dash marks the initial cost until a call starts.
 
 ## Workflow and models
 
@@ -84,7 +83,7 @@ Settings are read through `bin/tui-settings.sh` using the daemon's existing
 `.env` resolution, not by evaluating `.env` as shell code. Only model-setting keys
 are returned. Exported settings still override `.env`; the TUI names them.
 
-The run-order summary shows Risk Check → Router → parallel Finders → Verifiers.
+The run-order summary shows Risk Check → Router → parallel Finders → parallel Verifiers.
 Model settings group each Verifier with its Finders; defaults and save actions
 are in a separate section, without tree glyphs implying an execution hierarchy.
 Choose a step with ↑/↓ and press Enter to open its model picker. Reuse a configured
@@ -97,9 +96,10 @@ Each step inherits the default review model unless overridden. Risk Check keeps
 its existing default: Haiku on Claude, otherwise the review model. Changing a Code
 Finder changes only that council member, not the default used by other steps.
 Use **Add/remove Code Finder council members** to edit the ordered council list.
-The router runs the first model for tidying and the first two for behavior changes
-or mixed PRs. Further configured entries are explicitly **unused**, not extra
-workflow steps; they stay editable/removable without silently rewriting settings.
+The first model reviews every PR. The second joins the Security Finder only when
+a path rule, Semgrep, or Risk Check detects risk. A completed Risk Check can
+therefore appear alongside a skipped Security Finder. Additional council entries
+remain editable and appear as **unused**.
 
 The same settings are scriptable, for example:
 
@@ -141,9 +141,9 @@ reported in the output. Stop it separately before starting a loop in the TUI.
 On shutdown, the TUI sends TERM for cleanup, escalating to KILL after five seconds.
 
 `PRA_UI_EVENTS` opts a child daemon into a versioned JSON-lines feed in a private
-temporary directory. Without it, no telemetry Python process is started. The feed
+temporary directory. Without it, the daemon skips UI events. The feed
 contains review/run IDs, preparation phase start/end, final routing, agent start/end, numeric usage, and normal
-daemon messages—not prompts, provider stream content, or credentials. Concurrent
+daemon messages. It excludes prompts, provider stream content, and credentials. Concurrent
 writers append whole records; UI shutdown drains the feed and removes its directory.
 A missing/closed feed cannot fail a review. GitHub output formats are unchanged.
 

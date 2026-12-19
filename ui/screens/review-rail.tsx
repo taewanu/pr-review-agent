@@ -1,61 +1,131 @@
-import { Text } from 'ink';
-import stringWidth from 'string-width';
+import { useMemo } from 'react';
+import { Box, Text } from 'ink';
 import type { Review } from '../domain/review.js';
+import {
+  buildWorkflowDiagram,
+  downsampleDiagram,
+  type DiagramTone,
+  type ThumbnailCell,
+} from '../domain/workflow-diagram.js';
 import { liveWorkflow, type WorkflowStep } from '../domain/workflow.js';
+import { segmentProps } from './workflow-diagram.js';
 
-const separator = ' │ ';
-const dot = '● ';
-const progressWidth = 4;
+const imageWidth = 20;
+const imageHeight = 5;
+const cardWidth = imageWidth + 2;
+export const reviewRailRows = imageHeight + 3;
 
-function countLabels(labels: string[]) {
-  const counts = new Map<string, number>();
-  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
-  return counts;
+function railWindow(count: number, index: number, columns: number) {
+  const hidden = (n: number) => (n ? `+${n}` : '');
+  for (let size = Math.min(count, Math.floor((columns - 4) / cardWidth)); size > 0; size--) {
+    const start = Math.max(0, Math.min(index - Math.floor(size / 2), count - size));
+    const before = hidden(start);
+    const after = hidden(count - start - size);
+    const overhead = 4 + (before ? before.length + 1 : 0) + (after ? after.length + 1 : 0);
+    if (size * cardWidth + size - 1 + overhead <= columns) return { start, size, before, after };
+  }
+  return { start: index, size: 0, before: '', after: '' };
 }
 
-function railLabels(reviews: readonly Review[]) {
-  const counts = countLabels(reviews.map((review) => review.label));
+function attemptLabels(reviews: readonly Review[]): string[] {
+  const counts = new Map<string, number>();
+  const shortLabels = reviews.map((review) => review.label.split('/').at(-1) ?? review.label);
+  for (const label of shortLabels) counts.set(label, (counts.get(label) ?? 0) + 1);
   const attempts = new Map<string, number>();
-  return reviews.map(({ label }) => {
+  return reviews.map(({ label }, index) => {
+    const short = shortLabels[index];
+    if (counts.get(short) === 1) return short;
+    const peers = reviews.filter((review) => review.label === label).length;
     const attempt = (attempts.get(label) ?? 0) + 1;
     attempts.set(label, attempt);
-    const suffix = (counts.get(label) ?? 0) > 1 ? ` (${attempt})` : '';
-    return {
-      full: label + suffix,
-      short: (label.split('/').at(-1) ?? label) + suffix,
-      number: (label.match(/#\d+$/)?.[0] ?? label) + suffix,
-    };
+    return peers === 1 ? label : `${short} (${attempt})`;
   });
 }
 
-function railWindow(reviews: readonly Review[], index: number, columns: number) {
-  const labels = railLabels(reviews);
-  const shortCounts = countLabels(labels.map(({ short }) => short));
-  const numberCounts = countLabels(labels.map(({ number }) => number));
-  const short = labels.map((label) =>
-    shortCounts.get(label.short) === 1 ? label.short : label.full,
+function pixelColor(tone: DiagramTone | undefined) {
+  if (!tone) return undefined;
+  return segmentProps(tone).color ?? '#b0b0b0';
+}
+
+function pixelCell({ upper, lower }: ThumbnailCell, index: number) {
+  const top = pixelColor(upper);
+  const bottom = pixelColor(lower);
+  return (
+    <Text key={index} color={top ?? bottom} backgroundColor={top ? bottom : undefined}>
+      {top ? (top === bottom ? '█' : '▀') : bottom ? '▄' : ' '}
+    </Text>
   );
-  const numbers = labels.map((label, i) =>
-    numberCounts.get(label.number) === 1 ? label.number : short[i],
+}
+
+function ReviewCard({
+  review,
+  label,
+  selected,
+  steps,
+  publishDetail,
+  showThumbnails,
+}: {
+  review: Review;
+  label: string;
+  selected: boolean;
+  steps: WorkflowStep[];
+  publishDetail: string;
+  showThumbnails: boolean;
+}) {
+  const { image, percent } = useMemo(() => {
+    const workflow = liveWorkflow(steps, review);
+    const done = workflow.filter((step) => step.status === 'done').length;
+    const percent = `${workflow.length ? Math.floor((100 * done) / workflow.length) : 0}%`.padStart(
+      4,
+    );
+    const pictureTime = Math.max(
+      review.ended ?? review.started,
+      ...workflow.map(({ agent, phase }) => {
+        const activity = agent ?? phase;
+        return activity?.ended ?? activity?.started ?? review.started;
+      }),
+    );
+    return {
+      image: showThumbnails
+        ? downsampleDiagram(
+            buildWorkflowDiagram(workflow, 118, pictureTime, review.route, publishDetail),
+            imageWidth,
+            imageHeight,
+          )
+        : [],
+      percent,
+    };
+  }, [steps, review, publishDetail, showThumbnails]);
+  return (
+    <Box
+      width={cardWidth}
+      height={showThumbnails ? reviewRailRows : 1}
+      flexShrink={0}
+      flexDirection="column"
+      borderStyle={showThumbnails ? 'single' : undefined}
+      borderColor={selected ? 'cyan' : '#626262'}
+    >
+      <Box>
+        <Text
+          color={review.status === 'running' ? 'cyan' : review.status === 'done' ? 'green' : 'red'}
+          dimColor={review.status === 'interrupted'}
+        >
+          {'● '}
+        </Text>
+        <Box width={imageWidth - 7} flexShrink={0}>
+          <Text bold={selected} wrap="truncate-middle">
+            {label}
+          </Text>
+        </Box>
+        <Text>{` ${percent}`}</Text>
+      </Box>
+      {image.map((row, index) => (
+        <Text key={index} wrap="truncate-end">
+          {row.map(pixelCell)}
+        </Text>
+      ))}
+    </Box>
   );
-  const minTabWidth = dot.length + 1 + 1 + progressWidth;
-  const maxSize = Math.min(reviews.length, Math.floor((columns - 4) / minTabWidth));
-  for (let size = maxSize; size > 0; size--) {
-    const start = Math.max(0, Math.min(index - Math.floor(size / 2), reviews.length - size));
-    const remaining = reviews.length - start - size;
-    const before = start ? `+${start} ` : '';
-    const after = remaining ? ` +${remaining}` : '';
-    const overhead = 4 + (size - 1) * separator.length + before.length + after.length;
-    for (const variant of [short, numbers]) {
-      const tabs = variant.slice(start, start + size);
-      const width = tabs.reduce(
-        (sum, label) => sum + stringWidth(label) + minTabWidth - 1,
-        overhead,
-      );
-      if (width <= columns) return { start, before, after, tabs };
-    }
-  }
-  return { start: index, before: '', after: '', tabs: [] };
 }
 
 export function ReviewRail({
@@ -63,70 +133,53 @@ export function ReviewRail({
   index,
   columns,
   steps,
+  publishDetail,
+  showThumbnails = true,
 }: {
   reviews: readonly Review[];
   index: number;
   columns: number;
   steps: WorkflowStep[];
+  publishDetail: string;
+  showThumbnails?: boolean;
 }) {
   if (reviews.length < 2 || columns < 5) return null;
-  const { start, before, after, tabs } = railWindow(reviews, index, columns);
-  const fallback = reviews[index].label.match(/#\d+$/)?.[0] ?? reviews[index].label;
+  const { start, size, before, after } = railWindow(reviews.length, index, columns);
+  const thumbnails = showThumbnails && size > 0;
+  const labels = attemptLabels(reviews);
+  const fallback = reviews[index].label.match(/#\d+$/)?.[0] ?? labels[index];
   return (
-    <Text wrap="truncate-end">
+    <Box height={thumbnails ? reviewRailRows : 1} alignItems="center" overflow="hidden">
       <Text dimColor={index === 0} color={index > 0 ? 'cyan' : undefined}>
         {'‹ '}
       </Text>
-      <Text dimColor>{before}</Text>
-      {tabs.length ? (
-        tabs.map((label, offset) => {
-          const review = reviews[start + offset];
-          const selected = start + offset === index;
-          const workflow = liveWorkflow(steps, review);
-          const done = workflow.filter((step) => step.status === 'done').length;
-          const percent =
-            `${workflow.length ? Math.floor((100 * done) / workflow.length) : 0}%`.padStart(
-              progressWidth,
-            );
-          return (
-            <Text key={review.id}>
-              {offset > 0 && <Text dimColor>{separator}</Text>}
-              <Text
-                bold={selected}
-                backgroundColor={selected ? 'cyan' : undefined}
-                color={selected ? '#08141a' : undefined}
-              >
-                <Text
-                  color={
-                    selected
-                      ? '#08141a'
-                      : review.status === 'running'
-                        ? 'cyan'
-                        : review.status === 'done'
-                          ? 'green'
-                          : 'red'
-                  }
-                  dimColor={!selected && review.status === 'interrupted'}
-                >
-                  {dot}
-                </Text>
-                {label} {percent}
-              </Text>
-            </Text>
-          );
-        })
+      {before && <Text dimColor>{before} </Text>}
+      {size ? (
+        <Box gap={1} flexShrink={0}>
+          {reviews.slice(start, start + size).map((review, offset) => (
+            <ReviewCard
+              key={review.id}
+              review={review}
+              label={labels[start + offset]}
+              selected={start + offset === index}
+              steps={steps}
+              publishDetail={publishDetail}
+              showThumbnails={thumbnails}
+            />
+          ))}
+        </Box>
       ) : (
-        <Text bold color="cyan">
+        <Text color="cyan" bold wrap="truncate-end">
           {fallback}
         </Text>
       )}
-      <Text dimColor>{after}</Text>
+      {after && <Text dimColor> {after}</Text>}
       <Text
         dimColor={index === reviews.length - 1}
         color={index < reviews.length - 1 ? 'cyan' : undefined}
       >
         {' ›'}
       </Text>
-    </Text>
+    </Box>
   );
 }

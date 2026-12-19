@@ -158,7 +158,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       detail: councilSummary.padEnd(22),
       badge: changeById.has('council') ? 'edited' : unusedCount > 0 ? 'has unused' : undefined,
       badgeColor: 'yellow',
-      hint: 'Ordered list: first model runs on tidying, first two on behavior changes or mixed PRs.',
+      hint: 'The first model reviews every PR. The second joins when the router detects risk.',
     },
     {
       label: 'Save settings…'.padEnd(18),
@@ -263,7 +263,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
           <Text bold>{parallel}</Text>
         </Text>
         <Text dimColor wrap="truncate-end">
-          Pipeline: Risk Check → Router (rules · no model) → parallel Finders → Verifiers
+          Pipeline: Risk Check → Router (rules · no model) → parallel Finders → parallel Verifiers
         </Text>
       </Panel>
 
@@ -712,7 +712,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
               {
                 label: 'Save without test calls',
                 value: 'skip',
-                hint: 'Fast — validates and writes .env right away.',
+                hint: 'Validates and writes .env immediately.',
               },
               {
                 label: 'Send test calls, then save',

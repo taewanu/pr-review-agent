@@ -66,13 +66,15 @@ The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Cla
 
 Each polling cycle, the daemon lists open PRs on each watched repository. It skips drafts, PRs with the [opt-out label](configuration.md#skipping-a-single-pr), and commits it has already reviewed.
 
-For each remaining PR, the daemon:
+The daemon reviews each remaining PR in five steps.
 
 1. Makes a per-PR clone.
-2. Runs the Code Finder on up to one model for a tidying PR or two distinct models for a behavior change or mixed PR. Risk does not add Code Finder models. Each model independently reviews the same diff and base-revision guidance, alongside any other selected Finders.
-3. Filters low-confidence findings, then sends the remaining council findings, including duplicates, to one Code Verifier session without model attribution. The Verifier judges duplicates within each Finder type. For a two-model council, the findings cap applies after verification.
+2. Runs the first Code Finder on every PR. A risky path, Semgrep finding, or positive Risk Check also starts the Security Finder and the second Code Finder if configured. Risk Check reads only the numbered diff when the rules find no risk on a nonempty change that includes code. A failed or invalid check logs a warning and adds no risk signal.
+3. Filters low-confidence findings and runs one Verifier per Finder type with candidates. Verifiers run concurrently within the shared slot limit. Both Code Finders share a single Verifier so it can compare duplicates without seeing which model reported them. With two Code Finders the findings cap applies after verification.
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
+
+Numbered diffs replace long SVG path coordinates with their character count until a script, CDATA section or gap in the diff makes the context uncertain. Each Verifier starts with the files named by its candidates and receives the entire numbered diff if any path is missing. Finders and Verifiers can inspect the original diff in the clone. The daemon uses the original diff to place comments.
 
 On later commits, the daemon reviews only the new changes. It resolves threads whose findings the new code fixed ([ADR 0017](adr/0017-commit-driven-thread-resolution.md)).
 
@@ -80,9 +82,13 @@ Role definitions come from `.claude/agents/` in the daemon's checkout, not from 
 
 On both harnesses, the Code finder and the Verifier (editor) run without GitHub tokens, `gh`, or web tools. The daemon keeps PR claims outside the clone and supplies them to the Verifier only in its prompt, when there are intent findings to verify.
 
+### Checking usage
+
+The daemon appends one record per reported call to `usage-observations.jsonl` in the state directory (default `~/.pr-review-agent/`). Each record identifies the PR, commit, role, harness, model and dry-run status. It includes tool counts and the token counters the CLI supplied, without prompts, responses or tool arguments. Missing counters stay absent. Cache accounting varies by CLI, so compare runs with the same harness and avoid adding cache reads to the reported total.
+
 ## Codex
 
-With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI. Use `CODE_FINDER_COUNCIL_MODELS` to supply two distinct models for behavior-change and mixed PRs.
+With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI.
 
 - **Requirements:** `codex` on your `PATH`, signed in, and `REVIEW_MODEL` set to a model Codex accepts. An unset or `claude-` model fails at startup. Before each review or reply run, the daemon runs `codex exec` once with no prompt and no credentials, so a `codex` that rejects one of the daemon's flags or config keys fails there.
 - **Cost:** Codex reports no dollar cost. The routing ledger and `eval/run_eval.py` show it as unknown, and `eval/run_eval.py --max-cost` refuses to run.

@@ -3,7 +3,12 @@ import { test } from 'node:test';
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent, type Review } from '../domain/review.js';
 import { defaultSettings, liveWorkflow, workflowSteps } from '../domain/workflow.js';
-import { buildWorkflowDiagram, rowText, type DiagramRow } from '../domain/workflow-diagram.js';
+import {
+  buildWorkflowDiagram,
+  downsampleDiagram,
+  rowText,
+  type DiagramRow,
+} from '../domain/workflow-diagram.js';
 
 function indicesOf(line: string, char: string): number[] {
   const found: number[] = [];
@@ -21,6 +26,59 @@ function completedDemoReview(): Review {
   const state = demoEvents(100).reduce(reduceEvent, emptyState());
   return state.reviews[0];
 }
+
+test('diagram thumbnails keep a fixed grid and use only workflow node text', () => {
+  const rows: DiagramRow[] = [
+    {
+      key: 'a',
+      segments: [
+        { text: '╭──╮', tone: 'done' },
+        { text: 'xx', tone: 'done', node: true },
+        { text: 'x', tone: 'failed', node: true },
+        { text: ' ', tone: 'failed', node: true },
+      ],
+    },
+    {
+      key: 'b',
+      segments: [
+        { text: 'xxx', tone: 'default' },
+        { text: 'x', tone: 'running', node: true },
+        { text: 'xx', tone: 'inactive', node: true },
+        { text: 'xx', tone: 'default', node: true },
+      ],
+    },
+  ];
+  assert.deepEqual(downsampleDiagram(rows, 2, 1), [
+    [
+      { upper: undefined, lower: 'running' },
+      { upper: 'done', lower: 'default' },
+    ],
+  ]);
+  assert.deepEqual(
+    downsampleDiagram([], 3, 2),
+    Array.from({ length: 2 }, () =>
+      Array.from({ length: 3 }, () => ({ upper: undefined, lower: undefined })),
+    ),
+  );
+  for (const width of [1, 10, 20]) {
+    for (const height of [1, 3, 5]) {
+      const image = downsampleDiagram(rows, width, height);
+      assert.equal(image.length, height);
+      assert.ok(image.every((row) => row.length === width));
+    }
+  }
+});
+
+test('workflow thumbnail excludes colored box borders', () => {
+  const review = completedDemoReview();
+  const steps = liveWorkflow(workflowSteps(defaultSettings), review);
+  const rows = buildWorkflowDiagram(steps, 118, 200, review.route);
+  const border = rowByKey(rows, 'finder-top');
+  assert.ok(border.segments.some(({ tone }) => tone === 'done'));
+  assert.ok(downsampleDiagram([border], 20, 1)[0].every(({ upper, lower }) => !upper && !lower));
+  const finder = rowByKey(rows, 'finder-row-0');
+  assert.ok(downsampleDiagram([finder], 20, 1)[0].some(({ upper }) => upper === 'done'));
+});
 
 test('wide diagram aligns every connector, box border, and lane center across widths', () => {
   const review = completedDemoReview();

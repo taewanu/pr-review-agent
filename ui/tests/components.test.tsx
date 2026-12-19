@@ -573,7 +573,13 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
     label: `owner/repo#${100 + index}`,
   }));
   const view = (columns: number, index: number, entries = reviews) => (
-    <ReviewRail reviews={entries} index={index} columns={columns} steps={steps} />
+    <ReviewRail
+      reviews={entries}
+      index={index}
+      columns={columns}
+      steps={steps}
+      publishDetail="demo"
+    />
   );
   const app = await mount(view(60, 0));
   const renderAt = async (columns: number, index: number, entries = reviews) => {
@@ -603,6 +609,14 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
       }
     }
   }
+  await renderAt(116, 1, demos.reviews);
+  const thumbnail = stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+  assert.equal(thumbnail.length, 8);
+  assert.equal([...thumbnail[0].matchAll(/┌─{20}┐/g)].length, 3);
+  assert.ok(
+    thumbnail.slice(2, 7).every((line) => /[▀▄█]/u.test(line)),
+    thumbnail.join('\n'),
+  );
 });
 
 test('review rail labels and column positions stay fixed as workflows progress', async () => {
@@ -619,7 +633,14 @@ test('review rail labels and column positions stay fixed as workflows progress',
   for (const columns of [34, 45, 58, 78, 116]) {
     const steps = workflowSteps(defaultSettings);
     const view = (reviews: (typeof reviewsAt)[number]) => (
-      <ReviewRail reviews={reviews} index={1} columns={columns} steps={steps} />
+      <ReviewRail
+        reviews={reviews}
+        index={1}
+        columns={columns}
+        steps={steps}
+        publishDetail="demo"
+        showThumbnails={false}
+      />
     );
     const initial = reviewsAt[0].map((review) => ({ ...review, agents: [], phases: [] }));
     const app = await mount(view(initial));
@@ -656,12 +677,15 @@ test('workflow shows the full diagram when it fits and scrolls by whole groups o
   await press(app, '\x1b[B');
   await press(app, '\r');
   const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
+  assert.match(frame(), /┌─{20}┐/);
   assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–20\/20/);
   assert.match(frame(), /Publish/);
   await resize(40);
-  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–20\/20/);
-  assert.match(frame(), /Publish/);
+  assert.match(frame(), /┌─{20}┐/);
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–13\/20/);
+  assert.doesNotMatch(frame(), /Publish/);
   await resize(34);
+  assert.doesNotMatch(frame(), /┌─{20}┐/);
   assert.match(frame(), /‹ .*payments#42.*web#108.*platform#7.* ›/);
   const top = frame();
   assert.match(top, /↓ \d+ more · ↑↓ scroll/);
@@ -674,6 +698,30 @@ test('workflow shows the full diagram when it fits and scrolls by whole groups o
   assert.match(frame(), /Verifier · code/);
   assert.match(frame(), /Publish/);
   assert.match(frame(), /↑ \d+ above · ↑↓ scroll/);
+});
+
+test('80×24 workflow scrolling reaches every row in an oversized lane', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  await act(async () => {
+    Object.defineProperties(app.stdout, {
+      columns: { value: 80, configurable: true },
+      rows: { value: 24, configurable: true },
+    });
+    app.stdout.emit('resize');
+    t.mock.timers.tick(19 * demoIntervalMs);
+  });
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+
+  const seen = new Set<string>();
+  for (let i = 0; i < 30; i++) {
+    const frame = stripVTControlCharacters(app.lastFrame() ?? '');
+    for (const label of ['Code Finder 1', 'Code Finder 2', 'Verifier · code'])
+      if (frame.includes(label)) seen.add(label);
+    await press(app, '\x1b[B');
+  }
+  assert.deepEqual([...seen], ['Code Finder 1', 'Code Finder 2', 'Verifier · code']);
 });
 
 test('a narrow terminal uses one rail row', async (t) => {
@@ -694,7 +742,7 @@ test('a narrow terminal uses one rail row', async (t) => {
   await press(app, '\r');
   const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
   await resize(30);
-  assert.match(frame(), /‹ .*#108.* ›\n╭/);
+  assert.match(frame(), /‹\s*#108\s*›\n╭/);
   assert.match(frame(), /Publish/);
 });
 
