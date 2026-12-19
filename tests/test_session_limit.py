@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -37,6 +38,28 @@ merge_findings = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(merge_findings)
 
 ExtractError = merge_findings.ExtractError
+
+
+@pytest.mark.parametrize(("duration", "seconds"), [("1h19m33s", 4773), ("45m", 2700), ("30s", 30)])
+def test_agy_relative_deadline_adds_reset_slack(duration, seconds):
+    import stderr_diagnostics
+
+    error = json.dumps({"error_code": 429, "short_error": f"Quota reached. Resets in {duration}."})
+    quota = stderr_diagnostics.agy_quota(f"AGY_ERROR: {error}")
+    assert stderr_diagnostics.agy_quota_deadline(quota, 1000) == 1000 + seconds + 60
+
+
+def test_agy_quota_without_reset_or_valid_json():
+    import stderr_diagnostics
+
+    assert (
+        stderr_diagnostics.agy_quota_deadline(
+            stderr_diagnostics.agy_quota('AGY_ERROR: {"error_code": 429}'), 1000
+        )
+        is None
+    )
+    assert stderr_diagnostics.agy_quota("AGY_ERROR: {invalid}") is None
+
 
 # The sentinel as the quota message renders it. Both apostrophe characters are
 # represented, since which one reaches the log is not under our control.
@@ -359,6 +382,26 @@ def test_a_resolved_deadline_is_stored_verbatim(tmp_path: Path):
     assert int(r.stdout.strip()) == deadline
 
 
+def test_writing_a_pause_never_shortens_an_active_deadline(tmp_path: Path):
+    now = int(time.time())
+    for candidate, expected in [(600, 600), (90, 600), (1800, 1800), (300, 1800)]:
+        result = _sh(tmp_path, f"session_pause_write {now + candidate}")
+        assert result.returncode == 0, result.stderr
+        assert int(result.stdout) == now + expected
+        assert int(_pause_file(tmp_path).read_text()) == now + expected
+
+
+def test_concurrent_pause_writes_keep_the_latest_deadline(tmp_path: Path):
+    now = int(time.time())
+    deadlines = [now + offset for offset in (900, 90, 600, 300, 120, 180)]
+    with ThreadPoolExecutor(max_workers=len(deadlines)) as pool:
+        results = list(
+            pool.map(lambda deadline: _sh(tmp_path, f"session_pause_write {deadline}"), deadlines)
+        )
+    assert all(result.returncode == 0 for result in results)
+    assert int(_pause_file(tmp_path).read_text()) == max(deadlines)
+
+
 def test_passed_pause_reads_inactive_and_clears_the_file(tmp_path: Path):
     _pause_file(tmp_path).write_text("1\n")
     r = _sh(tmp_path, "session_pause_active")
@@ -398,6 +441,7 @@ def _poll_setup(tmp_path: Path) -> tuple[Path, Path, Path]:
         DAEMON / "poll.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
+        DAEMON / "session_pause.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         (daemon / script.name).write_bytes(script.read_bytes())
@@ -454,3 +498,52 @@ def test_poll_resumes_and_clears_the_file_once_the_pause_passes(tmp_path: Path):
     assert "session limit pause active" not in r.stderr
     assert not _pause_file(state).exists()
     assert (tmp_path / "gh.calls").exists()
+
+
+@pytest.mark.parametrize(
+    ("harness", "stderr", "paused"),
+    [
+        ("agy", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', True),
+        ("agy", 'AGY_ERROR: {"error_code":503,"short_error":"Resets in 45m."}', False),
+        ("agy", 'agy result: AGY_ERROR: {"error_code":429}', False),
+        ("codex", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', False),
+        ("claude", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', False),
+    ],
+)
+def test_live_poll_honors_only_native_agy_quota(tmp_path, harness, stderr, paused):
+    daemon, bindir, state = _poll_setup(tmp_path)
+    raw = tmp_path / "finder"
+    before = int(time.time())
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+set -euo pipefail
+source "$1"
+fake_agent() { printf '%s\n' "$5" >"$3.stderr"; return 9; }
+run_agent_agy() { fake_agent "$1" "$2" "$3" "$4" "$diagnostic"; }
+run_agent_claude() { run_agent_agy "$@"; }
+run_agent_codex() { run_agent_agy "$@"; }
+REVIEW_HARNESS="$2" diagnostic="$3"
+run_agent read-only 30 prompt "$4" code
+""",
+            "test",
+            str(LIB),
+            harness,
+            stderr,
+            str(raw),
+        ],
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(state)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 9, result.stderr
+    assert raw.with_suffix(".quota").exists() == paused
+    assert _pause_file(state).exists() == paused
+    if paused:
+        assert before + 2760 <= int(_pause_file(state).read_text()) <= int(time.time()) + 2760
+    poll = _poll(daemon, bindir, state)
+    assert poll.returncode == 0, poll.stderr
+    assert ("session limit pause active" in poll.stderr) == paused
+    assert (tmp_path / "gh.calls").exists() != paused

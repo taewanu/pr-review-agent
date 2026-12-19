@@ -144,6 +144,8 @@ bash daemon/run.sh
 - **Dry-run results:** open the PR in the dashboard or look for `Dry-run results:` in the log. The folder is `~/.pr-review-agent/dry-run-results/<owner>/<repo>/<PR>/<head SHA>/latest` (use `PR_REVIEW_STATE_DIR` to override `~/.pr-review-agent`). It holds `.pr-review-findings.json` and, when there are findings, `.pr-review-payload.json`. A successful rerun replaces both files for that SHA; a failed rerun leaves the previous result in place. Single-PR dry runs still keep their checkout.
 - **Update:** stop it, run `git pull`, and start it again. A pull that changes only `daemon/poll.sh` or the review pipeline takes effect on the next polling cycle without a restart. `run.sh` starts `poll.sh` fresh each cycle.
 
+Dry-run results also include nonempty stderr files from failed Finders. If a review fails before publishing, available Finder stderr goes into the sibling `latest-failed` folder without replacing `latest`.
+
 One loop runs at a time. A second `run.sh` prints `another pr-review loop is already running` and exits.
 
 ## What a run looks like

@@ -130,6 +130,11 @@ url="${{@: -1}}"
 echo "start $n" >> "{events}"
 sleep {sleep}
 echo "end $n" >> "{events}"
+if [[ -f "{faildir}/pause_$n" ]]; then
+  source "$(dirname "$0")/lib.sh"
+  session_pause_write "$(($(date +%s) + 600))" >/dev/null
+  exit 1
+fi
 [[ -f "{faildir}/fail_${{n}}" ]] && exit 1
 exit 0
 """
@@ -148,6 +153,7 @@ def _run_poll(
     reviews_fail: set[int] | None = None,
     state_seed: dict[int, str] | None = None,
     review_fail: set[int] | None = None,
+    review_pause: int | None = None,
     opt_out_label: str = "no-ai-review",
     max_parallel: int = 1,
     review_sleep: float = 0,
@@ -167,6 +173,7 @@ def _run_poll(
         DAEMON / "run.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
+        DAEMON / "session_pause.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         shutil.copy(script, daemon / script.name)
@@ -196,6 +203,8 @@ def _run_poll(
     faildir.mkdir()
     for number in review_fail or set():
         (faildir / f"fail_{number}").write_text("")
+    if review_pause is not None:
+        (faildir / f"pause_{review_pause}").touch()
 
     _executable(bindir / "gh", _STUB_GH.format(data=data))
     _executable(
@@ -393,6 +402,14 @@ def test_parallel_dispatch_runs_up_to_the_cap(tmp_path):
     assert all(res.reviewed(n) for n in (1, 2, 3, 4))
     # Every PR's review still lands and advances its own state.
     assert all(res.state[n]["last_reviewed_sha"] == SHA_HEAD for n in (1, 2, 3, 4))
+
+
+def test_poll_stops_dispatching_when_an_active_review_sets_a_pause(tmp_path):
+    result = _run_poll(tmp_path, [_pr(1), _pr(2)], reviews={1: [], 2: []}, review_pause=1)
+    assert result.reviewed(1)
+    assert not result.reviewed(2)
+    assert not result.state
+    assert "session limit pause active" in result.stderr
 
 
 def test_parallel_dispatch_preserves_per_pr_scoping(tmp_path):

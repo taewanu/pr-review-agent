@@ -23,6 +23,7 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
   risk_check_model="$(resolve_risk_check_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
   if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$risk_check_model")"; then
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
+    stop_on_review_quota_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
   elif [[ "$model_risky" == true ]]; then
@@ -172,11 +173,11 @@ for role_i in "${!LENS_LABELS[@]}"; do
 done
 role_count="${#LENS_RAW_FILES[@]}"
 review_rc=0
-(
-  cd "$SCRATCH" || exit 1
-  run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}"
-) || review_rc=$?
-if ((review_rc != 0)); then stop_on_review_account_failure "${LENS_RAW_FILES[@]}"; fi
+PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}" || review_rc=$?
+if ((review_rc != 0)); then
+  stop_on_review_account_failure "${LENS_RAW_FILES[@]}"
+  stop_on_review_quota_failure "${LENS_RAW_FILES[@]}"
+fi
 
 # Preserve only accounting sidecars from the Intent finder in the clone.
 if [[ -n "$INTENT_DIR" ]]; then

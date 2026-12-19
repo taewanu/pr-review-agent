@@ -48,6 +48,7 @@ def format_stream(
     tokens_out: Path,
     clock=time.monotonic,
     *,
+    stderr_out: Path | None = None,
     usage_out: Path | None = None,
 ) -> int:
     """Exits 1 when the run ends in any status but SUCCESS, so a failure surfaces
@@ -94,7 +95,12 @@ def format_stream(
     )
     write_usage(usage_out, [counters], tool_calls)
     if result.get("status") != "SUCCESS":
-        emit(f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}", prefix)
+        status = " ".join(str(result.get("status")).split())
+        diagnostic = f"{status}: {' '.join(str(result.get('error', '')).split())}"
+        emit(diagnostic, prefix)
+        if stderr_out is not None:
+            with stderr_out.open("a") as stream:
+                stream.write(f"\nagy result: {diagnostic}\n")
         return 1
     raw_out.write_text(str(result.get("response") or ""))
     tokens = counters.get("input_tokens", 0) + counters.get("output_tokens", 0)
@@ -112,6 +118,7 @@ def main() -> int:
     fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
     fmt_p.add_argument("--raw-out", type=Path, required=True)
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
+    fmt_p.add_argument("--stderr-out", type=Path)
     fmt_p.add_argument("--usage-out", type=Path)
     args = parser.parse_args()
     return format_stream(
@@ -119,6 +126,7 @@ def main() -> int:
         args.prefix,
         args.raw_out,
         args.tokens_out,
+        stderr_out=args.stderr_out,
         usage_out=args.usage_out,
     )
 

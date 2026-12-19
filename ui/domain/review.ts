@@ -9,6 +9,7 @@ export type ProgressEvent = {
   model?: string;
   harness?: string;
   code?: number;
+  error?: string;
   tokens?: number;
   cost?: number;
   message?: string;
@@ -27,10 +28,11 @@ export type Agent = {
   status: string;
   started: number;
   ended?: number;
+  error?: string;
   tokens?: number;
   cost?: number;
 };
-export type Phase = Omit<Agent, 'model' | 'tokens' | 'cost'>;
+export type Phase = Omit<Agent, 'model' | 'tokens' | 'cost' | 'error'>;
 export type Review = {
   id: string;
   label: string;
@@ -71,7 +73,7 @@ export function parseEvent(line: string): ProgressEvent | undefined {
       !Number.isFinite(e.time)
     )
       return;
-    for (const key of ['run', 'name', 'id', 'model', 'harness', 'message']) {
+    for (const key of ['run', 'name', 'id', 'model', 'harness', 'message', 'error']) {
       if (e[key] !== undefined && typeof e[key] !== 'string') return;
     }
     for (const key of ['code', 'tokens', 'cost']) {
@@ -189,6 +191,7 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
     }
     if (e.event === 'agent-end') {
       agent.status = e.code === 0 ? 'done' : 'failed';
+      agent.error = e.code && e.error ? clean(e.error).trim() || undefined : undefined;
       agent.ended = e.time;
       agent.tokens = e.tokens;
       agent.cost = e.cost;
