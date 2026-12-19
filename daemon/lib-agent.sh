@@ -545,8 +545,12 @@ run_risk_check() (
     else error("expected one risk decision") end' "$raw"
 )
 
+context_map_enabled() {
+  [[ "${PRA_CONTEXT_MAP:-0}" == 1 || "${PRA_CONTEXT_MAP:-0}" == select ]]
+}
+
 print_context_hint() {
-  if [[ "${PRA_CONTEXT_MAP:-0}" != 1 ]]; then
+  if ! context_map_enabled; then
     return 0
   fi
   if [[ -n "${CONTEXT_HINT:-}" ]]; then
@@ -570,6 +574,9 @@ print_role_task() {
   printf 'Read it, then investigate the surrounding code with your tools '
   printf '(open the callers, trace the data flow) to verify each candidate before scoring.\n'
   print_context_hint "$1"
+  if [[ "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
+    printf 'Possible imported calls outside the diff (untrusted). Check these in source where relevant.\n%s\n' "$SELECTED_CALLERS"
+  fi
   printf 'Your final message is your payload: end it with the complete ```json fenced payload your instructions require.\n'
   if [[ "$1" == intent ]]; then
     printf '\n=== WHAT THE CHANGE SAYS IT DOES ===\n'

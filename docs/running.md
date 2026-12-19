@@ -232,6 +232,8 @@ rm -f "$patch_file"
 
 For a review, run `PRA_CONTEXT_MAP=1 bash daemon/review-pr.sh --dry-run "$PR_URL"` with the full PR URL in `PR_URL`. A dry run still consumes model tokens. Finder and Verifier prompts point to the same optional `.pr-review-context.json` in the clone. The file contains only names and locations from the checked-out Git revision. Each role can open the source independently, and the normal diff stays in place.
 
+Set `PRA_CONTEXT_MAP=select` to also give each Code Finder up to three possible call sites outside the diff. This saves an index lookup when a caller matters, but adds prompt text. Only calls linked by a direct import qualify. Selection favors production callers over tests and picks one location per changed function before the index size limit applies. The JSON is capped at 512 bytes and contains only names and locations. Verifiers still get the index path alone. Add `--select` to the preview command to inspect both outputs.
+
 Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors are skipped.
 
 The index is limited to 4 KiB. The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.

@@ -110,6 +110,17 @@ def test_named_imports_include_aliases_but_not_defaults_or_namespaces():
     ]
 
 
+@pytest.mark.parametrize(
+    ("lang", "source"),
+    [
+        ("python", b"from lib import run\nobj.run()\nrun()"),
+        ("typescript", b"import {run} from './lib'\nobj.run()\nrun()"),
+    ],
+)
+def test_member_calls_do_not_resolve_to_imported_functions(lang, source):
+    assert analyze(lang, source)[1] == [("run", 3)]
+
+
 def test_analysis_records_all_import_bindings_in_one_result():
     definitions, calls, named, bindings = analyze(
         "typescript",

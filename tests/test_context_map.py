@@ -71,6 +71,7 @@ def test_changed_function_links_to_calls_tests_and_callees_without_source(tmp_pa
         }
     ]
     assert "private_marker" not in result
+    assert json.loads(cm.build_map(tmp_path, patch, select=True))["selected"] == []
 
 
 def test_only_regular_tracked_head_blobs_are_eligible(tmp_path):
@@ -309,6 +310,43 @@ def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
     assert 0 < len(json.loads(result)) < 80
 
 
+def test_selection_prioritizes_imported_callers_outside_diff_before_map_truncation(
+    tmp_path, monkeypatch
+):
+    commit(
+        tmp_path,
+        {
+            "api.ts": "".join(f"export function run{i}() {{}}\n" for i in range(6)),
+            "loose.ts": "run0()\n",
+            "tests/api.ts": "import {run1} from '../api'\nrun1()\n",
+            "client.ts": "import {run2 as call, run3, run4, run5} from './api'\n"
+            "call()\ncall()\nrun3()\nrun3()\nrun4()\nrun5()\n",
+        },
+    )
+    patch = diff("api.ts", 1).replace("+1 @@", "+1,6 @@") + "+more\n" * 5
+    patch += diff("client.ts", 2).replace("+2 @@", "+2,2 @@") + " call()\n"
+    monkeypatch.setattr(cm, "MAX_MAP_BYTES", 100)
+    result = json.loads(cm.build_map(tmp_path, patch, select=True))
+    assert result["map"] == json.loads(cm.build_map(tmp_path, patch))
+    assert result["selected"] == [
+        {"symbol": f"run{i}", "at": f"api.ts:{i + 1}", "caller": f"client.ts:{line}"}
+        for i, line in [(3, 4), (4, 6), (5, 7)]
+    ]
+
+
+def test_selection_skips_oversized_links_and_repeated_locations(monkeypatch):
+    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", 140)
+    selected = cm._select_callers(
+        [
+            (False, "api.py:1", "a", "x" * 120, 1),
+            (True, "api.py:2", "b", "test.py", 2),
+            (True, "api.py:3", "c", "test.py", 2),
+        ],
+        "",
+    )
+    assert selected == [{"symbol": "b", "at": "api.py:2", "test": "test.py:2"}]
+
+
 @pytest.mark.parametrize(
     ("dry", "flag", "has_repo", "expected"),
     [
@@ -317,6 +355,9 @@ def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
         (True, "0", True, False),
         (True, "1", False, False),
         (True, "1", True, True),
+        (True, "select", True, True),
+        (False, "select", True, True),
+        (True, "select", False, False),
     ],
 )
 def test_only_opted_in_reviews_share_locations_when_available(
@@ -331,7 +372,7 @@ def test_only_opted_in_reviews_share_locations_when_available(
             tmp_path,
             {
                 "src/main.py": "\n" * 40 + "def refresh(row):\n    show(row)\n",
-                "caller.py": "refresh(row)\n",
+                "caller.py": "from src.main import refresh as update\nupdate('private value')\n",
             },
         )
     result = _run_review(tmp_path, "codex", "council", dry_run=dry)
@@ -341,8 +382,10 @@ def test_only_opted_in_reviews_share_locations_when_available(
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
         assert (name in text) is expected
-        assert "caller.py" not in text
+        show = flag == "select" and expected and prompt == "finder-input"
+        assert ("caller.py:2" in text) is show
+        assert "private value" not in text
     if expected:
         assert json.loads((tmp_path / name).read_text()) == [
-            {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:1"]}
+            {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:2"]}
         ]
