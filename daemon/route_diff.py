@@ -34,8 +34,6 @@ PROSE_SUFFIXES = (".md", ".rst", ".adoc")
 BEHAVIOUR_NAMES = ("CLAUDE.md", "AGENTS.md")
 BEHAVIOUR_DIRS = (".claude",)
 
-CODE_FINDER_MODEL_COUNTS = {"tidying": 1, "behavior_change": 2, "mixed": 2}
-
 RISKY_PATH_WORDS = frozenset(
     {
         "acl",
@@ -250,7 +248,7 @@ def route_pr(
         "risky_paths": risky_paths,
         "semgrep_findings": semgrep_findings or [],
         "model_risky": model_risky,
-        "code_finder_models": CODE_FINDER_MODEL_COUNTS[pr_kind],
+        "code_finder_models": 2 if risky else 1,
         "run_intent_finder": has_intent_input(body, linked_issue_count),
         "run_security_finder": risky,
     }
@@ -260,6 +258,7 @@ def _route_cli(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="route_diff.py route")
     parser.add_argument("diff_file", type=Path)
     parser.add_argument("--meta-stdin", action="store_true")
+    parser.add_argument("--model-risky", action="store_true")
     parser.add_argument("--repo-dir", type=Path)
     parser.add_argument(
         "--semgrep-config", default=os.environ.get("SEMGREP_CONFIG") or DEFAULT_SEMGREP_CONFIG
@@ -283,6 +282,7 @@ def _route_cli(argv: list[str]) -> int:
         text,
         body if isinstance(body, str) else "",
         len(issues) if isinstance(issues, list) else 0,
+        model_risky=args.model_risky,
         repo_dir=args.repo_dir,
         semgrep_config=args.semgrep_config,
     )
