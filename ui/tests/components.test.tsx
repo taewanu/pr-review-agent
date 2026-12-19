@@ -10,6 +10,7 @@ import { Home } from '../screens/home.js';
 import { Dashboard, DashboardView } from '../screens/dashboard.js';
 import { ReviewRail } from '../screens/review-rail.js';
 import { diagramRows } from '../screens/workflow-diagram.js';
+import { buildWorkflowDiagram } from '../domain/workflow-diagram.js';
 import { workflowSteps, liveWorkflow, defaultSettings } from '../domain/workflow.js';
 import { concurrentDemoFrames, demoEvents, demoIntervalMs } from '../domain/demo.js';
 import { emptyState, parseEvent, reduceEvent, type ProgressEvent } from '../domain/review.js';
@@ -459,7 +460,7 @@ test('diagram connects each Verifier to its own branch at wide and narrow sizes'
     const app = await mount(<Text />);
     await act(async () => {
       Object.defineProperty(app.stdout, 'columns', { value: columns, configurable: true });
-      app.rerender(<>{diagramRows(workflow, columns, 10)}</>);
+      app.rerender(<>{diagramRows(buildWorkflowDiagram(workflow, columns, 10))}</>);
     });
     const frame = app.lastFrame() ?? '';
     assert.match(frame, /Risk Check/);
@@ -496,7 +497,7 @@ test('overview opens the selected PR diagram and Escape returns without stopping
   frame = app.lastFrame() ?? '';
   assert.match(frame, /example\/web#108\s+·\s+running/);
   assert.match(frame, /Workflow · diagram/);
-  assert.match(frame, /← .*payments#42.*web#108.*platform#7.* →/);
+  assert.match(frame, /‹ .*payments#42.*web#108.*platform#7.* ›/);
   await press(app, '\x1b[C');
   assert.match(app.lastFrame() ?? '', /example\/platform#7\s+·\s+running/);
   await press(app, '\x1b[C');
@@ -585,38 +586,116 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
   for (const columns of [14, 34, 58, 78, 98]) {
     for (let index = 0; index < reviews.length; index++) {
       await renderAt(columns, index);
-      const line = stripVTControlCharacters(app.lastFrame() ?? '');
-      assert.match(line, /^←.* →$/);
-      assert.ok(line.length <= columns, line);
-      const prs = [...line.matchAll(/#(\d+)/g)].map((match) => Number(match[1]) - 100);
-      assert.ok(prs.includes(index), line);
+      const lines = stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+      const arrows = lines.find((line) => line.includes('‹')) ?? '';
+      assert.match(arrows, /^‹.* ›$/);
+      assert.ok(
+        lines.every((line) => line.length <= columns),
+        lines.join('\n'),
+      );
+      const prs = [...lines.join('\n').matchAll(/#(\d+)/g)].map((match) => Number(match[1]) - 100);
+      assert.ok(prs.includes(index), lines.join('\n'));
       if (columns >= 34) {
         const before = prs[0];
         const after = reviews.length - 1 - prs[prs.length - 1];
-        if (before) assert.ok(line.startsWith(`← +${before} `), line);
-        if (after) assert.ok(line.endsWith(` +${after} →`), line);
+        if (before) assert.ok(arrows.startsWith(`‹ +${before} `), arrows);
+        if (after) assert.ok(arrows.endsWith(` +${after} ›`), arrows);
       }
     }
   }
-  for (const index of [0, 1, 2]) {
-    await renderAt(116, index, demos.reviews);
-    assert.equal(
-      stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 · Finders · 46% │ ● web#108 · Preparing next step · 42% │ ● platform#7 · Checkout PR commit · 21% →',
+});
+
+test('review rail labels and column positions stay fixed as workflows progress', async () => {
+  const frames = concurrentDemoFrames(0);
+  const reviewsAt = frames
+    .map(
+      (_, i) =>
+        frames
+          .slice(0, i + 1)
+          .flat()
+          .reduce(reduceEvent, emptyState()).reviews,
+    )
+    .filter((reviews) => reviews.length === 3);
+  for (const columns of [34, 45, 58, 78, 116]) {
+    const steps = workflowSteps(defaultSettings);
+    const view = (reviews: (typeof reviewsAt)[number]) => (
+      <ReviewRail reviews={reviews} index={1} columns={columns} steps={steps} />
     );
+    const initial = reviewsAt[0].map((review) => ({ ...review, agents: [], phases: [] }));
+    const app = await mount(view(initial));
+    const snapshot = () => stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+    const [labels] = snapshot();
+    const normalize = (line: string) => line.replace(/[ 0-9]{3}%/g, 'xxxx');
+    const percentages = new Set<string>();
+    for (const reviews of [initial, ...reviewsAt]) {
+      await act(async () => app.rerender(view(reviews)));
+      const [line, ...rest] = snapshot();
+      assert.equal(rest.length, 0);
+      assert.equal(normalize(line), normalize(labels), `${columns} cols: ${line}`);
+      for (const percent of line.matchAll(/[ 0-9]{3}%/g)) percentages.add(percent[0]);
+    }
+    assert.ok(percentages.has('  0%'));
+    assert.ok(percentages.has('100%'));
   }
-  for (const columns of [78, 58]) {
-    await renderAt(columns, 1, demos.reviews);
-    assert.equal(
-      stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 46% │ ● web#108 42% │ ● platform#7 21% →',
-    );
-  }
-  await renderAt(49, 1, demos.reviews);
-  assert.equal(
-    stripVTControlCharacters(app.lastFrame() ?? ''),
-    '← ● #42 46% │ ● #108 42% │ ● #7 21% →',
-  );
+});
+
+test('workflow shows the full diagram when it fits and scrolls by whole groups otherwise', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  const resize = async (rows: number) => {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: 118, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+  };
+  await resize(52);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–20\/20/);
+  assert.match(frame(), /Publish/);
+  await resize(40);
+  assert.match(frame(), /Workflow · diagram · ↑↓ scroll · 1–20\/20/);
+  assert.match(frame(), /Publish/);
+  await resize(34);
+  assert.match(frame(), /‹ .*payments#42.*web#108.*platform#7.* ›/);
+  const top = frame();
+  assert.match(top, /↓ \d+ more · ↑↓ scroll/);
+  assert.doesNotMatch(top, /Verifier · code/);
+  await press(app, '\x1b[B');
+  assert.doesNotMatch(frame(), /Prep\s+✓ Access/);
+  await press(app, '\x1b[A');
+  assert.equal(frame(), top);
+  for (let i = 0; i < 8; i++) await press(app, '\x1b[B');
+  assert.match(frame(), /Verifier · code/);
+  assert.match(frame(), /Publish/);
+  assert.match(frame(), /↑ \d+ above · ↑↓ scroll/);
+});
+
+test('a narrow terminal uses one rail row', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  const resize = async (columns: number) => {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: columns, configurable: true },
+        rows: { value: 52, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+  };
+  await resize(35);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
+  await resize(30);
+  assert.match(frame(), /‹ .*#108.* ›\n╭/);
+  assert.match(frame(), /Publish/);
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {
