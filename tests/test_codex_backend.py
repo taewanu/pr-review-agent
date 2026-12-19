@@ -419,6 +419,65 @@ def test_paths_under_the_clone_print_relative_to_it(base):
     assert result.stderr == "→ Shell sed -n 1,9p src/a.py\nRead src/a.py · no finding\n"
 
 
+def test_formatter_writes_structured_usage(base):
+    events = base / "events.ndjson"
+    events.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {"type": "command_execution", "command": "secret"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "turn.completed",
+                        "usage": {
+                            "input_tokens": 100,
+                            "cached_input_tokens": 40,
+                            "cache_write_input_tokens": 5,
+                            "output_tokens": 7,
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    usage = base / "usage.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(DAEMON / "codex_exec.py"),
+            "format",
+            "--events",
+            str(events),
+            "--while-pid",
+            str(2**22 + 1),
+            "--tokens-out",
+            str(base / "tokens"),
+            "--usage-out",
+            str(usage),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(usage.read_text()) == {
+        "tool_calls": 1,
+        "usage": [
+            {
+                "input_tokens": 100,
+                "output_tokens": 7,
+                "cache_read_input_tokens": 40,
+                "cache_write_input_tokens": 5,
+            }
+        ],
+    }
+    assert "secret" not in usage.read_text()
+
+
 def test_error_exit_surfaces_with_empty_output(base):
     result, raw = _run_agent(base, env={"FAKE_CODEX_FAIL_ON": "", "FAKE_CODEX_RC": "1"})
     assert result.returncode == 1

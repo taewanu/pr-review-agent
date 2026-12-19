@@ -279,15 +279,15 @@ def test_a_pure_rename_between_prose_names_stays_prose():
 
 
 @pytest.mark.parametrize(
-    ("paths", "kind", "model_count"),
+    ("paths", "kind"),
     [
-        (("README.md",), "tidying", 1),
-        (("main.py",), "behavior_change", 2),
-        (("README.md", "main.py"), "mixed", 2),
-        ((), "behavior_change", 2),
+        (("README.md",), "tidying"),
+        (("main.py",), "behavior_change"),
+        (("README.md", "main.py"), "mixed"),
+        ((), "behavior_change"),
     ],
 )
-def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_count):
+def test_only_risk_requests_a_second_code_finder(paths, kind):
     diff = _diff(*paths)
     assert route_diff.classify_pr_kind(diff) == kind
     assert route_diff.route_pr(diff) == {
@@ -296,7 +296,7 @@ def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_cou
         "risky_paths": [],
         "semgrep_findings": [],
         "model_risky": False,
-        "code_finder_models": model_count,
+        "code_finder_models": 1,
         "run_intent_finder": False,
         "run_security_finder": False,
     }
@@ -304,7 +304,7 @@ def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_cou
         result = route_diff.route_pr(diff, model_risky=True)
         assert result["risky"] is True
         assert result["model_risky"] is True
-        assert result["code_finder_models"] == model_count
+        assert result["code_finder_models"] == 2
         assert result["run_security_finder"] is True
 
 
@@ -353,7 +353,7 @@ def test_tokens_alone_do_not_route_to_security_finder():
     assert result["run_security_finder"] is False
 
 
-def test_semgrep_findings_route_to_security_finder_without_adding_models():
+def test_semgrep_findings_request_security_and_a_second_code_finder():
     findings = ["some.security.rule"]
     result = route_diff.route_pr(_diff("main.py"), semgrep_findings=findings)
     assert result["risky"] is True
