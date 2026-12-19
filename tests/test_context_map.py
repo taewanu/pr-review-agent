@@ -270,6 +270,23 @@ def test_directory_imports_resolve_through_the_index_module(tmp_path):
     ]
 
 
+def test_package_entry_blocks_implicit_index_but_keeps_explicit_imports(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "lib/package.json": '{"main":"./entry.js"}',
+            "lib/entry.js": "export function work() {}\n",
+            "lib/index.ts": "export function work() {}\n",
+            "lib/view.ts": "import {work} from '.'\nwork()\n",
+            "page.ts": "import {work} from './lib'\nwork()\n",
+            "explicit.ts": "import {work} from './lib/index'\nwork()\n",
+        },
+    )
+    assert json.loads(cm.build_map(tmp_path, diff("lib/index.ts", 1))) == [
+        {"symbol": "work", "at": "lib/index.ts:1", "callers": ["explicit.ts:2"]}
+    ]
+
+
 def test_oversized_tree_is_rejected_before_reading_blobs(tmp_path, monkeypatch):
     commit(tmp_path, {"lib.py": "def work(): pass\n"})
     monkeypatch.setattr(cm, "MAX_TREE_BYTES", 10)

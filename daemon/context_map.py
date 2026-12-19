@@ -26,7 +26,7 @@ def _family(lang):
     return "typescript" if lang == "tsx" else lang
 
 
-def _sources(repo: Path, changed: dict, revision: str):
+def _source_tree(repo: Path, changed: dict, revision: str):
     # Ask Git for committed regular blobs only. A checkout may contain symlinks or role outputs.
     git = ["git", "-C", str(repo)]
     with subprocess.Popen([*git, "ls-tree", "-rlz", revision], stdout=subprocess.PIPE) as proc:
@@ -38,11 +38,15 @@ def _sources(repo: Path, changed: dict, revision: str):
             raise ValueError("cannot list tree")
     families = {_family(language(path)) for path in changed}
     files = []
+    paths = set()
     for item in tree.split(b"\0"):
-        if not item.startswith((b"100644 ", b"100755 ")):
+        if not item:
             continue
         meta, raw = item.split(b"\t", 1)
         path = raw.decode("utf-8", "replace")
+        paths.add(path)
+        if not item.startswith((b"100644 ", b"100755 ")):
+            continue
         lang = language(path)
         if (
             _family(lang) not in families
@@ -67,10 +71,13 @@ def _sources(repo: Path, changed: dict, revision: str):
         if size <= remaining:
             selected.append((path, lang, oid))
             remaining -= size
-    if not selected or selected[0][0] not in changed:
-        return
+    return paths, selected
+
+
+def _sources(repo, selected):
     data = subprocess.check_output(
-        [*git, "cat-file", "--batch"], input=b"".join(oid + b"\n" for _, _, oid in selected)
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        input=b"".join(oid + b"\n" for _, _, oid in selected),
     )
     stream = BytesIO(data)
     for path, lang, _ in selected:
@@ -107,17 +114,17 @@ def _module_path(source_path, lang, module, paths):
             return None
         suffixes = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
         stem, suffix = posixpath.splitext(base)
-        if module in {".", ".."} or module.endswith("/"):
-            candidates = [
-                posixpath.normpath(posixpath.join(base, "index" + ext)) for ext in suffixes
-            ]
-        elif suffix in suffixes:
+        directory = module in {".", ".."} or module.endswith("/")
+        if not directory and suffix in suffixes:
             candidates = [base]
             if suffix == ".js":
                 candidates.extend((stem + ".ts", stem + ".tsx"))
         else:
-            candidates = [base + ext for ext in suffixes]
-            candidates.extend(posixpath.join(base, "index" + ext) for ext in suffixes)
+            candidates = [] if directory else [base + ext for ext in suffixes]
+            folder = "" if base == "." else base
+            # A package manifest can redirect the entry point away from index.
+            if posixpath.join(folder, "package.json") not in paths:
+                candidates.extend(posixpath.join(folder, "index" + ext) for ext in suffixes)
     else:
         dots = len(module) - len(module.lstrip("."))
         folder = posixpath.dirname(source_path)
@@ -150,12 +157,13 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
     if not changed:
         return ""
 
+    paths, selected = _source_tree(repo, changed, revision)
+    if not selected or selected[0][0] not in changed:
+        return ""
     parsed = []
-    paths = set()
-    for path, lang, source in _sources(repo, changed, revision):
+    for path, lang, source in _sources(repo, selected):
         functions, calls, file_imports, imported_bindings = analyze(lang, source)
         parsed.append((path, lang, functions, calls, file_imports, imported_bindings))
-        paths.add(path)
 
     definitions = defaultdict(list)
     definitions_by_path = defaultdict(list)
