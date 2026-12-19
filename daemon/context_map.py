@@ -274,11 +274,10 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
         if used + len(encoded) + bool(records) <= MAX_MAP_BYTES:
             used += len(encoded) + bool(records)
             records.append(record)
-    if not records:
+    links = _select_callers(direct_callers, diff) if direct_callers else []
+    if not records and not links:
         return ""
-    output = (
-        {"map": records, "selected": _select_callers(direct_callers, diff)} if select else records
-    )
+    output = {"map": records, "selected": links} if select else records
     return json.dumps(output, separators=(",", ":")) + "\n"
 
 

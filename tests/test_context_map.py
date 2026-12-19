@@ -334,6 +334,29 @@ def test_selection_prioritizes_imported_callers_outside_diff_before_map_truncati
     ]
 
 
+def test_code_finder_keeps_short_link_when_no_index_record_fits(tmp_path, monkeypatch):
+    from test_review_check_outcome import _run_review
+
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
+    monkeypatch.setenv("PRA_CONTEXT_MAP", "select")
+    caller = "from src.main import refresh\nrefresh(1)\n"
+    # Six long paths fit the scan's path limit but exceed the index budget after JSON escaping.
+    long_name = "\U00010300" * 56
+    files = {
+        f"{prefix}{letter}{long_name}.py": caller for prefix in ("", "tests/") for letter in "abc"
+    }
+    files["src/main.py"] = "\n" * 40 + "def refresh(row):\n    show(row)\n"
+    files["short.py"] = caller
+    commit(tmp_path, files)
+    result = _run_review(tmp_path, "codex", "council", dry_run=True)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / ".pr-review-context.json").exists()
+    for prompt in ("finder-input", "verifier-input"):
+        text = (tmp_path / prompt).read_text()
+        assert ".pr-review-context.json" not in text
+        assert ("short.py:2" in text) is (prompt == "finder-input")
+
+
 def test_selection_skips_oversized_links_and_repeated_locations(monkeypatch):
     monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", 140)
     selected = cm._select_callers(
