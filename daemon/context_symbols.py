@@ -78,7 +78,7 @@ def analyze(lang: str, source: bytes):
         return bisect_left(newlines, offset) + 1
 
     definitions: list[Definition] = []
-    calls: list[tuple[str, int]] = []
+    calls = []
     found_imports: list[tuple[str, str, str]] = []
     imported_bindings = set()
     for node in _walk(root):
@@ -160,11 +160,13 @@ def analyze(lang: str, source: bytes):
             definitions.append(Definition(name, start, line(node.end_byte - 1), selection_start))
 
         call_name = None
+        member = False
         if lang == "python" and node.type == "call":
             function = node.child_by_field_name("function")
             if function is not None and function.type == "identifier":
                 call_name = function.text.decode("utf-8", "replace")
             elif function is not None and function.type == "attribute":
+                member = True
                 call_name = _name(function, "attribute", {"identifier"})
         elif lang == "tsx" and node.type in {"jsx_opening_element", "jsx_self_closing_element"}:
             component = _name(node, "name", {"identifier"})
@@ -175,6 +177,7 @@ def analyze(lang: str, source: bytes):
             if function is not None and function.type == "identifier":
                 call_name = function.text.decode("utf-8", "replace")
             elif function is not None and function.type == "member_expression":
+                member = True
                 call_name = _name(
                     function,
                     "property",
@@ -187,5 +190,9 @@ def analyze(lang: str, source: bytes):
                 if child is not None and child.type == "word":
                     call_name = child.text.decode("utf-8", "replace")
         if call_name:
-            calls.append((call_name, line(node.start_byte)))
-    return definitions, calls, found_imports, imported_bindings
+            calls.append((call_name, line(node.start_byte), member))
+    # A method cannot reference a same-named import through its receiver.
+    references = [
+        (name, row) for name, row, member in calls if not member or name not in imported_bindings
+    ]
+    return definitions, references, found_imports, imported_bindings

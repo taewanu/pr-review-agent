@@ -71,6 +71,7 @@ def test_changed_function_links_to_calls_tests_and_callees_without_source(tmp_pa
         }
     ]
     assert "private_marker" not in result
+    assert json.loads(cm.build_map(tmp_path, patch, select=True))["selected"] == {}
 
 
 def test_only_regular_tracked_head_blobs_are_eligible(tmp_path):
@@ -309,6 +310,94 @@ def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
     assert 0 < len(json.loads(result)) < 80
 
 
+def test_selection_prioritizes_imported_callers_outside_diff_before_map_truncation(
+    tmp_path, monkeypatch
+):
+    commit(
+        tmp_path,
+        {
+            "api.ts": "".join(f"export function run{i}() {{}}\n" for i in range(6)),
+            "loose.ts": "run0()\n",
+            "tests/api.ts": "import {run1} from '../api'\nrun1()\n",
+            "client.ts": "import {run2 as call, run3, run4, run5} from './api'\n"
+            "call()\ncall()\nrun3()\nrun3()\nrun4()\nrun5()\n",
+        },
+    )
+    patch = diff("api.ts", 1).replace("+1 @@", "+1,6 @@") + "+more\n" * 5
+    patch += diff("client.ts", 2).replace("+2 @@", "+2,2 @@") + " call()\n"
+    monkeypatch.setattr(cm, "MAX_MAP_BYTES", 100)
+    result = json.loads(cm.build_map(tmp_path, patch, select=True))
+    assert result["map"] == json.loads(cm.build_map(tmp_path, patch))
+    assert result["selected"] == {
+        "caller": {
+            "client.ts": {
+                "4": ["run3", "api.ts:4"],
+                "6": ["run4", "api.ts:5"],
+                "7": ["run5", "api.ts:6"],
+            }
+        },
+        "test": {"tests/api.ts": {"2": ["run1", "api.ts:2"]}},
+    }
+
+
+def test_code_finder_keeps_short_link_when_no_index_record_fits(tmp_path, monkeypatch):
+    from test_review_check_outcome import _run_review
+
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
+    monkeypatch.setenv("PRA_CONTEXT_MAP", "select")
+    caller = "from src.main import refresh\nrefresh(1)\n"
+    # Six long paths fit the scan's path limit but exceed the index budget after JSON escaping.
+    long_name = "\U00010300" * 56
+    files = {
+        f"{prefix}{letter}{long_name}.py": caller for prefix in ("", "tests/") for letter in "abc"
+    }
+    files["src/main.py"] = "\n" * 40 + "def refresh(row):\n    show(row)\n"
+    files["short.py"] = caller
+    commit(tmp_path, files)
+    result = _run_review(tmp_path, "codex", "council", dry_run=True)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / ".pr-review-context.json").exists()
+    for prompt in ("finder-input", "verifier-input"):
+        text = (tmp_path / prompt).read_text()
+        assert ".pr-review-context.json" not in text
+        assert ('"short.py":{"2":["refresh","src/main.py:41"]}' in text) is (
+            prompt == "finder-input"
+        )
+
+
+def test_selection_skips_oversized_links_and_repeated_locations(monkeypatch):
+    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", 140)
+    selected = cm._select_callers(
+        [
+            (False, "api.py:1", "a", "x" * 120, 1),
+            (True, "api.py:2", "b", "test.py", 2),
+            (True, "api.py:3", "c", "test.py", 2),
+        ],
+        "",
+    )
+    assert selected == {"test": {"test.py": {2: ["b", "api.py:2"]}}}
+
+
+def test_rank_counts_distinct_changed_functions_outside_the_diff(monkeypatch):
+    links = [
+        (False, "api.py:1", "a", "a.py", 1),
+        (False, "api.py:1", "a", "a.py", 2),
+        (False, "api.py:2", "b", "a.py", 3),
+        (False, "api.py:1", "a", "shared.py", 2),
+        (False, "api.py:2", "b", "shared.py", 5),
+        (True, "api.py:3", "c", "test.py", 1),
+    ]
+    expected = {"caller": {"shared.py": {2: ["a", "api.py:1"], 5: ["b", "api.py:2"]}}}
+    budget = len(json.dumps(expected, separators=(",", ":")))
+    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", budget)
+    assert cm._select_callers(links, diff("a.py", 3)) == expected
+    assert cm._select_callers(links[::-1], diff("a.py", 3)) == expected
+    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", budget - 1)
+    assert cm._select_callers(links, diff("a.py", 3)) == {
+        "caller": {"shared.py": {2: ["a", "api.py:1"]}}
+    }
+
+
 @pytest.mark.parametrize(
     ("dry", "flag", "has_repo", "expected"),
     [
@@ -317,6 +406,9 @@ def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
         (True, "0", True, False),
         (True, "1", False, False),
         (True, "1", True, True),
+        (True, "select", True, True),
+        (False, "select", True, True),
+        (True, "select", False, False),
     ],
 )
 def test_only_opted_in_reviews_share_locations_when_available(
@@ -331,7 +423,7 @@ def test_only_opted_in_reviews_share_locations_when_available(
             tmp_path,
             {
                 "src/main.py": "\n" * 40 + "def refresh(row):\n    show(row)\n",
-                "caller.py": "refresh(row)\n",
+                "caller.py": "from src.main import refresh as update\nupdate('private value')\n",
             },
         )
     result = _run_review(tmp_path, "codex", "council", dry_run=dry)
@@ -341,8 +433,10 @@ def test_only_opted_in_reviews_share_locations_when_available(
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
         assert (name in text) is expected
-        assert "caller.py" not in text
+        show = flag == "select" and expected and prompt == "finder-input"
+        assert ('"caller.py":{"2":["refresh","src/main.py:41"]}' in text) is show
+        assert "private value" not in text
     if expected:
         assert json.loads((tmp_path / name).read_text()) == [
-            {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:1"]}
+            {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:2"]}
         ]

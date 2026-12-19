@@ -11,7 +11,7 @@ from collections import defaultdict
 from io import BytesIO
 from pathlib import Path
 
-from anchor_findings import change_positions
+from anchor_findings import Diff, change_positions
 from context_symbols import analyze, language
 
 MAX_FILE_BYTES = 256 * 1024
@@ -19,6 +19,7 @@ MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_FILES = 1000
 MAX_MAP_BYTES = 4096
+MAX_SELECTION_BYTES = 512
 TEST_PATH = re.compile(r"(^|/)(__tests__|tests?)/|(^|/)test_|[._](test|spec)\.", re.I)
 
 
@@ -149,7 +150,33 @@ def _module_path(source_path, lang, module, paths):
     return matches[0] if len(matches) == 1 else None
 
 
-def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
+def _select_callers(candidates, diff):
+    visible = {(path, line) for path, lines in Diff.parse(diff).lines.items() for line, _ in lines}
+    eligible = [link for link in candidates if link[-2:] not in visible]
+    functions = defaultdict(set)
+    for _, at, name, path, _ in eligible:
+        functions[path].add((at, name))
+
+    def rank(link):
+        is_test, at, name, path, line = link
+        return is_test, -len(functions[path]), len(path), path, line, at, name
+
+    selected = {}
+    symbols = set()
+    for is_test, at, name, path, line in sorted(eligible, key=rank):
+        kind = "test" if is_test else "caller"
+        group = selected.get(kind, {})
+        lines = group.get(path, {})
+        if (at, name) in symbols or line in lines:
+            continue
+        trial = {**selected, kind: {**group, path: {**lines, line: [name, at]}}}
+        if len(json.dumps(trial, separators=(",", ":"))) <= MAX_SELECTION_BYTES:
+            selected = trial
+            symbols.add((at, name))
+    return selected
+
+
+def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) -> str:
     changed = defaultdict(set)
     for path, line in change_positions(diff):
         if language(path):
@@ -205,6 +232,7 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
                 touched.append((family, path, function, outgoing[function]))
 
     records = []
+    direct_callers = []
     used = 3  # brackets and trailing newline
     for family, source_path, function, targets in touched:
         name = function.name
@@ -213,6 +241,12 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
             continue
         callers, tests = [], []
         candidates = list(references[family, name, source_path])
+        if select:
+            direct_callers.extend(
+                (bool(TEST_PATH.search(path)), locations[0], name, path, line)
+                for path, line in candidates
+                if path != source_path
+            )
         if len(definitions[family, name]) == 1:
             candidates += references[family, name, None]
         for path, line in candidates:
@@ -243,20 +277,28 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
             "tests": tests,
             "callees": callees,
         }
-        encoded = json.dumps({k: v for k, v in record.items() if v}, separators=(",", ":"))
+        record = {k: v for k, v in record.items() if v}
+        encoded = json.dumps(record, separators=(",", ":"))
         if used + len(encoded) + bool(records) <= MAX_MAP_BYTES:
             used += len(encoded) + bool(records)
-            records.append(encoded)
-    return "[" + ",".join(records) + "]\n" if records else ""
+            records.append(record)
+    links = _select_callers(direct_callers, diff) if direct_callers else {}
+    if not records and not links:
+        return ""
+    output = {"map": records, "selected": links} if select else records
+    return json.dumps(output, separators=(",", ":")) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path)
     parser.add_argument("diff", type=Path)
+    parser.add_argument(
+        "--select", action="store_true", help="also select imported callers outside the diff"
+    )
     args = parser.parse_args()
     try:
-        output = build_map(args.repo, args.diff.read_text(errors="replace"))
+        output = build_map(args.repo, args.diff.read_text(errors="replace"), select=args.select)
     except (ImportError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Context map unavailable ({type(exc).__name__})", file=sys.stderr)
         return 1
