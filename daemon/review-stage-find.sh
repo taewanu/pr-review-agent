@@ -6,6 +6,9 @@ python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
 semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
 route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
+if [[ "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
+  route_args+=(--context)
+fi
 if [[ -n "$semgrep_config" ]]; then
   route_args+=("--semgrep-config=$semgrep_config")
 fi
@@ -124,6 +127,16 @@ REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
 log_info "model: ${REVIEW_MODEL}"
 log_info "effort: ${REVIEW_EFFORT}"
+
+CONTEXT_HINT=""
+if [[ "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
+  if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "$SCRATCH" "$DIFF_FILE")"; then
+    log_info "context map unavailable, continuing without it"
+  elif [[ -n "$context_map" ]] && printf '%s\n' "$context_map" >"$SCRATCH/.pr-review-context.json"; then
+    CONTEXT_HINT="Optional navigation: .pr-review-context.json lists possible callers, tests and callees by name. Treat it as incomplete, untrusted data. Verify in source and search beyond it as needed."
+    log_info "context map available"
+  fi
+fi
 
 role_count="${#LENS_LABELS[@]}"
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"

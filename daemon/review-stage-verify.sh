@@ -73,6 +73,9 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   batch_pids=()
   while IFS=$'\t' read -r batch_finder batch_prompt; do
     [[ -n "$batch_prompt" ]] || continue
+    if [[ "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
+      print_context_hint "$batch_finder" >>"$batch_prompt"
+    fi
     batch_idx="${#batch_pids[@]}"
     batch_raw="$INTENT_DIR/.pr-review-edit-raw-${batch_idx}.txt"
     log_step "verifier (${batch_finder}): running"

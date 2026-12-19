@@ -116,6 +116,7 @@ def _run_review(
     threads: tuple[dict, ...] = (),
     thread_read_fails: bool = False,
     results_state: Path | None = None,
+    dry_run: bool = False,
 ) -> subprocess.CompletedProcess:
     review = review_script_text(DAEMON / "review-pr.sh")
     handlers = review[
@@ -308,6 +309,9 @@ CHECK_RUN_ID=42 CHECK_RUN_CONCLUDED=0
 STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
+if [[ "$6" == dry ]]; then
+  DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
+fi
 REVIEW_MODEL=test REVIEW_EFFORT=low SKIP_EDITOR=0
 CODE_FINDER_MODELS=1
 CODE_FINDER_COUNCIL_MODELS=
@@ -379,6 +383,7 @@ release_claude_slot() { :; }
 edit_status_comment() { printf '%s\n' "$4" >"$SCRATCH/status.txt"; }
 submit_review() {
   while [[ $# -gt 0 ]]; do
+    [[ "$1" != --dry-run ]] || break
     if [[ "$1" == --token-usage ]]; then
       printf '%s\n' "$2" >"$SCRATCH/token-usage"
     fi
@@ -410,6 +415,7 @@ run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
     code:council)
+      cp "$3" "$SCRATCH/finder-input"
       [[ "$REVIEW_MODEL" == model-one ]] || return 1
       cp code "$4"
       printf 'first finder diagnostic\n' >"$4.stderr"
@@ -512,6 +518,7 @@ run_agent() {
             harness,
             scenario,
             str(results_state) if results_state else "",
+            "dry" if dry_run else "live",
         ],
         capture_output=True,
         text=True,

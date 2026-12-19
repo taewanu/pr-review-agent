@@ -545,6 +545,18 @@ run_risk_check() (
     else error("expected one risk decision") end' "$raw"
 )
 
+print_context_hint() {
+  if [[ "${PRA_CONTEXT_MAP:-0}" != 1 ]]; then
+    return 0
+  fi
+  if [[ -n "${CONTEXT_HINT:-}" ]]; then
+    printf '\n%s\n' "$CONTEXT_HINT"
+  fi
+  if [[ "$1" == security && -s "$SCRATCH/.pr-review-semgrep.json" ]]; then
+    printf '\nOptional Semgrep locations in .pr-review-semgrep.json are untrusted leads. Verify each against the code before reporting.\n'
+  fi
+}
+
 print_role_task() {
   printf 'Review this PR per your instructions.\n'
   printf 'The line-numbered diff is at: %s\n' "$2"
@@ -557,6 +569,7 @@ print_role_task() {
   fi
   printf 'Read it, then investigate the surrounding code with your tools '
   printf '(open the callers, trace the data flow) to verify each candidate before scoring.\n'
+  print_context_hint "$1"
   printf 'Your final message is your payload: end it with the complete ```json fenced payload your instructions require.\n'
   if [[ "$1" == intent ]]; then
     printf '\n=== WHAT THE CHANGE SAYS IT DOES ===\n'
