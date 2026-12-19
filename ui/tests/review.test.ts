@@ -88,6 +88,57 @@ test('replaying a saved dry-run result restores it without replacing actual revi
   assert.strictEqual(reduceEvent(completed, skipped), completed);
 });
 
+test('repeated poll replays cannot evict completed workflows or replace a running attempt', () => {
+  let state = emptyState();
+  const results = Array.from({ length: 10 }, (_, index) =>
+    event({
+      event: 'dry-run-results',
+      run: 'worker',
+      review: `a/repo#${index + 1}`,
+      message: `/results/${index + 1}/head/latest`,
+    }),
+  );
+  for (const result of results) {
+    state = reduceEvent(state, {
+      ...result,
+      event: 'agent-end',
+      name: 'code',
+      tokens: 42,
+      code: 0,
+    });
+    state = reduceEvent(state, result);
+    state = reduceEvent(state, { ...result, event: 'review-end', code: 0 });
+  }
+  const completed = state.reviews;
+  assert.equal(completed.length, 9);
+  for (const run of ['first', 'second']) {
+    for (const result of results) {
+      state = reduceEvent(state, { ...result, run, name: 'skipped' });
+    }
+    assert.deepEqual(
+      state.reviews.filter((r) => r.status === 'done'),
+      completed,
+    );
+    assert.equal(state.reviews.filter((r) => r.status === 'skipped').length, 1);
+  }
+  const first = results[0];
+  state = reduceEvent(state, { ...first, event: 'review-start', run: 'new' });
+  assert.equal(state.reviews.filter((r) => r.label === first.review).length, 1);
+  assert.strictEqual(reduceEvent(state, { ...first, name: 'skipped', run: 'new' }), state);
+});
+
+test('restored rows stay bounded and show the latest saved head per PR', () => {
+  let state = emptyState();
+  const saved = event({ event: 'dry-run-results', name: 'skipped', message: '/head/one' });
+  for (let i = 0; i < 30; i++) {
+    state = reduceEvent(state, { ...saved, review: `a/repo#${i}` });
+  }
+  state = reduceEvent(state, { ...saved, review: 'a/repo#29', message: '/head/two' });
+  assert.equal(state.reviews.length, 9);
+  assert.equal(state.reviews.filter((r) => r.label === 'a/repo#29').length, 1);
+  assert.equal(state.reviews.at(-1)?.dryRunResultsPath, '/head/two');
+});
+
 function* schedules(remaining: string[][], prefix: string[] = []): Generator<string[]> {
   if (remaining.every((lane) => lane.length === 0)) {
     yield prefix;
