@@ -146,6 +146,17 @@ def _run(command: list[str], cwd: Path) -> bytes:
         return data if len(data) <= MAX_OUTPUT_BYTES else b""
 
 
+def _diagnostics(output: bytes, key: str | None = None):
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return
+    if key:
+        data = data.get(key) if isinstance(data, dict) else None
+    if isinstance(data, list):
+        yield from (item for item in data if isinstance(item, dict))
+
+
 def _ruff(binary: str, paths: list[str], cwd: Path):
     output = _run(
         [
@@ -161,33 +172,29 @@ def _ruff(binary: str, paths: list[str], cwd: Path):
         ],
         cwd,
     )
-    try:
-        for item in json.loads(output or b"[]"):
-            path = item["filename"]
-            line = item["location"]["row"]
-            rule = item["code"] or "invalid-syntax"
-            if isinstance(path, str) and type(line) is int and line > 0 and isinstance(rule, str):
-                yield path, line, rule
-    except (AttributeError, IndexError, json.JSONDecodeError, KeyError, TypeError):
-        return
+    for item in _diagnostics(output):
+        match item:
+            case {"filename": str(path), "location": {"row": line}, "code": rule}:
+                if type(line) is int and line > 0 and (isinstance(rule, str) or rule is None):
+                    yield path, line, rule or "invalid-syntax"
 
 
 def _shellcheck(binary: str, paths: list[str], cwd: Path):
-    command = [binary, "--norc", "--severity=warning", "--format=json1", "--", *paths]
-    output = _run(command, cwd)
-    try:
-        for item in json.loads(output or b"{}").get("comments", []):
-            path, line, code = item["file"], item["line"], item.get("code")
-            if (
-                isinstance(path, str)
-                and type(line) is int
-                and line > 0
-                and type(code) is int
-                and code in SHELLCHECK_RULES
-            ):
-                yield path, line, f"SC{code}"
-    except (AttributeError, IndexError, json.JSONDecodeError, KeyError, TypeError):
-        return
+    include = ",".join(map(str, sorted(SHELLCHECK_RULES)))
+    command = [
+        binary,
+        "--norc",
+        "--severity=style",
+        f"--include={include}",
+        "--format=json1",
+        "--",
+        *paths,
+    ]
+    for item in _diagnostics(_run(command, cwd), "comments"):
+        match item:
+            case {"file": str(path), "line": line, "code": int(code)}:
+                if type(line) is int and line > 0 and code in SHELLCHECK_RULES:
+                    yield path, line, f"SC{code}"
 
 
 def _oxlint(binary: str, paths: list[str], cwd: Path):
@@ -206,14 +213,13 @@ def _oxlint(binary: str, paths: list[str], cwd: Path):
     for rule in OXLINT_RULES:
         command.extend(("-W", rule))
     output = _run([*command, "--threads=1", "--format=json", "--", *paths], cwd)
-    try:
-        for item in json.loads(output or b"{}").get("diagnostics", []):
-            label = item.get("labels", [{}])[0]
-            path, line, rule = item["filename"], label["span"]["line"], item["code"]
-            if isinstance(path, str) and type(line) is int and line > 0 and isinstance(rule, str):
-                yield path, line, rule
-    except (AttributeError, IndexError, json.JSONDecodeError, KeyError, TypeError):
-        return
+    for item in _diagnostics(output, "diagnostics"):
+        match item:
+            case {"filename": str(path), "code": str(rule), "labels": list(labels)}:
+                for label in labels:
+                    match label:
+                        case {"span": {"line": line}} if type(line) is int and line > 0:
+                            yield path, line, rule
 
 
 def hints(repo: Path, diff: str, configured: str) -> list[str]:

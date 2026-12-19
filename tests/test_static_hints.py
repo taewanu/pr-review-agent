@@ -41,7 +41,7 @@ def diff(path, lines):
     body = "".join(f"+line {line}\n" for line in lines)
     return (
         f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
-        f"@@ -1,0 +1,{len(lines)} @@\n{body}"
+        f"@@ -{lines[0] - 1},0 +{lines[0]},{len(lines)} @@\n{body}"
     )
 
 
@@ -56,7 +56,7 @@ def test_ruff_reports_only_changed_lines_from_head(tmp_path):
 def test_shellcheck_reports_allowlisted_rules_and_deduplicates_tools(tmp_path):
     commit(tmp_path, {"bad.sh": "#!/bin/bash\necho $missing\n"})
     patch = diff("bad.sh", [1, 2])
-    assert hints(tmp_path, patch, "shellcheck,shellcheck") == ["bad.sh:2 SC2154"]
+    assert hints(tmp_path, patch, "shellcheck,shellcheck") == ["bad.sh:2 SC2086", "bad.sh:2 SC2154"]
 
 
 def test_unconfigured_unknown_or_untracked_inputs_produce_no_hints(tmp_path):
@@ -87,15 +87,17 @@ def test_malformed_tool_output_fails_open(tmp_path, monkeypatch, runner, payload
     assert list(runner("tool", ["input.py"], tmp_path)) == []
 
 
-def test_oxlint_fixture_returns_only_location_and_rule(tmp_path, monkeypatch):
+def test_oxlint_keeps_changed_labels_after_uncoded_diagnostics(tmp_path, monkeypatch):
+    commit(tmp_path, {"object.js": "const obj = {n:1,\nn:2};\n"})
     payload = (
-        b'{"diagnostics":[{"filename":"input-000.js","code":"eslint(use-isnan)",'
-        b'"labels":[{"span":{"line":3}}],"message":"must not escape"}]}'
+        b'{"diagnostics":[{"filename":"input-000.js","labels":[{"span":{"line":1}}]},'
+        b'{"filename":"input-000.js","code":"eslint(no-dupe-keys)",'
+        b'"labels":[{"span":{"line":1}},null,{"span":{"line":2}}],"message":"must not escape"}]}'
     )
+    monkeypatch.setattr(shutil, "which", lambda name: name)
     monkeypatch.setattr(static_hints, "_run", lambda *_args: payload)
-    assert list(static_hints._oxlint("oxlint", ["input-000.js"], tmp_path)) == [
-        ("input-000.js", 3, "eslint(use-isnan)")
-    ]
+    patch = diff("object.js", [2])
+    assert hints(tmp_path, patch, "oxlint") == ["object.js:2 eslint(no-dupe-keys)"]
 
 
 @pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff is not installed")
