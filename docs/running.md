@@ -242,6 +242,16 @@ The index is limited to 4 KiB. The scan prioritizes changed paths and reads up t
 
 The same flag lets the Security Finder and its Verifier consult `.pr-review-semgrep.json` when the existing routing scan succeeds. The file holds up to 2 KiB of rule IDs, paths and the first added line in each matching range. No messages or code excerpts are copied. The index and the scan work independently. Neither changes which roles run or triggers another scan.
 
+### Optional static correctness leads
+
+Set `PRA_STATIC_TOOLS` to a comma-separated subset of `ruff,shellcheck,oxlint` to add local checks for Python, shell or JavaScript and TypeScript. The setting is off by default. Only Code Finders get the results. Routing and Verifier inputs stay the same. The daemon skips tools missing from its `PATH`.
+
+```sh
+PRA_STATIC_TOOLS=ruff,shellcheck,oxlint bash daemon/review-pr.sh --dry-run "$PR_URL"
+```
+
+Each tool runs once on copies of regular files from Git `HEAD` in a temporary directory with generated filenames. The scan uses a fixed set of rules and ignores repository configuration and plugins. It checks up to 50 relevant changed files of at most 256 KiB each and allows two seconds per tool. The prompt includes only `path:line rule` for added lines, up to 40 unique results and 1 KiB in total. Reviews continue if a tool fails.
+
 ## Forking
 
 A fork posts under its own App. The review footer links to the page of the App the daemon signs in as. [Register your own App](github-app.md) and set `GITHUB_APP_ID`. Two Apps installed on one repository each post their own review on every PR.
