@@ -207,7 +207,10 @@ def find_semgrep_risks(
         if binary is None:
             print("Semgrep routing check unavailable: executable not found", file=sys.stderr)
             return []
-        if config != "auto" and not config.startswith(("p/", "r/", "s/", "https://", "http://")):
+        local_config = config != "auto" and not config.startswith(
+            ("p/", "r/", "s/", "https://", "http://")
+        )
+        if local_config:
             config = str(Path(config).absolute())
         scan = subprocess.run(
             [
@@ -219,6 +222,8 @@ def find_semgrep_risks(
                 "--metrics=off",
                 "--disable-version-check",
                 "--disable-nosem",
+                # Local rule IDs would otherwise include the operator's directory names.
+                *(["--no-rewrite-rule-ids"] if local_config else []),
                 "--",
                 *targets,
             ],

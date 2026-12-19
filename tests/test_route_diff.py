@@ -478,6 +478,18 @@ def _diagnostic(path, rule, first, last):
     }
 
 
+def test_local_rule_ids_do_not_expose_the_operator_config_path(tmp_path, monkeypatch):
+    (tmp_path / "main.py").touch()
+    monkeypatch.setattr(route_diff, "_resolve_semgrep_binary", lambda: "semgrep")
+
+    def scan(args, **kwargs):
+        assert "--no-rewrite-rule-ids" in args[: args.index("--")]
+        return subprocess.CompletedProcess(args, 0, '{"results":[]}')
+
+    monkeypatch.setattr(route_diff.subprocess, "run", scan)
+    route_diff.find_semgrep_risks(["main.py"], tmp_path, config="local.yml")
+
+
 @pytest.mark.parametrize("enabled,failed", [(True, False), (False, False), (True, True)])
 def test_location_hints_reuse_successful_scan_without_changing_routing(
     tmp_path, monkeypatch, enabled, failed
