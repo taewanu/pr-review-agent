@@ -88,26 +88,30 @@ def _outgoing(functions, calls):
     pending = iter(functions)
     following = next(pending, None)
     for target, line in calls:
-        while following and following[1] <= line:
+        while following and following.start <= line:
             scopes.append(following)
             following = next(pending, None)
-        while scopes and scopes[-1][2] < line:
+        while scopes and scopes[-1].end < line:
             scopes.pop()
-        if scopes and scopes[-1][0] != target:
+        if scopes and scopes[-1].name != target:
             edges[scopes[-1]][target] = None
     return edges
 
 
 def _module_path(source_path, lang, module, paths):
     if lang in {"typescript", "tsx"}:
-        if not module.startswith(("./", "../")):
+        if module not in {".", ".."} and not module.startswith(("./", "../")):
             return None
         base = posixpath.normpath(posixpath.join(posixpath.dirname(source_path), module))
         if base == ".." or base.startswith("../"):
             return None
         suffixes = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
         stem, suffix = posixpath.splitext(base)
-        if suffix in suffixes:
+        if module in {".", ".."} or module.endswith("/"):
+            candidates = [
+                posixpath.normpath(posixpath.join(base, "index" + ext)) for ext in suffixes
+            ]
+        elif suffix in suffixes:
             candidates = [base]
             if suffix == ".js":
                 candidates.extend((stem + ".ts", stem + ".tsx"))
@@ -117,13 +121,18 @@ def _module_path(source_path, lang, module, paths):
     else:
         dots = len(module) - len(module.lstrip("."))
         folder = posixpath.dirname(source_path)
-        roots = {"", folder}
+        roots = {""}
         if dots:
             if dots > len([part for part in folder.split("/") if part]):
                 return None
             for _ in range(dots - 1):
                 folder = posixpath.dirname(folder)
             roots = {folder}
+        elif (
+            posixpath.join(folder, "__init__.py") not in paths
+            and module.split(".", 1)[0] not in sys.stdlib_module_names
+        ):
+            roots.add(folder)
         rest = module[dots:].replace(".", "/")
         candidates = []
         for root in roots:
@@ -152,10 +161,10 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
     definitions_by_path = defaultdict(list)
     for path, lang, functions, _calls, _imports, _bindings in parsed:
         family = _family(lang)
-        for name, start, _end in functions:
-            location = f"{path}:{start}"
-            definitions[family, name].append(location)
-            definitions_by_path[path, name].append(location)
+        for function in functions:
+            location = f"{path}:{function.start}"
+            definitions[family, function.name].append(location)
+            definitions_by_path[path, function.name].append(location)
 
     references = defaultdict(list)
     touched = []
@@ -182,14 +191,15 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
                     references[family, target[1], target[0]].append((path, line))
             else:
                 references[family, name, None].append((path, line))
-        for name, start, end in functions:
-            index = bisect_left(lines, start)
-            if index < len(lines) and lines[index] <= end:
-                touched.append((family, name, path, start, end, outgoing[name, start, end]))
+        for function in functions:
+            index = bisect_left(lines, function.selection_start)
+            if index < len(lines) and lines[index] <= function.end:
+                touched.append((family, path, function, outgoing[function]))
 
     records = []
     used = 3  # brackets and trailing newline
-    for family, name, source_path, start, end, targets in touched:
+    for family, source_path, function, targets in touched:
+        name = function.name
         locations = definitions_by_path[source_path, name]
         if len(locations) != 1:
             continue
@@ -198,7 +208,7 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
         if len(definitions[family, name]) == 1:
             candidates += references[family, name, None]
         for path, line in candidates:
-            if path == source_path and start <= line <= end:
+            if path == source_path and function.start <= line <= function.end:
                 continue
             group = tests if TEST_PATH.search(path) else callers
             if len(group) < 3 and f"{path}:{line}" not in group:

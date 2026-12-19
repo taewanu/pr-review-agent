@@ -3,8 +3,16 @@ from __future__ import annotations
 from bisect import bisect_left
 from functools import cache
 from pathlib import PurePath
+from typing import NamedTuple
 
 _TS_LANGS = {"typescript", "tsx"}
+
+
+class Definition(NamedTuple):
+    name: str
+    start: int
+    end: int
+    selection_start: int
 
 
 def language(path: str) -> str | None:
@@ -69,7 +77,7 @@ def analyze(lang: str, source: bytes):
     def line(offset):
         return bisect_left(newlines, offset) + 1
 
-    definitions: list[tuple[str, int, int]] = []
+    definitions: list[Definition] = []
     calls: list[tuple[str, int]] = []
     found_imports: list[tuple[str, str, str]] = []
     imported_bindings = set()
@@ -145,10 +153,11 @@ def analyze(lang: str, source: bytes):
             }:
                 name = _name(node, "name", {"identifier"})
         if name:
-            start = node.start_byte
+            start = line(node.start_byte)
+            selection_start = start
             if lang == "python" and node.parent and node.parent.type == "decorated_definition":
-                start = node.parent.start_byte
-            definitions.append((name, line(start), line(node.end_byte - 1)))
+                selection_start = line(node.parent.start_byte)
+            definitions.append(Definition(name, start, line(node.end_byte - 1), selection_start))
 
         call_name = None
         if lang == "python" and node.type == "call":

@@ -207,7 +207,7 @@ def test_sibling_import_and_decorator_only_edit_keep_the_caller(tmp_path):
         },
     )
     assert json.loads(cm.build_map(tmp_path, diff("src/work.py", 1))) == [
-        {"symbol": "work", "at": "src/work.py:1", "callers": ["src/run.py:2"]}
+        {"symbol": "work", "at": "src/work.py:2", "callers": ["src/run.py:2"]}
     ]
 
 
@@ -225,6 +225,49 @@ def test_ambiguous_module_roots_and_source_extensions_omit_import_edges(tmp_path
     )
     for path in ("work.py", "src/work.py", "ui/work.ts", "ui/work.js"):
         assert cm.build_map(tmp_path, diff(path, 1)) == ""
+
+
+def test_decorator_expression_runs_in_the_enclosing_scope(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "src.py": "def outer():\n    @decorate()\n    def inner(): pass\n    inner()\n",
+            "lib.py": "def decorate(): pass\n",
+        },
+    )
+    outer, inner = json.loads(cm.build_map(tmp_path, diff("src.py", 2)))
+    assert outer["callees"] == {"decorate": "lib.py:1", "inner": "src.py:3"}
+    assert inner == {"symbol": "inner", "at": "src.py:3", "callers": ["src.py:4"]}
+
+
+def test_package_absolute_import_does_not_resolve_to_a_sibling(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/lib.py": "def work(): pass\n",
+            "pkg/run.py": "from lib import work\nwork()\n",
+            "bin/logging.py": "def getLogger(): pass\n",
+            "bin/run.py": "from logging import getLogger\ngetLogger()\n",
+        },
+    )
+    assert not cm.build_map(tmp_path, diff("pkg/lib.py", 1))
+    assert not cm.build_map(tmp_path, diff("bin/logging.py", 1))
+
+
+def test_directory_imports_resolve_through_the_index_module(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "index.ts": "export function work() {}\n",
+            "page.ts": "import {work} from '.'\nwork()\n",
+            "lib/view.ts": "import {work} from '..'\nwork()\n",
+        },
+    )
+    assert json.loads(cm.build_map(tmp_path, diff("index.ts", 1)))[0]["callers"] == [
+        "lib/view.ts:2",
+        "page.ts:2",
+    ]
 
 
 def test_oversized_tree_is_rejected_before_reading_blobs(tmp_path, monkeypatch):

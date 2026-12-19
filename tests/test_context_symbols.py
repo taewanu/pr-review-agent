@@ -13,7 +13,8 @@ from context_symbols import analyze, language  # noqa: E402
 
 
 def symbols(lang, source):
-    return analyze(lang, source)[:2]
+    definitions, calls, _, _ = analyze(lang, source)
+    return [(item.name, item.start, item.end) for item in definitions], calls
 
 
 def imports(lang, source):
