@@ -12,7 +12,7 @@ _remove_owned_slot() {
 import fcntl, os, sys
 path, owner, token = sys.argv[1:]
 try:
-    with open(path) as lock:
+    with open(path, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         fields = lock.readline().split()
         matches = len(fields) >= 2 and fields[0] == owner and fields[2:] == ([token] if token else [])
