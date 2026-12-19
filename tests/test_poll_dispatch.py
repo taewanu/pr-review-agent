@@ -177,11 +177,12 @@ def _run_poll(
         DAEMON / "run.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
-        DAEMON / "save_dry_run.py",
-        DAEMON / "ui_events.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         shutil.copy(script, daemon / script.name)
+    # Resolve imports next to the real entry points as their dependencies change.
+    for name in ("save_dry_run.py", "ui_events.py"):
+        (daemon / name).symlink_to(DAEMON / name)
 
     (root / ".env").write_text(
         f"REPOS={OWNER_REPO}\n"
