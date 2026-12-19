@@ -56,12 +56,12 @@ def _name(node, field: str, types: set[str]) -> str | None:
     return child.text.decode("utf-8", "replace")
 
 
-def symbols(lang: str, source: bytes) -> tuple[list[tuple[str, int, int]], list[tuple[str, int]]]:
+def analyze(lang: str, source: bytes):
     if lang not in {"python", "typescript", "tsx", "bash"}:
-        return [], []
+        return [], [], [], set()
     root = _parser(lang).parse(source).root_node
     if root.has_error:
-        return [], []
+        return [], [], [], set()
 
     # Reading native Point objects can crash on large trees, so map byte offsets instead.
     newlines = [i for i, byte in enumerate(source) if byte == 10]
@@ -71,7 +71,57 @@ def symbols(lang: str, source: bytes) -> tuple[list[tuple[str, int, int]], list[
 
     definitions: list[tuple[str, int, int]] = []
     calls: list[tuple[str, int]] = []
+    found_imports: list[tuple[str, str, str]] = []
+    imported_bindings = set()
     for node in _walk(root):
+        if lang == "python" and node.type in {"import_from_statement", "import_statement"}:
+            module = node.child_by_field_name("module_name")
+            module_name = module.text.decode("utf-8", "replace") if module else None
+            for item in node.children_by_field_name("name"):
+                if item.type == "aliased_import":
+                    imported = _name(item, "name", {"dotted_name"})
+                    local = _name(item, "alias", {"identifier"})
+                else:
+                    imported = item.text.decode("utf-8", "replace")
+                    local = imported.split(".", 1)[0] if item.type == "dotted_name" else None
+                if local:
+                    imported_bindings.add(local)
+                if module_name and local and imported and "." not in imported:
+                    found_imports.append((local, imported, module_name))
+        elif lang in _TS_LANGS and node.type == "import_statement":
+            source_node = node.child_by_field_name("source")
+            clause = next(
+                (child for child in node.named_children if child.type == "import_clause"), None
+            )
+            fragment = (
+                next(
+                    (
+                        child
+                        for child in source_node.named_children
+                        if child.type == "string_fragment"
+                    ),
+                    None,
+                )
+                if source_node
+                else None
+            )
+            module_name = fragment.text.decode("utf-8", "replace") if fragment else None
+            if clause:
+                for child in clause.named_children:
+                    if child.type == "identifier":
+                        imported_bindings.add(child.text.decode("utf-8", "replace"))
+                    elif child.type == "namespace_import" and child.named_child_count:
+                        imported_bindings.add(child.named_child(0).text.decode("utf-8", "replace"))
+                for item in _walk(clause):
+                    if item.type != "import_specifier":
+                        continue
+                    imported = _name(item, "name", {"identifier"})
+                    local = _name(item, "alias", {"identifier"}) or imported
+                    if local:
+                        imported_bindings.add(local)
+                    if module_name and local and imported:
+                        found_imports.append((local, imported, module_name))
+
         name = None
         if lang == "python" and node.type == "function_definition":
             name = _name(node, "name", {"identifier"})
@@ -126,4 +176,4 @@ def symbols(lang: str, source: bytes) -> tuple[list[tuple[str, int, int]], list[
                     call_name = child.text.decode("utf-8", "replace")
         if call_name:
             calls.append((call_name, line(node.start_byte)))
-    return definitions, calls
+    return definitions, calls, found_imports, imported_bindings

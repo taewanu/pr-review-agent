@@ -119,6 +119,70 @@ def test_nested_calls_belong_to_the_inner_function_and_recursion_is_omitted(tmp_
     ]
 
 
+def test_direct_relative_imports_resolve_aliases_and_suppress_external_names(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "src/work.ts": (
+                "import { fee as localFee } from './fee'\n"
+                "import { fee } from 'external'\n"
+                "export function charge() { localFee(); fee() }\n"
+            ),
+            "src/fee.ts": "export function fee() {}\n",
+            "src/duplicate.ts": "export function charge() {}\n",
+            "src/page.ts": (
+                "import { charge as run } from './work'\n"
+                "import { charge } from 'external'\n"
+                "run(); charge()\n"
+            ),
+        },
+    )
+    assert json.loads(cm.build_map(tmp_path, diff("src/work.ts", 3))) == [
+        {
+            "symbol": "charge",
+            "at": "src/work.ts:3",
+            "callers": ["src/page.ts:3"],
+            "callees": {"localFee": "src/fee.ts:1"},
+        }
+    ]
+
+
+def test_python_direct_imports_resolve_aliases_and_omit_ambiguous_modules(tmp_path):
+    commit(
+        tmp_path,
+        {
+            "pkg/work.py": "from .fee import fee as cost\ndef charge(): return cost()\n",
+            "pkg/fee.py": "def fee(): pass\n",
+            "pkg/page.py": "from .work import charge as run\nrun()\n",
+            "pkg/ambiguous.ts": "import { fee } from './shared'; fee()\n",
+            "pkg/shared.ts": "export function fee() {}\n",
+            "pkg/shared.js": "export function fee() {}\n",
+        },
+    )
+    assert json.loads(cm.build_map(tmp_path, diff("pkg/work.py", 2))) == [
+        {
+            "symbol": "charge",
+            "at": "pkg/work.py:2",
+            "callers": ["pkg/page.py:2"],
+            "callees": {"cost": "pkg/fee.py:1"},
+        }
+    ]
+    assert cm.build_map(tmp_path, diff("pkg/shared.ts", 1)) == ""
+
+
+@pytest.mark.parametrize(
+    "hunk",
+    ["@@ -2 +1,0 @@\n-    guard()\n", "@@ -1,3 +1,2 @@\n def work():\n-    guard()\n     save()\n"],
+)
+def test_deletion_inside_a_surviving_function_keeps_its_callers(tmp_path, hunk):
+    commit(tmp_path, {"lib.py": "def work():\n    save()\n", "caller.py": "work()\n"})
+    header = "diff --git a/lib.py b/lib.py\n--- a/lib.py\n+++ b/lib.py\n"
+    assert json.loads(cm.build_map(tmp_path, header + hunk)) == [
+        {"symbol": "work", "at": "lib.py:1", "callers": ["caller.py:1"]}
+    ]
+    assert not cm.build_map(tmp_path, header + "@@ -1 +0,0 @@\n-# header\n")
+
+
 def test_oversized_tree_is_rejected_before_reading_blobs(tmp_path, monkeypatch):
     commit(tmp_path, {"lib.py": "def work(): pass\n"})
     monkeypatch.setattr(cm, "MAX_TREE_BYTES", 10)
@@ -144,13 +208,14 @@ def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("dry", "flag", "has_repo", "expected"),
     [
-        (False, "1", True, False),
+        (False, "1", True, True),
+        (False, "0", True, False),
         (True, "0", True, False),
         (True, "1", False, False),
         (True, "1", True, True),
     ],
 )
-def test_only_opted_in_dry_runs_share_locations_when_available(
+def test_only_opted_in_reviews_share_locations_when_available(
     tmp_path, monkeypatch, dry, flag, has_repo, expected
 ):
     from test_review_check_outcome import _run_review

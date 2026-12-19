@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -10,8 +11,8 @@ from collections import defaultdict
 from io import BytesIO
 from pathlib import Path
 
-from anchor_findings import Diff
-from context_symbols import language, symbols
+from anchor_findings import change_positions
+from context_symbols import analyze, language
 
 MAX_FILE_BYTES = 256 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -97,26 +98,87 @@ def _outgoing(functions, calls):
     return edges
 
 
+def _module_path(source_path, lang, module, paths):
+    if lang in {"typescript", "tsx"}:
+        if not module.startswith("."):
+            return None
+        base = posixpath.normpath(posixpath.join(posixpath.dirname(source_path), module))
+        suffixes = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+    else:
+        dots = len(module) - len(module.lstrip("."))
+        if dots:
+            base_dir = posixpath.dirname(source_path)
+            if dots > len([part for part in base_dir.split("/") if part]):
+                return None
+            for _ in range(dots - 1):
+                base_dir = posixpath.dirname(base_dir)
+            rest = module[dots:].replace(".", "/")
+            base = posixpath.join(base_dir, rest) if rest else base_dir
+        else:
+            base = module.replace(".", "/")
+        base = posixpath.normpath(base)
+        suffixes = (".py",)
+    if base == ".." or base.startswith("../"):
+        return None
+    candidates = [base] if posixpath.splitext(base)[1] in suffixes else []
+    candidates.extend(base + suffix for suffix in suffixes)
+    candidates.extend(posixpath.join(base, "index" + suffix) for suffix in suffixes)
+    if lang == "python":
+        candidates = [base + ".py", posixpath.join(base, "__init__.py")]
+    matches = [path for path in candidates if path in paths]
+    return matches[0] if len(matches) == 1 else None
+
+
 def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
-    changed = defaultdict(list)
-    for path, side, line in Diff.parse(diff).changed_lines:
-        if side == "new" and language(path):
-            changed[path].append(line)
+    changed = defaultdict(set)
+    for path, line in change_positions(diff):
+        if language(path):
+            changed[path].add(line)
     if not changed:
         return ""
 
+    parsed = []
+    paths = set()
+    for path, lang, source in _sources(repo, changed, revision):
+        functions, calls, file_imports, imported_bindings = analyze(lang, source)
+        parsed.append((path, lang, functions, calls, file_imports, imported_bindings))
+        paths.add(path)
+
     definitions = defaultdict(list)
+    definitions_by_path = defaultdict(list)
+    for path, lang, functions, _calls, _imports, _bindings in parsed:
+        family = _family(lang)
+        for name, start, _end in functions:
+            location = f"{path}:{start}"
+            definitions[family, name].append(location)
+            definitions_by_path[path, name].append(location)
+
     references = defaultdict(list)
     touched = []
-    for path, lang, source in _sources(repo, changed, revision):
+    imported_calls = {}
+    for path, lang, functions, calls, file_imports, imported_bindings in parsed:
         family = _family(lang)
-        functions, calls = symbols(lang, source)
+        local_imports = defaultdict(list)
+        for local, imported, module in file_imports:
+            target_path = _module_path(path, lang, module, paths)
+            matches = definitions_by_path.get((target_path, imported), [])
+            local_imports[local].append((target_path, imported) if len(matches) == 1 else None)
+        resolved = {
+            local: matches[0] if len(matches) == 1 and matches[0] else None
+            for local, matches in local_imports.items()
+        }
+        resolved.update((binding, None) for binding in imported_bindings - resolved.keys())
+        imported_calls[path] = resolved
         lines = sorted(changed.get(path, []))
         outgoing = _outgoing(functions, calls) if lines else {}
         for name, line in calls:
-            references[family, name].append((path, line))
+            if name in resolved:
+                target = resolved[name]
+                if target:
+                    references[family, target[1], target[0]].append((path, line))
+            else:
+                references[family, name, None].append((path, line))
         for name, start, end in functions:
-            definitions[family, name].append(f"{path}:{start}")
             index = bisect_left(lines, start)
             if index < len(lines) and lines[index] <= end:
                 touched.append((family, name, path, start, end, outgoing[name, start, end]))
@@ -124,11 +186,14 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
     records = []
     used = 3  # brackets and trailing newline
     for family, name, source_path, start, end, targets in touched:
-        locations = definitions[family, name]
+        locations = definitions_by_path[source_path, name]
         if len(locations) != 1:
             continue
         callers, tests = [], []
-        for path, line in references[family, name]:
+        candidates = list(references[family, name, source_path])
+        if len(definitions[family, name]) == 1:
+            candidates += references[family, name, None]
+        for path, line in candidates:
             if path == source_path and start <= line <= end:
                 continue
             group = tests if TEST_PATH.search(path) else callers
@@ -136,7 +201,13 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD") -> str:
                 group.append(f"{path}:{line}")
         callees = {}
         for target in targets:
-            matches = definitions.get((family, target), [])
+            if target in imported_calls[source_path]:
+                imported = imported_calls[source_path][target]
+                matches = (
+                    definitions_by_path.get((imported[0], imported[1]), []) if imported else []
+                )
+            else:
+                matches = definitions.get((family, target), [])
             if len(matches) == 1:
                 callees[target] = matches[0]
                 if len(callees) == 3:

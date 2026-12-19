@@ -1,3 +1,6 @@
+import sys
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("tree_sitter")
@@ -5,7 +8,16 @@ pytest.importorskip("tree_sitter_python")
 pytest.importorskip("tree_sitter_typescript")
 pytest.importorskip("tree_sitter_bash")
 
-from daemon.context_symbols import language, symbols
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "daemon"))
+from context_symbols import analyze, language  # noqa: E402
+
+
+def symbols(lang, source):
+    return analyze(lang, source)[:2]
+
+
+def imports(lang, source):
+    return analyze(lang, source)[2]
 
 
 @pytest.mark.parametrize(
@@ -84,3 +96,25 @@ def test_dynamic_names_and_malformed_files_are_skipped_safely():
     assert symbols("typescript", b"const {run} = service; obj[key]();") == ([], [])
     assert symbols("python", b"def broken(\n") == ([], [])
     assert symbols("unknown", b"anything()") == ([], [])
+
+
+def test_named_imports_include_aliases_but_not_defaults_or_namespaces():
+    assert imports(
+        "typescript",
+        b'import Main, { fee as cost, tax } from "./fee"; import * as util from "./util";',
+    ) == [("cost", "fee", "./fee"), ("tax", "tax", "./fee")]
+    assert imports("python", b"from .fee import fee as cost, tax\nimport util as other\n") == [
+        ("cost", "fee", ".fee"),
+        ("tax", "tax", ".fee"),
+    ]
+
+
+def test_analysis_records_all_import_bindings_in_one_result():
+    definitions, calls, named, bindings = analyze(
+        "typescript",
+        b'import Main, { fee as cost } from "external"; import * as util from "./util"; cost();',
+    )
+    assert definitions == []
+    assert calls == [("cost", 1)]
+    assert named == [("cost", "fee", "external")]
+    assert bindings == {"Main", "cost", "util"}

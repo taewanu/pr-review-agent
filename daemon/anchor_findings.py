@@ -104,6 +104,28 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
             yield _DiffLine(line)
 
 
+def change_positions(text: str) -> Iterator[tuple[str, float]]:
+    """Yield added lines and gaps left by removals in the new file."""
+    path = None
+    for line in _iter_diff_lines(text):
+        if line.raw.startswith("diff --git "):
+            path = None
+        elif line.new_path is not None:
+            path = line.new_path
+        elif path is None:
+            continue
+        elif line.hunk is not None:
+            start, count = line.hunk
+            previous = start - 1 if count else start
+        elif line.new_lineno is not None:
+            previous = line.new_lineno
+            if line.raw.startswith("+"):
+                yield path, previous
+        elif line.removed_lineno is not None:
+            # Only a definition spanning both sides of a deletion owns that gap.
+            yield path, previous + 0.5
+
+
 @dataclass
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
