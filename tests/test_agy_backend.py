@@ -345,6 +345,57 @@ def test_only_finished_tool_steps_render_and_a_denied_one_says_so():
     assert agy_exec.render_event({"step_update": {"step_type": "agent_response"}}) is None
 
 
+@pytest.mark.parametrize(("status", "rc"), [("SUCCESS", 0), ("ERROR", 1)])
+def test_formatter_records_usage_even_when_the_call_fails(tmp_path, status, rc):
+    raw = tmp_path / "raw"
+    tokens = tmp_path / "tokens"
+    usage = tmp_path / "usage.json"
+    lines = [
+        json.dumps(
+            {
+                "step_update": {
+                    "step_type": "tool",
+                    "state": "DONE",
+                    "tool_name": "view_file",
+                    "tool_info": {"parameters": {"Path": "private.py"}},
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "status": status,
+                    "response": "private response",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 7,
+                        "thinking_tokens": 3,
+                        "cache_read_tokens": 40,
+                        "total_tokens": 107,
+                    },
+                },
+            }
+        ),
+    ]
+    assert agy_exec.format_stream(lines, "", raw, tokens, usage_out=usage) == rc
+    assert raw.exists() == (rc == 0)
+    assert tokens.exists() == (rc == 0)
+    assert json.loads(usage.read_text()) == {
+        "tool_calls": 1,
+        "usage": [
+            {
+                "input_tokens": 100,
+                "output_tokens": 7,
+                "cache_read_input_tokens": 40,
+                "thinking_tokens": 3,
+                "total_tokens": 107,
+            }
+        ],
+    }
+    assert "private" not in usage.read_text()
+
+
 def _resolve(fn: str, dotenv: Path, env: dict):
     clean = {k: v for k, v in os.environ.items() if not k.startswith("REVIEW_")}
     return subprocess.run(

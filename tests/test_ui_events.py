@@ -30,7 +30,7 @@ def test_concurrent_events_are_complete_json_records(tmp_path):
     assert all(event["version"] == 1 for event in events)
 
 
-def test_metrics_read_only_numeric_regular_sidecars_and_route_includes_model_risk(tmp_path):
+def test_metrics_read_only_numeric_regular_sidecars_and_public_route_fields(tmp_path):
     feed = tmp_path / "events"
     feed.touch()
     raw = tmp_path / "raw.txt"
@@ -38,8 +38,9 @@ def test_metrics_read_only_numeric_regular_sidecars_and_route_includes_model_ris
     raw.with_suffix(".txt.cost").write_text("NaN")
     route = {
         "pr_kind": "behaviour",
-        "risky": False,
-        "run_security_finder": False,
+        "risky": True,
+        "run_security_finder": True,
+        "code_finder_models": 2,
         "private_detail": "must not leave the backend",
     }
     subprocess.run(
@@ -51,10 +52,6 @@ def test_metrics_read_only_numeric_regular_sidecars_and_route_includes_model_ris
             str(raw),
             "--detail",
             json.dumps(route),
-            "--risky",
-            "true",
-            "--security",
-            "true",
         ],
         env={**os.environ, "PRA_UI_EVENTS": str(feed)},
         check=True,
@@ -62,7 +59,12 @@ def test_metrics_read_only_numeric_regular_sidecars_and_route_includes_model_ris
     event = json.loads(feed.read_text())
     assert event["tokens"] == 123
     assert "cost" not in event
-    assert event["route"] == {"pr_kind": "behaviour", "risky": True, "run_security_finder": True}
+    assert event["route"] == {
+        "pr_kind": "behaviour",
+        "risky": True,
+        "run_security_finder": True,
+        "code_finder_models": 2,
+    }
 
 
 def test_missing_feed_does_not_fail_a_review_and_disabled_feed_never_invokes_python(tmp_path):

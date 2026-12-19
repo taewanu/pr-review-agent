@@ -34,6 +34,19 @@ record_route_observation() {
     >>"$ledger" 2>/dev/null || true
 }
 
+# Keep cost-analysis data local and separate from the public review token total.
+record_usage_observation() {
+  local sidecar="$1" harness="$2" model="$3" role="$4" dir dry_arg=""
+  [[ -n "${PR_URL:-}" && -n "${HEAD_OID:-}" && -f "$sidecar" ]] || return 0
+  dir="$(_state_dir)"
+  [[ -d "$dir" && ! -L "$dir" ]] || return 0
+  [[ "${DRY_RUN:-0}" != 1 ]] || dry_arg=--dry-run
+  python3 "$(dirname "${BASH_SOURCE[0]}")/usage_observation.py" \
+    "$dir/usage-observations.jsonl" "$sidecar" \
+    --harness "$harness" --model "$model" --role "$role" \
+    --pr "$PR_URL" --sha "$HEAD_OID" ${dry_arg:+"$dry_arg"} 2>/dev/null || true
+}
+
 _state_path() {
   printf '%s/%s-%s-%s.json' "$(_state_dir)" "$1" "$2" "$3"
 }

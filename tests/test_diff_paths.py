@@ -208,3 +208,13 @@ def test_cli_counts_a_renamed_file_once(tmp_path):
     out, rc = _cli(tmp_path, _RENAME_WITH_EDITS + _PURE_RENAME)
     assert rc == 0
     assert out.splitlines() == ["new.py", "f.py"]
+
+
+def test_diff_scope_keeps_renames_by_either_name_and_falls_back_for_unmatched_paths():
+    other = "diff --git a/doc b/doc\n--- a/doc\n+++ b/doc\n@@ -1 +1 @@\n-a\n+b\n"
+    diff = _RENAME_WITH_EDITS + other
+    for path in ("old.py", "new.py"):
+        assert diff_paths.diff_for_paths(diff, {path}) == _RENAME_WITH_EDITS
+    assert diff_paths.diff_for_paths(diff, {"doc"}) == other
+    assert diff_paths.diff_for_paths(diff, {"doc", "missing"}) == diff
+    assert diff_paths.diff_for_paths(diff, set()) == diff

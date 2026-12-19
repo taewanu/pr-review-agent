@@ -308,7 +308,7 @@ CHECK_RUN_ID=42 CHECK_RUN_CONCLUDED=0
 STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
-REVIEW_MODEL=test SKIP_EDITOR=0
+REVIEW_MODEL=test REVIEW_EFFORT=low SKIP_EDITOR=0
 CODE_FINDER_MODELS=1
 CODE_FINDER_COUNCIL_MODELS=
 GUIDANCE_BASENAME=""
@@ -372,7 +372,6 @@ resolve_tunable() {
     MAX_FINDINGS) [[ "$scenario" != council ]] || printf 1 ;;
   esac
 }
-resolve_review_effort() { printf low; }
 require_real_codex() { :; }
 require_claude_version() { :; }
 acquire_claude_slot() { printf slot; }

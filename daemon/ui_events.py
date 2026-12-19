@@ -54,11 +54,8 @@ def main() -> None:
     for key in ("review", "run", "name", "model", "harness", "message", "raw", "detail"):
         parser.add_argument(f"--{key}")
     parser.add_argument("--code", type=int)
-    parser.add_argument("--risky", choices=("true", "false"))
-    parser.add_argument("--security", choices=("true", "false"))
     args = vars(parser.parse_args())
     raw, detail = args.pop("raw"), args.pop("detail")
-    risky, security = args.pop("risky"), args.pop("security")
     event = {key: value for key, value in args.items() if value is not None}
     if raw:
         event["id"] = Path(raw).name
@@ -91,10 +88,6 @@ def main() -> None:
             )
             if key in route
         }
-        if risky is not None:
-            event["route"]["risky"] = risky == "true"
-        if security is not None:
-            event["route"]["run_security_finder"] = security == "true"
     emit(os.environ["PRA_UI_EVENTS"], event)
 
 

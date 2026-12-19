@@ -29,6 +29,7 @@ from stream_format import (
     emit,
     prose,
     text_columns,
+    write_usage,
 )
 
 PROFILE = "pr-review-agent"
@@ -287,7 +288,13 @@ def _alive(pid: int) -> bool:
 
 
 def format_stream(
-    lines, prefix: str, tokens_out: Path, clock=time.monotonic, *, stderr_out: Path | None = None
+    lines,
+    prefix: str,
+    tokens_out: Path,
+    clock=time.monotonic,
+    *,
+    stderr_out: Path | None = None,
+    usage_out: Path | None = None,
 ) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
@@ -296,6 +303,8 @@ def format_stream(
     failed = False
     failure = ""
     tokens = None
+    usage = {}
+    tool_calls = 0
     for line in lines:
         try:
             event = json.loads(line)
@@ -306,6 +315,19 @@ def format_stream(
         event_type = event.get("type")
         if event_type == "turn.completed":
             tokens = (tokens or 0) + usage_tokens(event)
+            event_usage = event.get("usage") or {}
+            for source, target in (
+                ("input_tokens", "input_tokens"),
+                ("output_tokens", "output_tokens"),
+                ("cached_input_tokens", "cache_read_input_tokens"),
+                ("cache_write_input_tokens", "cache_write_input_tokens"),
+            ):
+                value = event_usage.get(source)
+                if isinstance(value, int):
+                    usage[target] = usage.get(target, 0) + value
+        if event.get("type") == "item.completed":
+            item = event.get("item") or {}
+            tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
         failed = failed or event_type == "turn.failed"
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
@@ -318,6 +340,7 @@ def format_stream(
             stream.write(f"\n{failure}\n")
     if tokens is not None:
         tokens_out.write_text(str(tokens))
+        write_usage(usage_out, [usage], tool_calls)
         emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
     return 1 if failed else 0
 
@@ -338,6 +361,7 @@ def main() -> int:
     fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
     fmt_p.add_argument("--stderr-out", type=Path)
+    fmt_p.add_argument("--usage-out", type=Path)
     sub.add_parser("check")
     args = parser.parse_args()
     if args.cmd == "format":
@@ -346,6 +370,7 @@ def main() -> int:
             args.prefix,
             args.tokens_out,
             stderr_out=args.stderr_out,
+            usage_out=args.usage_out,
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
