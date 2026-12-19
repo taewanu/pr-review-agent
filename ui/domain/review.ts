@@ -118,6 +118,16 @@ export function parseEvent(line: string): ProgressEvent | undefined {
 }
 
 export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardState {
+  const skippedResult =
+    e.event === 'dry-run-results' && e.name === 'skipped' && e.message
+      ? clean(e.message)
+      : undefined;
+  const label = clean(e.review);
+  if (skippedResult) {
+    const latest = state.reviews.filter((review) => review.label === label).at(-1);
+    if (latest?.status === 'running' || latest?.dryRunResultsPath === skippedResult) return state;
+  }
+
   const next: DashboardState = {
     reviews: state.reviews.map((r) => ({
       ...r,
@@ -128,25 +138,33 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
   };
   if (e.message) next.messages = [...next.messages, clean(e.message)].slice(-40);
   if (e.review === 'daemon') return next;
-  const reviewId = `${e.review}${e.run ? `@${e.run}` : ''}`;
+  const reviewId = skippedResult ? `saved:${label}` : `${e.review}${e.run ? `@${e.run}` : ''}`;
   let review = next.reviews.find((r) => r.id === reviewId);
-  if (!review || e.event === 'review-start') {
+  if (!review || e.event === 'review-start' || skippedResult) {
     review = {
       id: reviewId,
-      label: clean(e.review),
+      label,
       status: 'running',
       started: e.time,
       agents: [],
       phases: [],
     };
-    next.reviews = [...next.reviews.filter((r) => r.id !== reviewId), review];
-    // Keep all active reviews, but only a small tail of finished reviews.
-    const finished = next.reviews.filter((r) => r.status !== 'running').slice(-8);
-    next.reviews = next.reviews.filter((r) => r.status === 'running' || finished.includes(r));
+    // Saved results and real attempts have separate limits so replay cannot evict a workflow.
+    const history = next.reviews.filter(
+      (r) => r.id !== reviewId && !(r.status === 'skipped' && r.label === label),
+    );
+    const sameHistory = (r: Review) =>
+      skippedResult ? r.status === 'skipped' : r.status !== 'running' && r.status !== 'skipped';
+    const retained = history.filter(sameHistory).slice(-8);
+    next.reviews = [...history.filter((r) => !sameHistory(r) || retained.includes(r)), review];
   }
   if (e.event === 'route') review.route = e.route;
   if (e.event === 'dry-run-results' && e.message) review.dryRunResultsPath = clean(e.message);
   if (e.message) review.message = clean(e.message);
+  if (skippedResult) {
+    review.status = 'skipped';
+    review.ended = e.time;
+  }
   if (e.event === 'review-end') {
     review.status = e.code === 0 ? 'done' : 'failed';
     review.ended = e.time;
