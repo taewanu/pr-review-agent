@@ -218,9 +218,9 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 
 When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
 
-### Optional code locations for dry runs
+### Optional code locations
 
-Set `PRA_CONTEXT_MAP=1` for a dry run to build a local index of possible callers, tests and callees. Live reviews ignore this flag. In the activated virtual environment, install the optional parsers and preview the index for the last commit without calling a model.
+Set `PRA_CONTEXT_MAP=1` in the shell that starts a dry run or a live review to build a local index of possible callers, tests and callees. This experiment is off by default because its effect on token use depends on how reviewers use the index. In the activated virtual environment, install the optional parsers and preview the index for the last commit without calling a model.
 
 ```sh
 python3 -m pip install -e '.[context]'
@@ -232,9 +232,11 @@ rm -f "$patch_file"
 
 For a review, run `PRA_CONTEXT_MAP=1 bash daemon/review-pr.sh --dry-run "$PR_URL"` with the full PR URL in `PR_URL`. A dry run still consumes model tokens. Finder and Verifier prompts point to the same optional `.pr-review-context.json` in the clone. The file contains only names and locations from the checked-out Git revision. Each role can open the source independently, and the normal diff stays in place.
 
-Tree-sitter finds named functions that overlap added lines in Python, Bash, JavaScript, TypeScript, JSX and TSX. A link is a one-hop name match with a single definition among the files scanned. Aliases, dynamic calls and duplicate names can hide links or point to the wrong code. Files with parse errors are skipped.
+Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors are skipped.
 
 The index is limited to 4 KiB. The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
+
+The same flag lets the Security Finder and its Verifier consult `.pr-review-semgrep.json` when the existing routing scan succeeds. The file holds up to 2 KiB of rule IDs, paths and the first added line in each matching range. No messages or code excerpts are copied. The index and the scan work independently. Neither changes which roles run or triggers another scan.
 
 ## Forking
 

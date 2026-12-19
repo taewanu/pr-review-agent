@@ -6,6 +6,9 @@ python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 
 semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
 route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
+if [[ "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
+  route_args+=(--context)
+fi
 if [[ -n "$semgrep_config" ]]; then
   route_args+=("--semgrep-config=$semgrep_config")
 fi
@@ -126,7 +129,7 @@ log_info "model: ${REVIEW_MODEL}"
 log_info "effort: ${REVIEW_EFFORT}"
 
 CONTEXT_HINT=""
-if [[ "$DRY_RUN" == 1 && "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
+if [[ "${PRA_CONTEXT_MAP:-0}" == 1 ]]; then
   if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "$SCRATCH" "$DIFF_FILE")"; then
     log_info "context map unavailable, continuing without it"
   elif [[ -n "$context_map" ]] && printf '%s\n' "$context_map" >"$SCRATCH/.pr-review-context.json"; then
@@ -148,7 +151,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
-  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" "${CONTEXT_HINT:-}" >"$role_prompt"
+  print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue
