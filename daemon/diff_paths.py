@@ -168,23 +168,39 @@ def paths_in_diff(text: str) -> list[str]:
     `.py` to `.md` removed code even though the surviving name says otherwise.
     Callers wanting one entry per file want `changed_files`.
     """
-    seen: dict[str, None] = {}
-    for header, *lines in _file_blocks(text):
-        paths = []
-        for line in lines:
-            if line.startswith("@@"):
-                break
-            for path in (
-                parse_diff_path(line, "a/"),
-                parse_diff_path(line, "b/"),
-                parse_rename_path(line),
-            ):
-                if path is not None:
-                    paths.append(path)
-        if not paths and (path := _same_name_header_path(header)) is not None:
-            paths.append(path)
-        seen.update(dict.fromkeys(paths))
-    return list(seen)
+    return list(dict.fromkeys(path for block in _file_blocks(text) for path in _block_paths(block)))
+
+
+def _block_paths(block: list[str]) -> list[str]:
+    header, *lines = block
+    paths = []
+    for line in lines:
+        if line.startswith("@@"):
+            break
+        for path in (
+            parse_diff_path(line, "a/"),
+            parse_diff_path(line, "b/"),
+            parse_rename_path(line),
+        ):
+            if path is not None:
+                paths.append(path)
+    if not paths and (path := _same_name_header_path(header)) is not None:
+        paths.append(path)
+    return paths
+
+
+def diff_for_paths(text: str, paths: set[str]) -> str:
+    """Keep both sides of a rename and fall back to the full diff for off-diff findings."""
+    missing = paths.copy()
+    selected = []
+    for block in _file_blocks(text):
+        matched = paths.intersection(_block_paths(block))
+        if matched:
+            selected.extend(block)
+            missing.difference_update(matched)
+    if missing or not selected:
+        return text
+    return "\n".join(selected).removesuffix("\n") + ("\n" if text.endswith("\n") else "")
 
 
 def changed_files(text: str) -> list[str]:

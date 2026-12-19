@@ -126,6 +126,39 @@ def test_mixed_pr_sends_pr_description_only_to_intent_batch(tmp_path):
     assert "Switches all SQL to bound params." in by_finder["intent"]
 
 
+def test_write_batch_prompts_scopes_and_reduces_each_batch(tmp_path):
+    geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
+    diff = (
+        "diff --git a/icon.svg b/icon.svg\n"
+        "--- a/icon.svg\n"
+        "+++ b/icon.svg\n"
+        "@@ -1 +1 @@\n"
+        f'-<path d="{geometry}"/>\n+<path d="{geometry}" fill="red"/>\n'
+        "diff --git a/src/db.py b/src/db.py\n"
+        "--- a/src/db.py\n"
+        "+++ b/src/db.py\n"
+        "@@ -1 +1 @@\n-old\n+new\n"
+    )
+    author = {
+        "summary": "",
+        "comments": [
+            _finding("code", path="icon.svg", line=1),
+            _finding("security", path="src/db.py", line=1),
+        ],
+    }
+
+    written = verifier_prompt.write_batch_prompts(
+        author, diff, tmp_path, full_diff_path=".pr-review-diff.txt"
+    )
+    prompts = {finder: path.read_text() for finder, path in written}
+
+    assert geometry not in prompts["code"]
+    assert "[… " in prompts["code"]
+    assert "src/db.py" not in prompts["code"]
+    assert "icon.svg" not in prompts["security"]
+    assert "`.pr-review-diff.txt`" in prompts["security"]
+
+
 # --- Finder-type batching and duplicate handling -----------------------------
 
 

@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
 from anchor_findings import numbered_diff  # noqa: E402
+from diff_paths import diff_for_paths  # noqa: E402
 
 INTENT_FINDER = "intent"
 
@@ -68,6 +69,7 @@ def build_prompt(
     numbered_diff: str,
     *,
     intent_text: str | None = None,
+    full_diff_path: str | None = None,
 ) -> str:
     """Render one Verifier batch prompt.
 
@@ -94,6 +96,11 @@ def build_prompt(
     if violations:
         parts.append("=== INLINE COMMENT VOICE VIOLATIONS ===\n" + "\n".join(violations))
     parts.append(f"=== DIFF (line-numbered) ===\n{numbered_diff}")
+    if full_diff_path:
+        parts.append(
+            "The inline diff focuses on candidate files. Check the full diff at "
+            f"`{full_diff_path}` for related changes or omitted SVG coordinates."
+        )
     if finder == INTENT_FINDER and intent_text and intent_text.strip():
         parts.append(f"=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n{intent_text}")
     return "\n\n".join(parts) + "\n"
@@ -101,17 +108,28 @@ def build_prompt(
 
 def write_batch_prompts(
     author: dict,
-    numbered_diff: str,
+    diff: str,
     out_dir: Path,
     *,
     prefix: str = ".pr-review-verifier-prompt",
     intent_text: str | None = None,
+    full_diff_path: str | None = None,
 ) -> list[tuple[str, Path]]:
     written: list[tuple[str, Path]] = []
     for i, (finder, batch_payload) in enumerate(partition_batches(author)):
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", finder).strip("-") or "batch"
         path = out_dir / f"{prefix}-{i}-{safe}.txt"
-        path.write_text(build_prompt(finder, batch_payload, numbered_diff, intent_text=intent_text))
+        paths = {comment.get("path", "") for comment in batch_payload["comments"]}
+        rendered = numbered_diff(diff_for_paths(diff, paths), include_removed=True)
+        path.write_text(
+            build_prompt(
+                finder,
+                batch_payload,
+                rendered,
+                intent_text=intent_text,
+                full_diff_path=full_diff_path,
+            )
+        )
         written.append((finder, path))
     return written
 
@@ -135,7 +153,7 @@ def main() -> int:
     args = parser.parse_args()
 
     author = json.loads(args.author.read_text())
-    numbered = numbered_diff(args.diff.read_text(), include_removed=True)
+    diff = args.diff.read_text()
     intent_text: str | None = None
     if args.intent is not None and args.intent.is_file():
         raw_intent = args.intent.read_text()
@@ -143,7 +161,12 @@ def main() -> int:
             intent_text = raw_intent
 
     for finder, path in write_batch_prompts(
-        author, numbered, args.out_dir, prefix=args.prefix, intent_text=intent_text
+        author,
+        diff,
+        args.out_dir,
+        prefix=args.prefix,
+        intent_text=intent_text,
+        full_diff_path=args.diff.name,
     ):
         print(f"{finder}\t{path}")
     return 0
