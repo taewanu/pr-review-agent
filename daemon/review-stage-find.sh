@@ -3,6 +3,13 @@
 
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
+DIFF_SECTIONS="$(LC_ALL=C awk '
+  sub(/^ *│diff --git /, "") {
+    sections = sections NR " " $0 "\n"
+    if (length(sections) > 1024) exit
+  }
+  END { if (length(sections) <= 1024) printf "%s", sections }
+' "$NUMBERED_FILE")" || DIFF_SECTIONS=""
 
 semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
 route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
@@ -27,6 +34,9 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
+  elif [[ "$model_risky" == oversized ]]; then
+    # Request security coverage without adding a second Code Finder on size alone.
+    route="$(jq -c '.run_security_finder = true' <<<"$route")"
   elif [[ "$model_risky" == true ]]; then
     PR_RISKY=true
     route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin --model-risky <<<"$meta")"
@@ -165,9 +175,6 @@ for role_i in "${!LENS_LABELS[@]}"; do
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
   print_role_task "$role_label" "$NUMBERED_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
-  if [[ "$role_label" == code && -n "$STATIC_HINTS" ]]; then
-    printf '\n%s\n' "$STATIC_HINTS" >>"$role_prompt"
-  fi
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue

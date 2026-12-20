@@ -169,6 +169,7 @@ def test_agy_risk_check_uses_low_by_default_and_respects_overrides(base, risk_mo
         assert _flag(call["argv"], "--effort") == EFFORT
     else:
         assert "--effort" not in call["argv"]
+    assert call["input"]["message"]["content"].endswith("\n\n" + diff.read_text())
 
 
 @pytest.mark.parametrize("role", ["code", "intent", "security"])
