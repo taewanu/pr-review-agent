@@ -14,6 +14,7 @@ from pathlib import Path
 
 from codex_exec import follow
 from stream_format import (
+    ToolUsage,
     clone_roots,
     closing_line,
     describe_tool,
@@ -57,7 +58,7 @@ def format_stream(
     start = clock()
     roots = clone_roots()
     result = None
-    tool_calls = 0
+    tools = ToolUsage()
     for line in lines:
         try:
             event = json.loads(line)
@@ -70,7 +71,7 @@ def format_stream(
             continue
         step = event.get("step_update") or {}
         if step.get("step_type") == "tool" and step.get("state") in ("DONE", "ERROR"):
-            tool_calls += 1
+            tools.record(step.get("tool_name"), (step.get("tool_info") or {}).get("parameters"))
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
@@ -93,6 +94,7 @@ def format_stream(
             "total_tokens": "total_tokens",
         },
     )
+    tool_calls = tools.counts
     write_usage(usage_out, [counters], tool_calls)
     if result.get("status") != "SUCCESS":
         status = " ".join(str(result.get("status")).split())

@@ -35,11 +35,48 @@ MIN_TEXT_COLUMNS = 20
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def write_usage(path: Path | None, usage: list[dict], tool_calls: int) -> None:
+class ToolUsage:
+    """Count repeat requests within one attempt without writing arguments to disk."""
+
+    def __init__(self):
+        self.counts = dict.fromkeys(
+            ("read", "search", "shell", "other", "repeat", "reread", "context"), 0
+        )
+        self.requests: set[int] = set()
+        self.paths: set[int] = set()
+
+    def record(self, name, args):
+        if name in ("Read", "view_file", "read_file"):
+            kind = "read"
+        elif name in ("Grep", "Glob", "grep_search", "find_by_name", "list_dir"):
+            kind = "search"
+        elif name in ("Bash", "run_command", "command_execution"):
+            kind = "shell"
+        else:
+            kind = "other"
+        self.counts[kind] += 1
+        if not isinstance(name, str) or not name or not isinstance(args, dict) or not args:
+            return
+        request = hash((name, json.dumps(args, sort_keys=True)))
+        self.counts["repeat"] += request in self.requests
+        self.requests.add(request)
+        if kind == "read":
+            for key in ("file_path", "path", "Path", "AbsolutePath"):
+                path = args.get(key)
+                if isinstance(path, str) and path:
+                    identity = hash(path)
+                    self.counts["reread"] += identity in self.paths
+                    self.paths.add(identity)
+                    self.counts["context"] += Path(path).name == ".pr-review-context.json"
+                    break
+
+
+def write_usage(path: Path | None, usage: list[dict], tools: dict[str, int]) -> None:
     """Write only counters already extracted from a harness event."""
     if path is None:
         return
-    data = json.dumps({"usage": usage, "tool_calls": tool_calls}).encode()
+    total = sum(tools.get(kind, 0) for kind in ("read", "search", "shell", "other"))
+    data = json.dumps({"usage": usage, "tool_calls": total, "tools": tools}).encode()
     flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -215,7 +252,7 @@ def run(
     saw_result = False
     turns: int | None = None
     last_cost: float | None = None
-    tool_calls = 0
+    tools = ToolUsage()
     model_usage: dict = {}
     for line in stream:
         line = line.strip()
@@ -263,11 +300,9 @@ def run(
                             tokens += value
                 cost_out.with_suffix(".tokens").write_text(str(int(tokens)))
         if event.get("type") == "assistant":
-            tool_calls += sum(
-                block.get("type") == "tool_use"
-                for block in (event.get("message", {}).get("content", []))
-                if isinstance(block, dict)
-            )
+            for block in event.get("message", {}).get("content", []):
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tools.record(block.get("name"), block.get("input"))
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
@@ -288,7 +323,7 @@ def run(
                     },
                 )
                 usage.append({"model": model, **counters})
-            write_usage(usage_out, usage, tool_calls)
+            write_usage(usage_out, usage, tools.counts)
         emit(closing_line(turns, clock() - start, last_cost), prefix, text_columns(prefix))
     return 0
 

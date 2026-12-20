@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from stream_format import (
+    ToolUsage,
     clone_roots,
     closing_line,
     describe_tool,
@@ -304,6 +305,7 @@ def format_stream(
     failure = ""
     tokens = None
     usage = {}
+    tools = ToolUsage()
     tool_calls = 0
     for line in lines:
         try:
@@ -328,6 +330,9 @@ def format_stream(
         if event.get("type") == "item.completed":
             item = event.get("item") or {}
             tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
+            if item.get("type") == "command_execution":
+                command = item.get("command")
+                tools.record("command_execution", {"command": command} if command else None)
         failed = failed or event_type == "turn.failed"
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
@@ -340,7 +345,17 @@ def format_stream(
             stream.write(f"\n{failure}\n")
     if tokens is not None:
         tokens_out.write_text(str(tokens))
-        write_usage(usage_out, [usage], tool_calls)
+        # Shell commands do not identify which files the command actually read.
+        shell = tools.counts["shell"]
+        write_usage(
+            usage_out,
+            [usage],
+            {
+                "shell": shell,
+                "other": tool_calls - shell,
+                "repeat": tools.counts["repeat"],
+            },
+        )
         emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
     return 1 if failed else 0
 
