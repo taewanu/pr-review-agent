@@ -245,7 +245,7 @@ run_agent() (
     rm -rf -- "$4.account"
   fi
   local primary="$harness:$model" pool deadline earliest="" attempted=" " prior="" fallback="" ran=0
-  local targets="$primary" note=()
+  local targets="$primary" note=() effort="${REVIEW_EFFORT:-}"
   if [[ -n "${REVIEW_FALLBACK_TARGETS:-}" && "$harness" != claude ]]; then
     case "$step" in
       code | code-*)
@@ -260,6 +260,9 @@ run_agent() (
   fi
   rm -rf -- "$4.quota" "$4.codex-quota"
   while IFS=: read -r harness model; do
+    if [[ "$harness:$model" != "$primary" && " ${tried_council_targets:-} " == *" $harness:$model "* ]]; then
+      continue
+    fi
     pool="$(review_quota_pool "$harness" "$model")" || return 1
     [[ "$attempted" != *" $pool "* ]] || continue
     attempted+="$pool "
@@ -268,11 +271,11 @@ run_agent() (
       rc=1
     else
       if [[ "$harness:$model" != "$primary" ]]; then
-        [[ " ${tried_council_targets:-} " != *" $harness:$model "* ]] || continue
         if ! command -v "$harness" >/dev/null 2>&1 || ! require_review_harness "$harness"; then
           log_info "$step: fallback $harness unavailable"
           continue
         fi
+        effort=""
         fallback="quota fallback from $primary"
         note=(--message "$fallback")
         log_info "$step: $fallback to $harness:$model"
@@ -283,11 +286,8 @@ run_agent() (
       ran=1
       rc=0
       ui_event agent-start --name "$step" --raw "$4" --model "$model" --harness "$harness" ${note[@]+"${note[@]}"}
-      case "$harness" in
-        claude | codex | agy)
-          REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" "run_agent_$harness" "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$?
-          ;;
-      esac
+      REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" \
+        "run_agent_$harness" "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$?
       record_usage_observation "$4.usage.json" "$harness" "$model" "$step"
       if [[ "$prior" =~ ^[0-9]+$ ]]; then
         local current=0
@@ -343,19 +343,31 @@ review_quota_pool() {
 }
 
 stop_on_review_quota_failure() {
-  local raw deadline
+  local raw deadline code_reset=0 required_reset=0 scope
   for raw in "$@"; do
     [[ -s "$raw.quota" ]] || continue
     IFS= read -r deadline <"$raw.quota" || continue
     [[ "$deadline" =~ ^[0-9]+$ ]] || continue
-    # shellcheck disable=SC2034
-    STATUS_PAUSE_UNTIL="$deadline"
-    if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 ]]; then
-      session_pause_write "$deadline" "review-$DRY_RUN-$BASE_OWNER+$BASE_REPO-$PR_NUMBER-$HEAD_OID" >/dev/null || true
-    fi
-    log_failure session-limit "$PR_URL" "$HEAD_OID" "no available model for required role"
-    exit 1
+    # Any Code Finder can cover the code role. Every other required role must recover.
+    case "${raw##*/}" in
+      .pr-review-raw.txt | .pr-review-raw-code-*.txt)
+        if ((code_reset == 0 || deadline < code_reset)); then
+          code_reset=$deadline
+        fi
+        ;;
+      *) ((deadline <= required_reset)) || required_reset=$deadline ;;
+    esac
   done
+  ((code_reset <= required_reset)) || required_reset=$code_reset
+  ((required_reset > 0)) || return 0
+  # shellcheck disable=SC2034
+  STATUS_PAUSE_UNTIL="$required_reset"
+  if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 ]]; then
+    scope="$(review_pause_scope "$DRY_RUN" "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$HEAD_OID")"
+    session_pause_write "$required_reset" "$scope" >/dev/null || true
+  fi
+  log_failure session-limit "$PR_URL" "$HEAD_OID" "no available model for required role"
+  exit 1
 }
 
 stop_on_review_account_failure() {

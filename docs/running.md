@@ -66,7 +66,9 @@ The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Cla
 
 Both live reviews and dry runs skip a quota-limited group until its reset, or for one hour if the reset is unknown. Codex, Gemini on agy, and other models on agy have separate timers. When a Code Finder hits its limit, a valid result from another Code Finder is enough to continue without another call.
 
-Set `REVIEW_FALLBACK_MODELS` to an ordered, comma-separated list such as `codex:my-model,agy:gemini-my-model` to allow retries on the listed providers. Each provider you enable can receive review data and charge for usage. Leave it unset to disable retries. A quota failure retries only the affected role, at most once per group. Other errors do not trigger a provider switch. If a required role exhausts its options, polling defers that PR revision in the current mode while other reviews continue.
+Set `REVIEW_FALLBACK_MODELS` to an ordered, comma-separated list such as `codex:my-model,agy:gemini-my-model` to allow retries on the listed providers. Each provider you enable can receive review data and charge for usage. Leave it unset to disable retries.
+
+A quota failure retries only the affected role, at most once per group. Retries use the fallback model's default effort because supported levels vary by model. Other errors do not trigger a provider switch. If a required role exhausts its options, polling defers that PR revision in the current mode while other reviews continue.
 
 ## How it works
 

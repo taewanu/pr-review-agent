@@ -19,6 +19,7 @@ codex() { exit 99; }
 agy() { exit 99; }
 fake() {
   echo "$REVIEW_HARNESS:$REVIEW_MODEL $4" >>calls
+  echo "$REVIEW_EFFORT" >>efforts
   echo 5 >"$3.tokens"
   if [[ "$REVIEW_MODEL" == bad ]]; then echo broken >"$3"; return 0; fi
   if [[ "$REVIEW_MODEL" == ordinary ]]; then return 3; fi
@@ -74,6 +75,7 @@ REVIEW_MODEL=gemini-test run_agent read-only 1 prompt unrelated {step}
     ]
     assert (tmp_path / "first.tokens").read_text().strip() == "10"
     assert (tmp_path / "next.tokens").read_text().strip() == "5"
+    assert (tmp_path / "efforts").read_text().splitlines() == ["low", "", "", "low"]
     assert not (tmp_path / "session-pause.epoch").exists()
     assert not (tmp_path / "first.quota").exists()
 
@@ -143,6 +145,42 @@ python3 "$(dirname "$1")/merge_findings.py" --no-style --require-each-lens \\
 """,
     )
     assert calls == ["agy:claude-test code", "agy:gemini-test code-2"]
+
+
+def test_previously_tried_model_does_not_consume_a_fallback_attempt(tmp_path):
+    calls = dispatch(
+        tmp_path,
+        """
+code_member_count=2
+REVIEW_FALLBACK_TARGETS=$'codex:bad\ncodex:backup'
+run_role_agents 1 code prompt .pr-review-raw.txt review-agent-code agy claude-test \\
+  code-2 prompt .pr-review-raw-code-2.txt review-agent-code codex bad
+""",
+    )
+    assert sorted(calls) == sorted(
+        ["agy:claude-test code", "codex:bad code-2", "codex:backup code"]
+    )
+
+
+@pytest.mark.parametrize("other,expected", [(0, 4102444800), (4102444900, 4102444900)])
+def test_retry_waits_for_one_code_finder_and_all_other_required_roles(tmp_path, other, expected):
+    dispatch(
+        tmp_path,
+        f"""
+touch calls
+PR_REVIEW_FROM_POLL=1 DRY_RUN=0 BASE_OWNER=Org BASE_REPO=Repo PR_NUMBER=1 HEAD_OID=abc PR_URL=test
+echo 4102445000 >.pr-review-raw.txt.quota
+echo 4102444800 >.pr-review-raw-code-2.txt.quota
+if (({other})); then echo {other} >.pr-review-raw-security.txt.quota; fi
+stop_on_review_quota_failure .pr-review-raw.txt .pr-review-raw-security.txt \\
+  .pr-review-raw-code-2.txt
+""",
+        rc=1,
+    )
+    assert [p.name for p in tmp_path.glob("*.epoch")] == [
+        "session-pause-review-0-org+repo-1-abc.epoch"
+    ]
+    assert int((tmp_path / "session-pause-review-0-org+repo-1-abc.epoch").read_text()) == expected
 
 
 def test_exhausted_targets_only_defer_the_current_poll_head(tmp_path):

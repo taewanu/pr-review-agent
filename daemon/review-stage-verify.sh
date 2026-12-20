@@ -115,7 +115,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     edit_rc="${batch_results[$batch_idx]}"
     if ((edit_rc != 0)); then
       stop_on_review_account_failure "$batch_raw"
-      stop_on_review_quota_failure "$batch_raw"
+      stop_on_review_quota_failure "${batch_raw_files[@]}"
     fi
     if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
       log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) exceeded ${EDITOR_AGENT_TIMEOUT}s"

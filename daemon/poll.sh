@@ -206,7 +206,8 @@ for ri in "${!REPOS[@]}"; do
       log_info "session limit pause active, polling resumes at $(format_clock_time "$PAUSE_UNTIL")"
       break 2
     fi
-    if PAUSE_UNTIL="$(session_pause_active --read-only "review-$dry_run-$owner+$repo_name-$pr_number-$head_sha")"; then
+    pause_scope="$(review_pause_scope "$dry_run" "$owner" "$repo_name" "$pr_number" "$head_sha")"
+    if PAUSE_UNTIL="$(session_pause_active --read-only "$pause_scope")"; then
       log_info "skipped (quota until $(format_clock_time "$PAUSE_UNTIL")): $pr_url"
       continue
     fi

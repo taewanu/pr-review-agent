@@ -180,6 +180,10 @@ write_heartbeat() {
   fi
 }
 
+review_pause_scope() {
+  printf 'review-%s-%s+%s-%s-%s' "$@" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
 _session_pause_path() {
   printf '%s/session-pause%s.epoch' "$(_state_dir)" "${1:+-$1}"
 }
