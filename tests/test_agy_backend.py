@@ -167,6 +167,7 @@ def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
         assert _flag(call["argv"], "--effort") == EFFORT
     else:
         assert "--effort" not in call["argv"]
+    assert call["input"]["message"]["content"].endswith("\n\n" + diff.read_text())
 
 
 @pytest.mark.parametrize("role", ["code", "intent", "security"])

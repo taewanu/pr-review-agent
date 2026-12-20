@@ -96,6 +96,8 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
       grep -q 'copy the exact quote from diff without its diff marker' "$3" || return 1
+      [[ "$(grep -c 'diff --git a/src/auth.py' "$3")" == 1 ]] || return 1
+      grep -q 'Do not run tests or builds' "$3" || return 1
       case "$6" in
         review-agent-code)
           [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
@@ -221,6 +223,7 @@ def _run_routing(
     path: str = "main.py",
     extra_path: str | None = None,
     risk_response: str = '{"risky":false}',
+    added: str = "new",
 ) -> list[str]:
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
@@ -230,7 +233,7 @@ def _run_routing(
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(
         "".join(
-            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+new\n"
+            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+{added}\n"
             for p in (path, extra_path)
             if p
         )
@@ -259,9 +262,8 @@ def _run_routing(
     risk_response="$6"
     run_agent() {
       [[ "$1:$5:$6:$REVIEW_MODEL" == read-only:risk-check:review-agent-risk-check:haiku &&
-         "$PWD" != "$SCRATCH" && "$(ls -A)" == "$NUMBERED_BASENAME" &&
-         "$(cat "$3")" == "$NUMBERED_BASENAME" ]] || return 99
-      cmp "$NUMBERED_FILE" "$NUMBERED_BASENAME" || return 99
+         "$PWD" != "$SCRATCH" && -z "$(ls -A)" ]] || return 99
+      cmp "$NUMBERED_FILE" "$3" || return 99
       touch "$CODE_DIR/risk-check-called"
       if [[ "$risk_response" == exit-error ]]; then
         return 1
@@ -276,6 +278,7 @@ def _run_routing(
     printf 'roles=%s\n' "${LENS_LABELS[*]}"
     printf 'payloads=%s\n' "${LENS_RAW_FILES[*]##*/}"
     printf 'verdict=%s\n' "$ROUTE_VERDICT"
+    STATIC_HINTS=static-signal print_role_task code "$NUMBERED_FILE" "" >"$SCRATCH/finder-prompt"
     """
     )
     result = subprocess.run(
@@ -370,6 +373,30 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
     ]
     assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
     assert "code_models=2" in risky[0] and "code_models=1" in ordinary[0]
+
+
+def test_numbered_diff_fits_exactly_or_falls_back_to_the_complete_file(tmp_path):
+    baseline = tmp_path / "baseline"
+    _run_routing(baseline, "", 0, added="")
+    overhead = (baseline / "numbered").stat().st_size
+    last_line = "x" * (64 * 1024 - overhead - 3) + "끝"
+    exact = tmp_path / "exact"
+    output = _run_routing(exact, "", 0, added=last_line)
+    numbered = (exact / "numbered").read_bytes()
+    assert len(numbered) == 64 * 1024
+    assert "model_risky=false" in output[0]
+    prompt = (exact / "finder-prompt").read_bytes()
+    assert b"static-signal" in prompt and prompt.endswith(numbered)
+
+    large = tmp_path / "large"
+    output = _run_routing(large, "", 0, added=last_line + "!")
+    assert not (large / "code-output" / "risk-check-called").exists()
+    assert "model_risky=oversized" in output[0]
+    assert "code_models=1" in output[0]
+    assert output[-3] == "roles=code security"
+    prompt = (large / "finder-prompt").read_text()
+    assert "diff in numbered" in prompt and "diff --git" not in prompt
+    assert (large / "numbered").read_text().endswith("끝!\n")
 
 
 def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):

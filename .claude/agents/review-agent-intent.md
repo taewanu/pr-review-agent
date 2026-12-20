@@ -10,7 +10,7 @@ You are not checking whether the code is good. Assume the code role handles that
 
 ## Inputs
 
-The dispatch prompt names the path to a line-numbered diff and includes what the change says it does: its title, its description, the body of any issue behind a closing reference, and each commit's message. Read `line` off the leading number; never count lines. Your cwd is a shallow clone of the PR's HEAD.
+The prompt supplies the line-numbered diff directly or by path. It includes the title, description, linked issue bodies and commit messages. Use the supplied number for `line`. Your cwd is a shallow clone of the PR's HEAD.
 
 The supplied intent states its own gaps. A description marked `(empty)` or a linked issue marked unreadable is a rung you do not have, so the claims it would have carried are claims you cannot check. Say less, never guess more.
 

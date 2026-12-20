@@ -2,6 +2,8 @@
 
 The daemon adds the matching section to each Finder's prompt. The Security Finder runs when the path list, Semgrep, or the diff-only risk check flags the change.
 
+Risk Check and the Finders receive the full numbered diff in their prompts up to 64 KiB. Above that limit, Finders read the diff from a file. For a nonempty change beyond prose, the daemon then sends the change directly to the Security Finder so a partial Risk Check cannot clear it. Size alone does not add a second Code Finder.
+
 ## Code
 
 Look for both defects you can trace and costs the code imposes on its maintainers. Label the latter as judgment calls, with type `refactor` or `polish`, never `bug`.
