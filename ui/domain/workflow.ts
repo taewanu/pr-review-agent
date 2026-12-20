@@ -135,15 +135,22 @@ export function trimUnusedCouncilMembers(settings: Settings): Settings {
   return { ...settings, council: members.slice(0, codeFinderModelLimit).join(',') };
 }
 
+export function workflowModelName(settings: Settings, defaultModel: string) {
+  return (
+    settings.model ||
+    (settings.harness === 'claude' ? defaultModel || '(daemon default)' : '(choose a model)')
+  );
+}
+
 export function codeModels(settings: Settings, defaultModel: string): string[] {
   const members = councilMembers(settings);
   return members.length
     ? members
-    : [modelTarget(settings.model || defaultModel || '(default)', settings.harness)];
+    : [modelTarget(workflowModelName(settings, defaultModel), settings.harness)];
 }
 
 export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowStep[] {
-  const reviewModel = modelTarget(settings.model || defaultModel || '(default)', settings.harness);
+  const reviewModel = modelTarget(workflowModelName(settings, defaultModel), settings.harness);
   const smallStepModels: Record<string, string> = {
     claude: 'claude:haiku',
     codex: 'codex:gpt-5.6-luna',
@@ -252,8 +259,8 @@ export function draftChanges(saved: Settings, draft: Settings, defaultModel = ''
     changes.push({
       id: 'model',
       label: 'Default model',
-      before: saved.model || defaultModel || '(daemon default)',
-      after: draft.model || defaultModel || '(daemon default)',
+      before: workflowModelName(saved, defaultModel),
+      after: workflowModelName(draft, defaultModel),
     });
   if (saved.effort !== draft.effort)
     changes.push({ id: 'effort', label: 'Effort', before: saved.effort, after: draft.effort });
@@ -338,7 +345,7 @@ export function cycleStepModel(
   if (isCouncil) {
     const members = councilMembers(current);
     if (id === 'code' && members.length <= 1) {
-      const fallback = modelTarget(current.model || defaultModel || '(default)', current.harness);
+      const fallback = modelTarget(workflowModelName(current, defaultModel), current.harness);
       const options = ['', ...ring.filter((model) => model !== fallback)];
       if (options.length < 2) return { settings: current, changed: false };
       const currentValue = members.length === 1 && members[0] !== fallback ? members[0] : '';

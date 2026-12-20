@@ -23,6 +23,15 @@ import { isSettingsRecord, saveArguments, stepModelKeys } from '../domain/setup.
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent } from '../domain/review.js';
 
+test('a CLI without a configured model cannot inherit another CLI’s default', () => {
+  for (const harness of ['agy', 'codex']) {
+    const settings = { ...defaultSettings, harness, model: '' };
+    const steps = workflowModelSettings(settings, 'claude-default');
+    assert.equal(steps.find((step) => step.id === 'code')?.model, `${harness}:(choose a model)`);
+    assert.ok(steps.every((step) => !step.model.includes('claude-default')));
+  }
+});
+
 test('workflow includes every model step and a non-model router, without a fixed council', () => {
   const steps = workflowSteps(defaultSettings, 'review-model');
   assert.equal(steps.length, 9);

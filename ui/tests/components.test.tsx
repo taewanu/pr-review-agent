@@ -51,6 +51,24 @@ test('menu arrows wrap and Enter submits exactly the visible selection', async (
   assert.equal(selected, 'b');
 });
 
+test('catalog results inserted above a focused model preserve the Enter target', async () => {
+  let selected = '';
+  const menu = (names: string[]) => (
+    <Menu
+      items={names.map((value) => ({ label: value, value }))}
+      onSelect={(value) => {
+        selected = value;
+      }}
+    />
+  );
+  const app = await mount(menu(['assigned', 'focused']));
+  await press(app, '\x1b[B');
+  await act(async () => app.rerender(menu(['assigned', 'discovered', 'focused'])));
+  assert.match(app.lastFrame() ?? '', /› focused/);
+  await press(app, '\r');
+  assert.equal(selected, 'focused');
+});
+
 test('editing preserves Unicode and Ctrl+U clears without submitting', async () => {
   let submitted = '';
   const app = await mount(

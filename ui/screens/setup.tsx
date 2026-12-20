@@ -17,23 +17,20 @@ import {
   maxParallelMin,
   maxParallelPresets,
   normalizedMaxParallel,
-  type CatalogModel,
 } from '../domain/setup.js';
 import {
   codeFinderModelLimit,
   councilMembers,
   stepDraftDiff,
   uniqueEditableModels,
+  workflowModelName,
   type StepOrigin,
 } from '../domain/workflow.js';
+import { ModelPicker } from './model-picker.js';
 import { ModelDiagram } from './model-diagram.js';
 import { SetupNavigation } from './setup-navigation.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
-
-function catalogMenuItem({ label, value, hint }: CatalogModel): MenuItem<string> {
-  return { label, value, detail: hint && `· Supported efforts: ${hint.replaceAll(',', ', ')}` };
-}
 
 function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
   switch (origin) {
@@ -71,7 +68,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
   const spinner = SPINNER_FRAMES[spinnerFrame];
   const parallel = normalizedMaxParallel(settings);
   const savedParallel = normalizedMaxParallel(savedSettings);
-  const defaultDisplay = `${settings.harness}:${settings.model || defaultModel || '(daemon default)'}`;
+  const defaultDisplay = `${settings.harness}:${workflowModelName(settings, defaultModel)}`;
   const councilList = councilMembers(settings);
   const unusedCount = Math.max(0, councilList.length - codeFinderModelLimit);
   const councilAdd = setup.editingStep === 'council-add';
@@ -94,17 +91,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       : /^code-\d+$/.test(setup.editingStep)
         ? Number(setup.editingStep.slice(5)) - 1
         : undefined);
-  const includePickerModel = (model: string) =>
-    !model.includes('(') &&
-    (!councilAdd || !councilList.includes(model)) &&
-    (pickerCouncilIndex === undefined ||
-      !councilList.some((member, i) => i !== pickerCouncilIndex && member === model));
   const configuredModels = uniqueEditableModels(setup.steps);
-  const pickerSubtitle = councilAdd
-    ? `CLI ${setup.pickerHarness} · appended to Code Finder council`
-    : councilReplaceIndex !== undefined
-      ? `CLI ${setup.pickerHarness} · slot #${councilReplaceIndex + 1} (${councilReplaceIndex < codeFinderModelLimit ? 'active' : 'unused'})`
-      : `CLI ${setup.pickerHarness} · ${editing?.condition ?? ''}`;
   const councilSummary =
     councilList.length === 0
       ? 'default (1 model)'
@@ -147,7 +134,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       label: 'Default model'.padEnd(18),
       value: 'model',
       section: 'Defaults & concurrency',
-      detail: (settings.model || defaultModel || '(daemon default)').padEnd(22),
+      detail: workflowModelName(settings, defaultModel).padEnd(22),
       badge: changeById.has('model') ? 'edited' : undefined,
       badgeColor: 'yellow',
       hint: 'Model inherited by workflow steps that do not have a custom override.',
@@ -279,13 +266,16 @@ export function Setup({ onBack }: { onBack: () => void }) {
 
   return (
     <Box flexDirection="column">
-      {diagram ? (
+      {screen === 'picker' ? null : diagram ? (
         <Box flexDirection="column">
           <Text bold color={changes.length ? 'yellow' : 'cyan'} wrap="truncate-end">
             Workflow & models · {statusTag}
           </Text>
           <Text dimColor wrap="truncate-end">
-            Default {defaultDisplay} · Effort {settings.effort} · Parallel {parallel}
+            <Text color="green">
+              {!defaultDisplay.includes('(') && '✓ '}Default {defaultDisplay}
+            </Text>{' '}
+            · Effort {settings.effort} · Parallel {parallel}
           </Text>
         </Box>
       ) : (
@@ -308,7 +298,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </Panel>
       )}
 
-      {!busy && notice && screen !== 'done' && (
+      {!busy && notice && screen !== 'done' && screen !== 'picker' && (
         <Text color="yellow" wrap="truncate-end">
           {notice}
         </Text>
@@ -389,61 +379,13 @@ export function Setup({ onBack }: { onBack: () => void }) {
       )}
 
       {!busy && screen === 'picker' && (
-        <>
-          <Box marginTop={1} flexDirection="column">
-            <Text bold color="cyan">
-              {councilAdd
-                ? 'Add model to Code Finder council'
-                : `Editing ${pickerLabel} · current: ${pickerCurrentModel}`}
-            </Text>
-            <Text dimColor>{pickerSubtitle}</Text>
-            {setup.catalogLoading && <Text dimColor>Discovering CLI models…</Text>}
-          </Box>
-          <Menu
-            onSelect={(value) => {
-              if (value === 'inherit') setup.chooseModel('');
-              else if (value === 'cli') setScreen('stepHarness');
-              else if (value === 'custom') setScreen('stepModel');
-              else if (value === 'discover') void setup.discover();
-              else setup.chooseModel(value);
-            }}
-            items={[
-              ...(!councilAdd
-                ? [
-                    {
-                      label:
-                        councilReplaceIndex !== undefined ||
-                        (settings.council && setup.editingStep.startsWith('code'))
-                          ? 'Remove this council member'
-                          : 'Use workflow default',
-                      value: 'inherit',
-                      current: councilReplaceIndex === undefined && editing?.origin === 'default',
-                    },
-                  ]
-                : []),
-              ...configuredModels.filter(includePickerModel).map((model) => ({
-                label: model,
-                value: model,
-                current: pickerCurrentModel === model,
-              })),
-              { label: 'Choose CLI', value: 'cli', detail: `currently ${setup.pickerHarness}` },
-              ...(setup.pickerHarness !== 'claude'
-                ? [{ label: 'Discover available models', value: 'discover' }]
-                : []),
-              { label: 'Enter model name…', value: 'custom' },
-              ...setup.catalogModels
-                .filter(
-                  (model) =>
-                    !configuredModels.includes(model.value) && includePickerModel(model.value),
-                )
-                .map((model) => ({
-                  ...catalogMenuItem(model),
-                  section: 'CLI models',
-                  current: pickerCurrentModel === model.value,
-                })),
-            ]}
-          />
-        </>
+        <ModelPicker
+          setup={setup}
+          label={pickerLabel}
+          current={pickerCurrentModel}
+          workflowDefault={defaultDisplay}
+          councilIndex={pickerCouncilIndex}
+        />
       )}
 
       {!busy && screen === 'stepHarness' && (
@@ -697,17 +639,21 @@ export function Setup({ onBack }: { onBack: () => void }) {
         <>
           <Box marginTop={1}>
             <Text bold color="cyan">
-              Choose discovered model
-              {setup.editingStep ? ` for ${pickerLabel}` : ' (default)'}
+              Choose workflow default · {settings.harness}
             </Text>
           </Box>
           <Menu
+            initial={Math.max(
+              0,
+              setup.models.findIndex((item) => item.value === settings.model),
+            )}
             items={setup.models.map((item) => ({
-              ...catalogMenuItem(item),
-              current: setup.editingStep
-                ? pickerCurrentModel === `${setup.pickerHarness}:${item.value}` ||
-                  pickerCurrentModel === item.value
-                : settings.model === item.value,
+              ...item,
+              hint: item.hint && `Supported efforts: ${item.hint.replaceAll(',', ', ')}`,
+              current: settings.model === item.value,
+              badge: configuredModels.includes(`${settings.harness}:${item.value}`)
+                ? 'in use'
+                : undefined,
             }))}
             onSelect={setup.selectCatalogModel}
           />

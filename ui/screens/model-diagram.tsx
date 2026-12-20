@@ -53,6 +53,9 @@ export function ModelDiagram({
   const model = (step: WorkflowStep) => {
     const focused = selected.id === step.id;
     const edited = stepDiffs.get(step.id);
+    const origin = active.find((item) => item.id === step.id)?.origin;
+    const badge = origin === 'council' ? step.label : origin;
+    const assigned = !step.model.includes('(');
     return (
       <Text
         key={step.id}
@@ -62,8 +65,8 @@ export function ModelDiagram({
         color={focused ? 'cyan' : edited ? 'yellow' : undefined}
       >
         {focused ? '›' : ' '}
-        {edited ? '*' : ' '}
-        {step.model}
+        {edited ? '*' : assigned ? '✓' : ' '} {step.model}
+        {assigned && badge && width >= step.model.length + badge.length + 8 ? ` [${badge}]` : ''}
       </Text>
     );
   };
@@ -112,7 +115,9 @@ export function ModelDiagram({
         {selected.label} · {selected.model} · {selected.origin}
       </Text>
       <Text color={diff ? 'yellow' : undefined} dimColor={!diff} wrap="truncate-end">
-        {diff ? `Draft change: ${diff.before} → ${diff.after}` : selected.condition}
+        {diff
+          ? `Draft change: ${diff.before} → ${diff.after}`
+          : `${selected.condition} · ${setup.catalogStatus}`}
       </Text>
     </Box>
   );
