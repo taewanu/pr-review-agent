@@ -128,7 +128,7 @@ CLAUDE_MIN_VERSION=2.1.281
 
 require_review_harness() {
   case "$1" in
-    claude) require_claude_version || return 1 ;;
+    claude) require_claude_version && check_claude_sandbox ;;
     codex) require_real_codex || return 1 ;;
   esac
 }
@@ -143,6 +143,20 @@ require_claude_version() {
     return 1
   fi
 }
+
+check_claude_sandbox() (
+  local here clone agent_tmp="" settings denies
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
+  clone="$(make_clone_dir pr-review-probe)" || return 1
+  trap 'rm -rf -- "${clone%/*}" ${agent_tmp:+"$agent_tmp"}' EXIT
+  agent_tmp="$(mktemp -d /tmp/pr-review-claude.XXXXXX)" || return 1
+  denies="$(python3 "$here/agent_isolation.py")" || return 1
+  cd "$clone" || return 1
+  printf 'workspace readable\n' >check.txt || return 1
+  settings="$(agent_sandbox_settings "$agent_tmp" "$denies")" || return 1
+  fill_xcrun_cache "$agent_tmp/xcrun_db"
+  python3 "$here/claude_probe.py" "$settings" "$agent_tmp"
+)
 
 require_real_codex() {
   local note

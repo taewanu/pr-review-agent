@@ -192,8 +192,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
     fi
     if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
       case "$member_harness" in
-        claude) require_claude_version ;;
-        codex) require_real_codex ;;
+        claude | codex) require_review_harness "$member_harness" ;;
         agy)
           command -v agy >/dev/null 2>&1 || {
             log_err "Code Finder council requires 'agy' on PATH"

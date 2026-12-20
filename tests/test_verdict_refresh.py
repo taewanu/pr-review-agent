@@ -741,6 +741,12 @@ def test_refresh_body_returns_none_for_a_body_it_cannot_bring_to_the_threads():
 # Answers the version preflight as the oldest claude the daemon accepts, then
 # stands in for the reply agent.
 _FAKE_CLAUDE = """#!/usr/bin/env bash
+if [[ "$*" == *--max-turns* ]]; then
+  jq -cn '{type:"user",message:{content:[
+    {type:"tool_result",tool_use_id:"toolu_probe",content:"workspace readable"}
+  ]}}'
+  exit 0
+fi
 if [[ "${1:-}" == "--version" ]]; then
   echo '2.1.281 (Claude Code)'
   exit 0

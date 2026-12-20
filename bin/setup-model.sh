@@ -608,6 +608,9 @@ check_effort() {
 }
 
 run_test_call() (
+  if [[ "$cli" == claude && "$mode" != --check ]]; then
+    check_claude_sandbox || return 1
+  fi
   # shellcheck disable=SC2034  # run_agent reads them
   REVIEW_HARNESS="$cli" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort"
   # The agent runs in an empty directory, so the call carries no code.
@@ -692,12 +695,15 @@ check_effort_rows() (
 )
 
 check_probe_efforts() {
-  local target
-  if [[ "$mode" == --check && "$cli" != codex ]]; then
-    for target in "${probe_step_targets[@]}"; do
-      [[ "$target" == codex:* ]] || continue
-      require_real_codex || return 1
-      break
+  local harness target
+  if [[ "$mode" == --check ]]; then
+    for harness in claude codex; do
+      [[ "$cli" != "$harness" ]] || continue
+      for target in "${probe_step_targets[@]}"; do
+        [[ "${target%%:*}" == "$harness" ]] || continue
+        require_review_harness "$harness" || return 1
+        break
+      done
     done
   fi
   check_effort_rows codex && check_effort_rows agy
@@ -1087,10 +1093,15 @@ if [[ "$mode" == --check ]]; then
   codex_bin=""
   if [[ "$cli" == claude ]]; then
     if check "claude on PATH" check_on_path; then
-      check "claude version" require_claude_version || true
+      if check "claude version" require_claude_version; then
+        check "claude sandbox" check_claude_sandbox || true
+      else
+        skip "claude sandbox"
+      fi
       check "claude logged in" check_claude_login || true
     else
       skip "claude version"
+      skip "claude sandbox"
       skip "claude logged in"
     fi
   else

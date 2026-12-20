@@ -378,6 +378,7 @@ resolve_tunable() {
 }
 require_real_codex() { :; }
 require_claude_version() { :; }
+check_claude_sandbox() { :; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
 edit_status_comment() { printf '%s\n' "$4" >"$SCRATCH/status.txt"; }
