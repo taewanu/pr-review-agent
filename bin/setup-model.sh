@@ -477,7 +477,10 @@ check_claude_login() {
 }
 
 find_real_codex() {
-  require_real_codex || return 1
+  require_real_codex && resolve_codex_bin
+}
+
+resolve_codex_bin() {
   codex_bin="$(python3 -c 'import os, sys
 sys.path.insert(0, sys.argv[1])
 import codex_exec
@@ -666,7 +669,7 @@ check_effort_rows() (
         set_cli "$harness"
         check_on_path || return 1
         if [[ "$harness" == codex ]]; then
-          find_real_codex || return 1
+          resolve_codex_bin || return 1
         else
           check_agy_login || return 1
         fi
@@ -689,6 +692,14 @@ check_effort_rows() (
 )
 
 check_probe_efforts() {
+  local target
+  if [[ "$mode" == --check && "$cli" != codex ]]; then
+    for target in "${probe_step_targets[@]}"; do
+      [[ "$target" == codex:* ]] || continue
+      require_real_codex || return 1
+      break
+    done
+  fi
   check_effort_rows codex && check_effort_rows agy
 }
 
@@ -1003,7 +1014,7 @@ if [[ "$mode" == --list-models ]]; then
   fi
   check_on_path || exit 1
   if [[ "$cli" == codex ]]; then
-    find_real_codex || exit 1
+    resolve_codex_bin || exit 1
   else
     check_agy_login || exit 1
   fi

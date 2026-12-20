@@ -39,6 +39,11 @@ env = os.environ.get
 # Like codex, an exec with no prompt stops before any model call, so it is not logged as one.
 if name == "codex" and args[:1] == ["exec"] and not sys.stdin.read():
     sys.exit("No prompt provided via stdin.")
+if name == "codex" and args[:1] == ["sandbox"]:
+    if env("FAKE_SANDBOX_DENIED"):
+        sys.exit("sandbox-exec: sandbox_apply: Operation not permitted")
+    sys.stdout.write(open(args[-1]).read())
+    sys.exit(0)
 if env("FAKE_CALLS"):
     with open(env("FAKE_CALLS"), "a") as f:
         f.write(" ".join([name] + args) + "\n")
@@ -2246,6 +2251,16 @@ PASSING_CHECKS = {
 }
 
 
+@pytest.mark.parametrize("key", ["CODE_FINDER_COUNCIL_MODELS", "RISK_CHECK_MODEL"])
+def test_check_detects_a_blocked_secondary_sandbox_even_with_default_effort(base, key):
+    dotenv = _dotenv(base)
+    dotenv.write_text(f"REVIEW_HARNESS=claude\n{key}=codex:example-first\n")
+    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_SANDBOX_DENIED="1")
+    result = _run(base, ["--check"], dotenv, env)
+    assert result.returncode == 1
+    assert "sandbox_apply: Operation not permitted" in result.stderr
+
+
 @pytest.mark.parametrize("case", PASSING_CHECKS)
 def test_check_passing_reports_each_check_and_makes_no_model_call(base, case):
     body, lines = PASSING_CHECKS[case]
@@ -2387,7 +2402,7 @@ def test_check_with_test_call_leaves_no_temp_directory_behind(base):
 
 def test_list_models_prints_codex_models_in_menu_order_with_their_usable_levels(base):
     dotenv = _dotenv(base)
-    env = _env(base, FAKE_CATALOG=_catalog(base))
+    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_SANDBOX_DENIED="1")
     result = _run(base, ["--list-models", "--harness", "codex"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert result.stdout == "example-first\tmedium,high\nexample-second\tlow,high\n"
