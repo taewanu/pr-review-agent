@@ -48,6 +48,17 @@ def dispatch(tmp_path, body, rc=0):
     return (tmp_path / "calls").read_text().splitlines()
 
 
+@pytest.mark.parametrize("step", ["intent", "security"])
+def test_inherited_model_keeps_colons_without_changing_effort(tmp_path, step):
+    calls = dispatch(
+        tmp_path,
+        "REVIEW_HARNESS=codex REVIEW_MODEL=family:variant REVIEW_EFFORT=high "
+        f"run_agent read-only 1 prompt out {step}\n",
+    )
+    assert calls == [f"codex:family:variant {step}"]
+    assert (tmp_path / "efforts").read_text().strip() == "high"
+
+
 @pytest.mark.parametrize(
     "step",
     [
@@ -64,8 +75,13 @@ def test_only_the_blocked_pool_is_skipped_on_the_next_call(tmp_path, step):
     calls = dispatch(
         tmp_path,
         f"""
+if [[ {step} == verifier-* ]]; then
+  key="$(step_model_key "{step}")"
+  printf -v "$key" '%s' agy:claude-test
+fi
 run_agent read-only 1 prompt first {step}
 run_agent read-only 1 prompt next {step}
+if [[ {step} == verifier-* ]]; then printf -v "$key" '%s' agy:gemini-test; fi
 REVIEW_MODEL=gemini-test run_agent read-only 1 prompt unrelated {step}
 """,
     )
@@ -78,6 +94,20 @@ REVIEW_MODEL=gemini-test run_agent read-only 1 prompt unrelated {step}
     assert (tmp_path / "efforts").read_text().splitlines() == ["low", "", "", "low"]
     assert not (tmp_path / "session-pause.epoch").exists()
     assert not (tmp_path / "first.quota").exists()
+
+
+@pytest.mark.parametrize("harness,model", [("codex", "gpt-5.6-luna"), ("agy", "gemini-4-neon")])
+def test_default_verifier_uses_low_even_when_review_model_matches(tmp_path, harness, model):
+    calls = dispatch(
+        tmp_path,
+        f"""
+REVIEW_HARNESS={harness} REVIEW_MODEL={model} REVIEW_EFFORT=high
+run_agent read-only 1 prompt first verifier-code
+CODE_VERIFIER_MODEL={harness}:{model} run_agent read-only 1 prompt custom verifier-code
+""",
+    )
+    assert calls == [f"{harness}:{model} verifier-code"] * 2
+    assert (tmp_path / "efforts").read_text().splitlines() == ["low", "high"]
 
 
 @pytest.mark.parametrize("target", ["implicit", "claude:other", "agy:other", "codex:"])

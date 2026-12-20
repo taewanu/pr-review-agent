@@ -305,6 +305,15 @@ def _catalog(base: Path, catalog: dict = CATALOG) -> str:
     return str(path)
 
 
+def _catalog_with_defaults(base: Path) -> str:
+    default = {
+        "slug": "gpt-5.6-luna",
+        "visibility": "list",
+        "supported_reasoning_levels": [{"effort": "low"}],
+    }
+    return _catalog(base, {"models": [*CATALOG["models"], default]})
+
+
 def _temp_root_at(base: Path, root: str = "/tmp") -> None:
     """Moves the temp root to `root` by answering make_temp_dir's -u probe there,
     because macOS mktemp -t ignores TMPDIR; every other call runs unchanged."""
@@ -515,7 +524,7 @@ def test_accepting_the_defaults_writes_empty_values_that_follow_the_daemon_defau
     assert _lib(f'resolve_review_model "{dotenv}"', env).stdout == default_model
     assert _lib(f'resolve_review_effort "{dotenv}"', env).stdout == default_effort
     test_call = [c for c in calls.read_text().splitlines() if c.startswith("claude -p")]
-    assert len(test_call) == 1
+    assert len(test_call) == 2
     assert f"--model {default_model} --effort {default_effort}" in test_call[0]
 
 
@@ -528,7 +537,7 @@ def test_a_bad_model_name_is_asked_again_before_any_call(base, bad):
     assert result.returncode == 0, result.stderr
     assert "A model name holds only" in result.stderr
     test_calls = [c for c in calls.read_text().splitlines() if c.startswith("claude -p")]
-    assert len(test_calls) == 1
+    assert len(test_calls) == 2
     assert "--model claude-example-model" in test_calls[0]
     assert _resolve("REVIEW_MODEL", dotenv) == "claude-example-model"
 
@@ -712,7 +721,7 @@ def test_test_call_menu_sends_or_skips_and_writes_either_way(base, case):
         "  2) skip  Write the settings without checking\n"
         "Test call, a number or a name [send]: "
     ) in result.stderr
-    assert len(_model_calls(calls)) == sent
+    assert len(_model_calls(calls)) == sent * 2
     assert ("not verified" in result.stderr) == (not sent)
     assert _resolve("REVIEW_MODEL", dotenv) == "claude-example-model"
 
@@ -1135,7 +1144,7 @@ def test_wizard_selects_council_models_from_the_installed_catalog(base):
     assert notice.count("Claude Code: On consumer plans") == 1
     assert notice.count("Codex CLI: On personal plans") == 1
     assert "without repository code" in notice
-    assert len(_model_calls(calls)) == 3
+    assert len(_model_calls(calls)) == 4
     for model in ("default-model", "example-first", "alternate"):
         assert any(
             re.search(rf"(?:--model|-m) {model}(?: |$)", call) for call in _model_calls(calls)
@@ -1636,6 +1645,31 @@ def test_targeted_effort_draft_resumes_without_entering_full_setup(base):
     assert not draft.exists()
 
 
+def test_step_model_draft_resumes_and_can_clear_only_the_selected_override(base):
+    dotenv = _dotenv(base)
+    body = "REVIEW_HARNESS=claude\nREVIEW_MODEL=strong\nCODE_VERIFIER_MODEL=existing\n"
+    dotenv.write_text(body)
+    env = _env(base, PR_REVIEW_ANSWER_TIMEOUT_SECONDS="1")
+    args = ["bash", str(SETUP), str(dotenv)]
+    stopped = _on_terminal(args, env, "verifier-code\ncodex:chosen\n")
+    assert stopped.returncode == 142, stopped.stderr
+    assert "Setup progress saved." in stopped.stderr
+    assert dotenv.read_text() == body
+
+    resumed = _on_terminal(args, env, "resume\nskip\n")
+    assert resumed.returncode == 0, resumed.stderr
+    assert resumed.stdout == "CODE_VERIFIER_MODEL=codex:chosen\n"
+    assert dotenv.read_text() == body.replace("existing", "codex:chosen")
+
+    cleared = _on_terminal(args, env, "verifier-code\n:default\nskip\n")
+    assert cleared.returncode == 0, cleared.stderr
+    assert cleared.stdout == "CODE_VERIFIER_MODEL=\n"
+    assert dotenv.read_text() == body.replace("existing", "")
+    checked = _run(base, ["--check"], dotenv, env)
+    assert checked.returncode == 0, checked.stderr
+    assert "verifier-code model: claude:haiku\n" in checked.stdout
+
+
 @pytest.mark.parametrize(
     ("args", "old", "new"),
     [
@@ -1767,7 +1801,9 @@ def test_no_test_call_alone_selects_the_flag_form_and_never_asks(base):
 def test_read_only_modes_on_a_silent_terminal_finish_without_waiting(base, args):
     dotenv = base / ".env"
     dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n")
-    env = _env(base, FAKE_CATALOG=_catalog(base), PR_REVIEW_ANSWER_TIMEOUT_SECONDS="60")
+    env = _env(
+        base, FAKE_CATALOG=_catalog_with_defaults(base), PR_REVIEW_ANSWER_TIMEOUT_SECONDS="60"
+    )
     started = time.monotonic()
     result = _on_terminal(["bash", str(SETUP), *args, str(dotenv)], env)
     assert time.monotonic() - started < 15
@@ -1788,7 +1824,7 @@ def test_cli_started_by_a_non_interactive_mode_reads_no_stdin(base, args):
     dotenv = base / ".env"
     dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n")
     stdin_log = base / "stdin.log"
-    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_STDIN_LOG=str(stdin_log))
+    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_STDIN_LOG=str(stdin_log))
     result = _run(base, args, dotenv, env, stdin="planted answer\n")
     assert result.returncode == 0, result.stderr
     assert stdin_log.exists()
@@ -1819,7 +1855,7 @@ def test_claude_flag_form_without_model_or_effort_writes_empty_keys_that_resolve
     assert _lib(f'resolve_review_model "{dotenv}"', env).stdout == default_model
     assert _lib(f'resolve_review_effort "{dotenv}"', env).stdout == default_effort
     test_call = _model_calls(calls)
-    assert len(test_call) == 1
+    assert len(test_call) == 2
     assert f"--model {default_model} --effort {default_effort}" in test_call[0]
 
 
@@ -1848,8 +1884,10 @@ def test_test_call_closes_with_one_line_on_stderr_and_names_no_unknown_cost(
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:2] == [f"REVIEW_HARNESS={cli}", f"REVIEW_MODEL={model}"]
     agent_lines = [line for line in result.stderr.splitlines() if "test call" in line]
-    assert len(agent_lines) == 1, result.stderr
-    assert re.fullmatch(rf"\[pr-review-agent\] test call  {closing}", agent_lines[0])
+    assert len(agent_lines) == 2, result.stderr
+    assert all(
+        re.fullmatch(rf"\[pr-review-agent\] test call  {closing}", line) for line in agent_lines
+    )
 
 
 def test_codex_flag_form_refuses_a_default_effort_the_model_does_not_list(base):
@@ -2033,6 +2071,10 @@ PASSING_CHECKS = {
             "harness: claude",
             "model: claude-example-model",
             "effort: low",
+            "risk-check model: claude:haiku",
+            "verifier-code model: claude:haiku",
+            "verifier-intent model: claude:haiku",
+            "verifier-security model: claude:haiku",
             "claude on PATH: ok",
             "claude version: ok",
             "claude logged in: ok",
@@ -2044,6 +2086,10 @@ PASSING_CHECKS = {
             "harness: codex",
             "model: example-first",
             "effort: high",
+            "risk-check model: codex:gpt-5.6-luna",
+            "verifier-code model: codex:gpt-5.6-luna",
+            "verifier-intent model: codex:gpt-5.6-luna",
+            "verifier-security model: codex:gpt-5.6-luna",
             "codex on PATH: ok",
             "codex is the real binary: ok",
             "codex logged in: ok",
@@ -2059,12 +2105,33 @@ PASSING_CHECKS = {
 def test_check_passing_reports_each_check_and_makes_no_model_call(base, case):
     body, lines = PASSING_CHECKS[case]
     calls = base / "calls.log"
-    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog(base))
+    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog_with_defaults(base))
     result, dotenv = _check(base, body, env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == lines
     assert _model_calls(calls) == []
     assert dotenv.read_text() == body
+
+
+@pytest.mark.parametrize("levels", [None, ["high"]])
+def test_check_rejects_an_unlisted_default_or_missing_low_effort_before_probes(base, levels):
+    catalog = {"models": [*CATALOG["models"]]}
+    if levels:
+        catalog["models"].append({"slug": "gpt-5.6-luna", "supported_reasoning_levels": levels})
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog(base, catalog))
+    result, _ = _check(base, PASSING_CHECKS["codex"][0], env, "--test-call")
+    assert result.returncode == 1
+    assert "gpt-5.6-luna with low effort" in result.stderr
+    assert _model_calls(calls) == []
+
+
+def test_check_probes_a_shared_model_with_the_same_effort_only_once(base):
+    calls = base / "calls.log"
+    body = "REVIEW_HARNESS=claude\nREVIEW_MODEL=haiku\nREVIEW_EFFORT=low\n"
+    result, _ = _check(base, body, _env(base, FAKE_CALLS=str(calls)), "--test-call")
+    assert result.returncode == 0, result.stderr
+    assert len(_model_calls(calls)) == 1
 
 
 CHECK_FAILURES = {
@@ -2123,13 +2190,29 @@ def test_check_without_a_catalog_does_not_report_the_effort_as_ok(base):
     assert "the effort was not checked" in result.stderr
 
 
-def test_check_with_test_call_makes_exactly_one_model_call(base):
+def test_check_with_test_call_probes_review_and_default_small_step_models(base):
     calls = base / "calls.log"
     env = _env(base, FAKE_CALLS=str(calls))
     result, _ = _check(base, "REVIEW_HARNESS=claude\n", env, "--test-call")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-1] == "test call: ok"
-    assert len(_model_calls(calls)) == 1
+    assert "test call: ok" in result.stdout.splitlines()
+    assert result.stdout.splitlines()[-1] == "workflow test calls: ok"
+    model_calls = _model_calls(calls)
+    assert len(model_calls) == 2
+    assert any("--model haiku" in call for call in model_calls)
+
+
+def test_accepting_inherited_step_model_keeps_the_default(base):
+    dotenv = base / ".env"
+    dotenv.write_text("REVIEW_HARNESS=claude\nREVIEW_MODEL=strong\n")
+    result = _on_terminal(
+        ["bash", str(SETUP), str(dotenv)],
+        _env(base),
+        "verifier-code\n\nskip\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "CODE_VERIFIER_MODEL=\n"
+    assert "CODE_VERIFIER_MODEL=claude:haiku" not in dotenv.read_text()
 
 
 def test_check_with_test_call_leaves_no_temp_directory_behind(base):

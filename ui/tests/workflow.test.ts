@@ -30,7 +30,7 @@ test('workflow includes every model step and a non-model router, without a fixed
   assert.equal(steps.find((step) => step.id === 'router')?.editable, false);
   assert.equal(steps.find((step) => step.id === 'publish')?.editable, false);
   assert.equal(steps[0].model, 'claude:haiku');
-  assert.equal(steps.find((step) => step.id === 'verifier-security')?.model, 'claude:review-model');
+  assert.equal(steps.find((step) => step.id === 'verifier-security')?.model, 'claude:haiku');
   assert.equal(steps.at(-1)?.id, 'publish');
 });
 
@@ -295,7 +295,7 @@ test('cycleStepModel cycles council slots and step overrides cleanly with left/r
 
   // Single-model workflow with no discovered models reports changed=false;
   // cycling right through 2 discovered alternatives visits each once and returns to empty council
-  const single = { ...defaultSettings, harness: 'agy', model: 'only-model', council: '' };
+  const single = { ...defaultSettings, harness: 'agy', model: 'gemini-4-neon', council: '' };
   assert.equal(cycleStepModel(single, single, 'code', 1).changed, false);
   const discovered = ['codex:first', 'codex:second'];
   const code1 = cycleStepModel(single, single, 'code', 1, '', discovered);

@@ -385,7 +385,7 @@ await act(async () => current.save(false));
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--council-models\n\n/);
 await unmount();
 
-saveConfig('codex', 'old-default');
+saveConfig('codex', 'gpt-5.6-luna');
 writeFileSync(
   join(root, 'bin/setup-model.sh'),
   `#!/usr/bin/env bash
@@ -400,7 +400,7 @@ if [[ "$3" == agy ]]; then
   printf 'Antigravity is not available\\n' >&2
   exit 1
 fi
-printf 'old-default\\thigh\\nnew-model\\tlow,high\\nthird-model\\tmedium\\n'
+printf 'gpt-5.6-luna\\thigh\\nnew-model\\tlow,high\\nthird-model\\tmedium\\n'
 `,
 );
 const queries = () =>
@@ -444,7 +444,7 @@ for (const [direction, expected] of [
   await act(async () => current.cycleSummaryItem('code', direction));
   assert.equal(current.settings.council, expected);
 }
-await act(async () => current.update('council', 'codex:old-default,codex:new-model'));
+await act(async () => current.update('council', 'codex:gpt-5.6-luna,codex:new-model'));
 await act(async () => current.cycleCouncilSlot(0, 1));
 assert.equal(current.settings.council, 'codex:third-model,codex:new-model');
 const priorNotice = current.notice;
