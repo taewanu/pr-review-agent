@@ -669,25 +669,56 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
       }
     }
   }
-  for (const index of [0, 1, 2]) {
-    await renderAt(116, index, demos.reviews);
-    assert.equal(
-      stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 · Finders · 46% │ ● web#108 · Preparing next step · 42% │ ● platform#7 · Checkout PR commit · 21% →',
-    );
+  for (const columns of [116, 78, 59]) {
+    for (const index of [0, 1, 2]) {
+      await renderAt(columns, index, demos.reviews);
+      assert.equal(
+        stripVTControlCharacters(app.lastFrame() ?? ''),
+        '← ● payments#42  46% │ ● web#108  42% │ ● platform#7  21% →',
+      );
+    }
   }
-  for (const columns of [78, 58]) {
+  for (const columns of [58, 49]) {
     await renderAt(columns, 1, demos.reviews);
     assert.equal(
       stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 46% │ ● web#108 42% │ ● platform#7 21% →',
+      '← ● #42  46% │ ● #108  42% │ ● #7  21% →',
     );
   }
-  await renderAt(49, 1, demos.reviews);
-  assert.equal(
-    stripVTControlCharacters(app.lastFrame() ?? ''),
-    '← ● #42 46% │ ● #108 42% │ ● #7 21% →',
-  );
+});
+
+test('review rail labels and column positions stay fixed as workflows progress', async () => {
+  const frames = concurrentDemoFrames(0);
+  const reviewsAt = frames
+    .map(
+      (_, i) =>
+        frames
+          .slice(0, i + 1)
+          .flat()
+          .reduce(reduceEvent, emptyState()).reviews,
+    )
+    .filter((reviews) => reviews.length === 3);
+  for (const columns of [34, 45, 58, 78, 116]) {
+    const steps = workflowSteps(defaultSettings);
+    const view = (reviews: (typeof reviewsAt)[number]) => (
+      <ReviewRail reviews={reviews} index={1} columns={columns} steps={steps} />
+    );
+    const initial = reviewsAt[0].map((review) => ({ ...review, agents: [], phases: [] }));
+    const app = await mount(view(initial));
+    const snapshot = () => stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+    const [labels] = snapshot();
+    const normalize = (line: string) => line.replace(/[ 0-9]{3}%/g, 'xxxx');
+    const percentages = new Set<string>();
+    for (const reviews of [initial, ...reviewsAt]) {
+      await act(async () => app.rerender(view(reviews)));
+      const [line, ...rest] = snapshot();
+      assert.equal(rest.length, 0);
+      assert.equal(normalize(line), normalize(labels), `${columns} cols: ${line}`);
+      for (const percent of line.matchAll(/[ 0-9]{3}%/g)) percentages.add(percent[0]);
+    }
+    assert.ok(percentages.has('  0%'));
+    assert.ok(percentages.has('100%'));
+  }
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {
