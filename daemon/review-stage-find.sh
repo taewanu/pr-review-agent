@@ -23,8 +23,7 @@ CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.
 [[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
 model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
-  risk_check_model="$(resolve_risk_check_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL")"
-  if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$risk_check_model")"; then
+  if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable

@@ -130,8 +130,8 @@ def _flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
 
 
-@pytest.mark.parametrize("risk_model", [MODEL, "alternate-model"])
-def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
+@pytest.mark.parametrize("risk_model", ["", MODEL, "alternate-model"])
+def test_agy_risk_check_uses_low_by_default_and_respects_overrides(base, risk_model):
     bindir = _install_fake(base, {"response": '{"risky":true,"reason":"Boundary change"}'})
     diff = base / "numbered.diff"
     diff.write_text("numbered diff")
@@ -141,7 +141,7 @@ def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
             "-c",
             'set -euo pipefail; source "$1"; uname() { printf Darwin; }; '
             'REVIEW_HARNESS=agy REVIEW_MODEL="$2" REVIEW_EFFORT=high; '
-            'run_risk_check "$3" "$4" "$5"',
+            'RISK_CHECK_MODEL="$5" run_risk_check "$3" "$4" "$REVIEW_MODEL"',
             "_",
             str(LIB),
             MODEL,
@@ -162,8 +162,10 @@ def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "true\n"
     (call,) = _calls(base)
-    assert _flag(call["argv"], "--model") == risk_model
-    if risk_model == MODEL:
+    assert _flag(call["argv"], "--model") == (risk_model or "gemini-4-neon")
+    if not risk_model:
+        assert _flag(call["argv"], "--effort") == "low"
+    elif risk_model == MODEL:
         assert _flag(call["argv"], "--effort") == EFFORT
     else:
         assert "--effort" not in call["argv"]

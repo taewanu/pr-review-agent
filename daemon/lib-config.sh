@@ -38,16 +38,6 @@ resolve_review_model() {
   printf '%s' "${model:-claude-opus-5-5}"
 }
 
-resolve_risk_check_model() {
-  local model
-  model="$(resolve_tunable RISK_CHECK_MODEL "$1")"
-  if [[ "$2" == claude ]]; then
-    printf '%s' "${model:-haiku}"
-  else
-    printf '%s' "${model:-$3}"
-  fi
-}
-
 step_model_key() {
   case "$1" in
     risk-check) printf RISK_CHECK_MODEL ;;
@@ -60,27 +50,46 @@ step_model_key() {
   esac
 }
 
-resolve_step_target() {
-  local key spec
-  key="$(step_model_key "$1")" || return 1
-  spec="$(resolve_tunable "$key" "$2")"
+default_step_target() {
+  case "$1:$2" in
+    risk-check:claude | verifier-*:claude) printf 'claude:haiku\n' ;;
+    risk-check:agy | verifier-*:agy) printf 'agy:gemini-4-neon\n' ;;
+    risk-check:codex | verifier-*:codex) printf 'codex:gpt-5.6-luna\n' ;;
+    *) printf '%s:%s\n' "$2" "$3" ;;
+  esac
+}
+
+parse_step_target() {
+  local step="$1" spec="$2" harness="$3" review_model="$4"
   if [[ -z "$spec" ]]; then
-    printf '%s:%s\n' "$3" "$4"
+    default_step_target "$step" "$harness" "$review_model"
+  elif [[ "$spec" == *,* ]]; then
+    log_err "$(step_model_key "$step") takes one model"
+    return 1
   else
-    [[ "$spec" != *,* ]] || {
-      log_err "$key takes one model"
-      return 1
-    }
-    parse_code_finder_models "$spec" "$3"
+    parse_code_finder_models "$spec" "$harness"
   fi
 }
 
-risk_check_effort() {
-  if [[ "$1" == claude ]]; then
+step_effort() {
+  local step="$1" spec="$2" target="$3" review_model="$4" effort="$5"
+  if [[ -z "$spec" && ("$step" == risk-check || "$step" == verifier-*) ]]; then
     printf low
-  elif [[ "$2" == "$3" ]]; then
-    printf '%s' "$4"
+  elif [[ "$step" != risk-check ]]; then
+    printf '%s' "$effort"
+  elif [[ "${target%%:*}" == claude ]]; then
+    printf low
+  elif [[ "${target#*:}" == "$review_model" ]]; then
+    printf '%s' "$effort"
   fi
+}
+
+resolve_step_settings() {
+  local key spec target
+  key="$(step_model_key "$1")" || return 1
+  spec="$(resolve_tunable "$key" "$2")"
+  target="$(parse_step_target "$1" "$spec" "$3" "$4")" || return 1
+  printf '%s:%s:%s\n' "${target%%:*}" "$(step_effort "$1" "$spec" "$target" "$4" "$5")" "${target#*:}"
 }
 
 resolve_review_fallbacks() {

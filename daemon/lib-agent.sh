@@ -232,20 +232,20 @@ run_agent() (
     gh_denies="$(python3 "$here/agent_isolation.py")" || return 1
   fi
   local harness="${REVIEW_HARNESS:-claude}" model="${REVIEW_MODEL:-default}" rc=0 reason step target
+  local effort="${REVIEW_EFFORT:-}"
   step="${PRA_UI_AGENT_NAME:-$5}"
   case "$step" in
     intent | security | verifier-code | verifier-intent | verifier-security)
-      target="$(resolve_step_target "$step" "$here/../.env" "$harness" "${REVIEW_MODEL:-default}")" || return 1
+      target="$(resolve_step_settings "$step" "$here/../.env" "$harness" "$model" "$effort")" || return 1
       [[ "${target%%:*}" == "$harness" ]] || require_review_harness "${target%%:*}" || return 1
-      harness="${target%%:*}"
-      model="${target#*:}"
+      IFS=: read -r harness effort model <<<"$target"
       ;;
   esac
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
     rm -rf -- "$4.account"
   fi
   local primary="$harness:$model" pool deadline earliest="" attempted=" " prior="" fallback="" ran=0
-  local targets="$primary" note=() effort="${REVIEW_EFFORT:-}"
+  local targets="$primary" note=()
   if [[ -n "${REVIEW_FALLBACK_TARGETS:-}" && "$harness" != claude ]]; then
     case "$step" in
       code | code-*)
@@ -645,11 +645,10 @@ run_role_agents() {
 
 run_risk_check() (
   local diff="$1" outputs="$2" model="$3"
-  local workdir target harness slot="" effort="${REVIEW_EFFORT}" raw="$outputs/.pr-review-raw-risk-check.txt"
-  target="$(resolve_step_target risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model")" || return 1
+  local workdir target harness slot="" effort="${REVIEW_EFFORT:-}" raw="$outputs/.pr-review-raw-risk-check.txt"
+  target="$(resolve_step_settings risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model" "$effort")" || return 1
   [[ "${target%%:*}" == "$REVIEW_HARNESS" ]] || require_review_harness "${target%%:*}" || return 1
-  harness="${target%%:*}"
-  model="${target#*:}"
+  IFS=: read -r harness effort model <<<"$target"
   workdir="$(make_clone_dir pr-review-risk-check)" || return 1
   trap 'release_claude_slot "$slot"; rm -rf -- "${workdir%/*}"' EXIT
   trap 'exit 130' INT
@@ -657,7 +656,6 @@ run_risk_check() (
   cp -- "$diff" "$workdir/" || return 1
   write_run_file "$outputs/.pr-review-prompt-risk-check.txt" "${diff##*/}" || return 1
   cd "$workdir" || return 1
-  effort="$(risk_check_effort "$harness" "$model" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
   slot="$(REVIEW_HARNESS="$harness" acquire_claude_slot "risk check")" || return 1
   REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
     "$outputs/.pr-review-prompt-risk-check.txt" "$raw" risk-check review-agent-risk-check >&2 || return 1
