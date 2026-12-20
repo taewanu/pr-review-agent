@@ -12,6 +12,7 @@ import { useFrame } from '../core/use-frame.js';
 import { useSetup } from '../core/use-setup.js';
 import {
   efforts,
+  type EffortStep,
   harnesses,
   maxParallelMax,
   maxParallelMin,
@@ -22,6 +23,8 @@ import {
   codeFinderModelLimit,
   councilMembers,
   stepDraftDiff,
+  stepEffort,
+  inheritedEffort,
   uniqueEditableModels,
   workflowModelName,
   type StepOrigin,
@@ -55,6 +58,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
   const diagram = canDiagram && !list && screen === 'summary' && !busy;
   useInput((input, key) => {
     if (screen !== 'summary' || busy || key.ctrl || key.meta) return;
+    if (input === 'e' && !diagram) setup.editStepEffort(setup.lastMenuId);
     if (input === 'v' && canDiagram) setList(!list);
     if (input === 's') setScreen('confirm');
     if (input === 'c') setScreen('council');
@@ -64,6 +68,16 @@ export function Setup({ onBack }: { onBack: () => void }) {
     }
   });
   const editing = setup.steps.find((step) => step.id === setup.editingStep);
+  const role =
+    screen === 'stepEffort' ? setup.steps.find((step) => step.id === setup.lastMenuId) : undefined;
+  const currentEffort = role
+    ? settings.stepEfforts?.[role.id as EffortStep] || ''
+    : settings.effort;
+  const supported =
+    role && setup.catalogModels.find((item) => item.value === role.model)?.hint?.split(',');
+  const effortOptions: readonly ('' | (typeof efforts)[number])[] = role
+    ? ['', ...efforts.filter((level) => !supported || supported.includes(level))]
+    : efforts;
   const spinnerFrame = useFrame(SPINNER_FRAMES.length, 100, busy);
   const spinner = SPINNER_FRAMES[spinnerFrame];
   const parallel = normalizedMaxParallel(settings);
@@ -115,7 +129,10 @@ export function Setup({ onBack }: { onBack: () => void }) {
         label: shortLabel.padEnd(18),
         value: step.id,
         section: step.section,
-        detail: step.model.padEnd(22),
+        detail:
+          step.origin === 'unused'
+            ? step.model
+            : `${step.model} [${stepEffort(settings, step)}]`.padEnd(22),
         badge: diff ? `${origin.text} · edited` : origin.text,
         badgeColor: diff ? ('yellow' as const) : origin.color,
         hint: step.condition,
@@ -157,7 +174,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       detail: settings.effort.padEnd(22),
       badge: changeById.has('effort') ? 'edited' : undefined,
       badgeColor: 'yellow',
-      hint: 'Reasoning effort level passed to review calls (low, medium, high, xhigh, max).',
+      hint: 'Default effort for steps without a separate effort or model-specific default.',
     },
     {
       label: 'Parallel reviews'.padEnd(18),
@@ -441,24 +458,29 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </>
       )}
 
-      {!busy && screen === 'effort' && (
+      {!busy && (screen === 'effort' || role) && (
         <>
           <Box marginTop={1}>
             <Text bold color="cyan">
-              Editing Effort · current: {settings.effort}
+              Editing {role ? role.label + ' effort' : 'Effort'} · current:{' '}
+              {currentEffort || 'Inherit'}
+              {role && ` · ${role.model}`}
             </Text>
           </Box>
           <Menu
-            items={efforts.map((value) => ({
-              label: value,
+            items={effortOptions.map((value) => ({
+              label: value || `Inherit · ${role && inheritedEffort(settings, role)}`,
               value,
-              current: value === settings.effort,
+              current: value === currentEffort,
             }))}
             initial={Math.max(
               0,
-              efforts.findIndex((value) => value === settings.effort),
+              effortOptions.findIndex((value) => value === currentEffort),
             )}
-            onSelect={setup.selectEffort}
+            onSelect={(value) => {
+              if (role) setup.selectStepEffort(value);
+              else if (value) setup.selectEffort(value);
+            }}
           />
         </>
       )}
@@ -687,8 +709,8 @@ export function Setup({ onBack }: { onBack: () => void }) {
                 <Text dimColor>No draft differences from saved .env.</Text>
               )}
               <Text dimColor>
-                Test calls send only “Reply with OK” (no repo code) to:{' '}
-                {configuredModels.join(', ')}
+                Optional test calls ({setup.probeTargets.length}) send “Reply with OK” to{' '}
+                {setup.probeTargets.join(', ')}
               </Text>
               <Text dimColor>
                 Claude: claude.ai/settings/data-privacy-controls · Codex: ChatGPT Data controls ·
@@ -706,7 +728,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
               {
                 label: 'Send test calls, then save',
                 value: 'probe',
-                hint: 'Verifies each model with "Reply with OK" before writing .env.',
+                hint: 'Tests each model and effort pair once before saving. No repo code is sent.',
               },
               { label: 'Back to settings', value: 'back' },
             ]}

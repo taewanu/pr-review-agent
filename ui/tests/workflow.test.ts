@@ -12,6 +12,7 @@ import {
   removeCouncilMember,
   replaceCouncilMember,
   stepDraftDiff,
+  stepEffort,
   trimUnusedCouncilMembers,
   uniqueEditableModels,
   workflowSteps,
@@ -22,6 +23,34 @@ import {
 import { isSettingsRecord, saveArguments, stepModelKeys } from '../domain/setup.js';
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent } from '../domain/review.js';
+
+test('role effort overrides are independent of model assignments and can be cleared', () => {
+  const saved = { ...defaultSettings, harness: 'codex', model: 'primary', council: 'a,b' };
+  const draft = {
+    ...saved,
+    stepEfforts: { code: 'medium', 'code-2': 'low', 'verifier-code': 'high' },
+  };
+  const levels = (settings: typeof saved) =>
+    workflowModelSettings(settings).map((step) => stepEffort(settings, step));
+  assert.deepEqual(levels(saved), ['low', 'high', 'high', 'low', 'high', 'low', 'high', 'low']);
+  assert.deepEqual(levels(draft), ['low', 'medium', 'low', 'high', 'high', 'low', 'high', 'low']);
+  assert.deepEqual(
+    draftChanges(saved, draft).map((change) => change.label),
+    ['Code Finder 1 effort', 'Code Finder 2 effort', 'Verifier · code effort'],
+  );
+  const reset = { ...draft, stepEfforts: { 'code-2': '' } };
+  assert.deepEqual(levels(reset), levels(saved));
+  assert.deepEqual(saveArguments(reset, false).slice(-4), [
+    '--step-effort',
+    'code-2',
+    '',
+    '--no-test-call',
+  ]);
+  assert.equal(isSettingsRecord({ ...draft, stepEfforts: { router: 'medium' } }), false);
+  assert.throws(() => saveArguments({ ...draft, stepEfforts: { intent: 'low medium' } }, false));
+  const custom = { ...saved, steps: { 'risk-check': 'agy:other', 'verifier-code': 'codex:other' } };
+  assert.deepEqual(levels(custom).slice(0, 4), ['auto', 'high', 'high', 'high']);
+});
 
 test('a CLI without a configured model cannot inherit another CLI’s default', () => {
   for (const harness of ['agy', 'codex']) {

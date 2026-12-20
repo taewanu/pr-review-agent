@@ -13,7 +13,7 @@ Usage:
   bash bin/setup-model.sh [ENV_FILE]
   bash bin/setup-model.sh [--harness claude|codex|agy] [--model NAME] [--effort LEVEL]
                           [--council-models LIST] [--max-parallel N] [--no-test-call] [ENV_FILE]
-                          [--step-model STEP MODEL]...
+                          [--step-model STEP MODEL]... [--step-effort STEP LEVEL]...
   bash bin/setup-model.sh --check [--test-call] [ENV_FILE]
   bash bin/setup-model.sh --list-models [--harness claude|codex|agy] [ENV_FILE]
 
@@ -46,9 +46,12 @@ leave unspecified settings alone. Changing harness requires a new model.
                    verifier-code, verifier-intent, or verifier-security.
                    Risk Check and Verifiers default to low effort on the review CLI.
                    Code Finders use --model / --council-models. Router has no model.
+  --step-effort STEP LEVEL
+                   set one workflow role's effort; empty clears its override.
+                   LEVEL is one of: ${REVIEW_EFFORT_LEVELS}. Repeat for multiple roles.
   --check          check the current setting (environment, then ENV_FILE, then
                    defaults) and write nothing
-  --test-call      with --check, also test the default model and council
+  --test-call      with --check, test each model and effort pair once
   --list-models    print the models the CLI lists, one per line; for codex
                    and agy, each name, a tab, and the effort levels it takes
   -h, --help       print this help
@@ -79,6 +82,7 @@ council_arg=""
 council_write=0
 max_parallel_arg=""
 step_keys=() step_values=()
+step_effort_keys=() step_effort_values=()
 test_call=1
 check_test_call=0
 while (($# > 0)); do
@@ -88,6 +92,17 @@ while (($# > 0)); do
       step_key="$(step_model_key "$2")" || usage_error "unknown workflow step '$2'"
       step_keys+=("$step_key")
       step_values+=("$3")
+      write_flags=1
+      shift 2
+      ;;
+    --step-effort)
+      [[ $# -ge 3 ]] || usage_error '--step-effort needs a step and effort (or empty string)'
+      step_effort_key_value="$(step_effort_key "$2")" || usage_error "unknown workflow step '$2'"
+      if [[ -n "$3" ]] && ! valid_effort "$3"; then
+        usage_error "--step-effort takes one of: ${REVIEW_EFFORT_LEVELS}, or an empty string"
+      fi
+      step_effort_keys+=("$step_effort_key_value")
+      step_effort_values+=("$3")
       write_flags=1
       shift 2
       ;;
@@ -628,56 +643,89 @@ extra_probe_targets() {
   done <<<"$1"
 }
 
-test_council() {
-  local member
-  while IFS= read -r member; do
-    test_council_member "$member" || return 1
-  done < <(extra_probe_targets "$1")
-}
-
 test_step_models() {
   local i target probe_effort seen=$'\n'"$cli:$model|$effort"$'\n'
-  while IFS= read -r target; do
-    [[ -z "$target" ]] || seen+="$target|$effort"$'\n'
-  done <<<"$council"
   for i in "${!probe_step_names[@]}"; do
     target="${probe_step_targets[$i]}"
-    probe_effort="$(step_effort "${probe_step_names[$i]}" "${probe_step_specs[$i]}" "$target" "$model" "$effort")"
+    probe_effort="${probe_step_efforts[$i]}"
     [[ "$seen" != *$'\n'"$target|$probe_effort"$'\n'* ]] || continue
     seen+=$'\n'"$target|$probe_effort"$'\n'
     effort="$probe_effort" test_council_member "$target" || return 1
   done
 }
 
-check_step_defaults() {
-  local i slug
+check_effort_rows() (
+  local harness="$1" i slug level ready=0
   for i in "${!probe_step_names[@]}"; do
-    [[ -z "${probe_step_specs[$i]}" ]] || continue
+    [[ "${probe_step_targets[$i]%%:*}" == "$harness" ]] || continue
+    [[ "$mode" == --check || "${probe_validate_effort[$i]}" == 1 ]] || continue
+    level="${probe_step_efforts[$i]}"
+    [[ -n "$level" ]] || continue
+    if ((ready == 0)); then
+      if [[ "$cli" != "$harness" ]]; then
+        set_cli "$harness"
+        check_on_path || return 1
+        if [[ "$harness" == codex ]]; then
+          find_real_codex || return 1
+        else
+          check_agy_login || return 1
+        fi
+        load_catalog || true
+      fi
+      if [[ -z "${catalog:-}" ]]; then
+        setup_error "Cannot check workflow efforts because $harness returned no model list."
+        return 1
+      fi
+      ready=1
+    fi
     slug="${probe_step_targets[$i]#*:}"
-    if ! jq -e --arg slug "$slug" 'any(.models[]?; .slug == $slug and
-      any(.supported_reasoning_levels[]?; (if type == "object" then .effort else . end) == "low"))' \
+    if ! jq -e --arg slug "$slug" --arg level "$level" 'any(.models[]?; .slug == $slug and
+      any(.supported_reasoning_levels[]?; (if type == "object" then .effort else . end) == $level))' \
       <<<"$catalog" >/dev/null; then
-      setup_error "$cli does not list $slug with low effort for ${probe_step_names[$i]}. Choose an available model with --step-model."
+      setup_error "$harness does not list $slug with $level effort for ${probe_step_names[$i]}. Choose a supported model or effort."
       return 1
     fi
   done
+)
+
+check_probe_efforts() {
+  check_effort_rows codex && check_effort_rows agy
+}
+
+add_step_probe() {
+  local step="$1" spec="$2" target="$3" key i level override validate=0
+  key="$(step_effort_key "$step")" || return 1
+  override="$(resolve_tunable "$key" "$DOTENV")"
+  [[ -z "$override" ]] || validate=1
+  for i in "${!step_effort_keys[@]}"; do
+    if [[ "${step_effort_keys[$i]}" == "$key" ]]; then
+      override="${step_effort_values[$i]}"
+      validate=1
+    fi
+  done
+  level="$(step_effort "$step" "$spec" "$target" "$model" "$effort" "$override")" || return 1
+  probe_step_names+=("$step")
+  probe_step_targets+=("$target")
+  probe_step_efforts+=("$level")
+  probe_validate_effort+=("$validate")
 }
 
 build_step_probe_plan() {
   local step key spec target i
-  probe_step_names=() probe_step_specs=() probe_step_targets=()
+  probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_validate_effort=()
   for step in risk-check intent security verifier-code verifier-intent verifier-security; do
     key="$(step_model_key "$step")"
     spec="$(resolve_tunable "$key" "$DOTENV")"
     for i in "${!step_keys[@]}"; do
       [[ "${step_keys[$i]}" != "$key" ]] || spec="${step_values[$i]}"
     done
-    [[ -n "$spec" || "$step" == risk-check || "$step" == verifier-* ]] || continue
     target="$(parse_step_target "$step" "$spec" "$cli" "$model")" || return 1
-    probe_step_names+=("$step")
-    probe_step_specs+=("$spec")
-    probe_step_targets+=("$target")
+    add_step_probe "$step" "$spec" "$target" || return 1
   done
+  for step in code code-2; do
+    IFS= read -r target || break
+    add_step_probe "$step" "$target" "$target" || return 1
+  done <<<"${council:-$cli:$model}"
 }
 
 print_probe_notice() {
@@ -1015,7 +1063,15 @@ if [[ "$mode" == --check ]]; then
       failed=1
     fi
   done
-  build_step_probe_plan || failed=1
+  if build_step_probe_plan; then
+    for step_i in "${!probe_step_names[@]}"; do
+      printf '%s effort: %s\n' "${probe_step_names[$step_i]}" "${probe_step_efforts[$step_i]:-(model default)}"
+    done
+  else
+    failed=1
+    probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_validate_effort=()
+    printf 'workflow efforts: failed\n'
+  fi
   make_work_dirs
   codex_bin=""
   if [[ "$cli" == claude ]]; then
@@ -1050,21 +1106,23 @@ if [[ "$mode" == --check ]]; then
     if [[ "$cli_ok" == 0 || "$model_ok" == 0 ]]; then
       skip "effort listed for the model"
     elif load_catalog && [[ -n "$catalog" ]]; then
-      if check "effort listed for the model" check_effort; then
-        check_step_defaults || failed=1
-      fi
+      check "effort listed for the model" check_effort || true
     else
       printf '%s returned no model list, so the effort was not checked.\n' "$(catalog_command)" >&2
       skip "effort listed for the model"
     fi
     check "per-PR clones outside the system temp directories" check_temp_root || true
   fi
+  if ((${#probe_step_targets[@]})); then
+    if [[ "$failed" != 0 || ("$cli" != claude && -z "${catalog:-}") ]]; then
+      skip "workflow efforts supported"
+    else
+      check "workflow efforts supported" check_probe_efforts || true
+    fi
+  fi
   if [[ "$check_test_call" == 1 ]]; then
     if [[ "$failed" == 0 ]]; then
       check "test call" run_test_call || true
-      if [[ -n "$council" ]]; then
-        check "council test calls" test_council "$council" || true
-      fi
       if ((${#probe_step_targets[@]})); then
         check "workflow test calls" test_step_models || true
       fi
@@ -1079,7 +1137,8 @@ fi
   fail "${DOTENV} is not writable, so it is unchanged; make it writable with chmod u+w and re-run"
 
 configured_harness="$(REVIEW_HARNESS='' resolve_tunable REVIEW_HARNESS "$DOTENV")"
-if [[ "$mode" == flags && -z "$configured_harness" ]] && ((${#step_keys[@]})); then
+if [[ "$mode" == flags && -z "$configured_harness" ]] &&
+  ((${#step_keys[@]} || ${#step_effort_keys[@]})); then
   configured_harness=claude
 fi
 configured=0 partial=0
@@ -1367,20 +1426,17 @@ if [[ "$mode" == wizard && ("$setup_action" == risk-check || "$setup_action" == 
   step_keys+=("$step_key")
   step_values+=("${saved_step#:default}")
 fi
-step_targets=""
 for step_i in "${!step_keys[@]}"; do
   step_value="${step_values[$step_i]}"
   [[ "$step_value" != *,* ]] || fail 'a workflow step takes one model'
   if [[ -n "$step_value" ]]; then
-    step_target="$(parse_code_finder_models "$step_value" "$cli")" || exit 1
-    step_targets+="${step_targets:+$'\n'}$step_target"
+    parse_code_finder_models "$step_value" "$cli" >/dev/null || exit 1
   fi
 done
 build_step_probe_plan || exit 1
-step_targets="$(printf '%s\n' "${probe_step_targets[@]}")"
-probe_targets="$council${step_targets:+$'\n'$step_targets}"
+check_probe_efforts || exit 1
 if [[ "$mode" == wizard ]] || ((test_call)); then
-  print_probe_notice "$probe_targets"
+  print_probe_notice "$(printf '%s\n' "${probe_step_targets[@]}")"
 fi
 if [[ "$mode" == wizard ]]; then
   test_call=0
@@ -1401,7 +1457,6 @@ if [[ "$mode" == wizard ]]; then
 fi
 if [[ "$test_call" == 1 ]]; then
   run_test_call || exit 1
-  test_council "$council" || exit 1
   test_step_models || exit 1
 else
   setup_line "$warning_color" "$model on $cli is not verified; the first review will show whether it works."
@@ -1417,6 +1472,9 @@ fi
 [[ -z "$max_parallel_arg" ]] || settings+=("MAX_PARALLEL=$max_parallel_arg")
 for step_i in "${!step_keys[@]}"; do
   settings+=("${step_keys[$step_i]}=${step_values[$step_i]}")
+done
+for step_i in "${!step_effort_keys[@]}"; do
+  settings+=("${step_effort_keys[$step_i]}=${step_effort_values[$step_i]}")
 done
 if ((${#settings[@]} == 0)); then
   remove_progress
@@ -1434,6 +1492,11 @@ for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS;
 done
 for key in "${!step_keys[@]}"; do
   key="${step_keys[$key]}"
+  [[ -z "$(printenv "$key" || true)" ]] ||
+    setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
+done
+for key in "${!step_effort_keys[@]}"; do
+  key="${step_effort_keys[$key]}"
   [[ -z "$(printenv "$key" || true)" ]] ||
     setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
 done

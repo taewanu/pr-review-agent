@@ -46,6 +46,19 @@ def test_read_saved_settings_ignores_shell_overrides_without_evaluating_dotenv(t
             ],
             "",
         ),
+        "stepEfforts": dict.fromkeys(
+            [
+                "risk-check",
+                "code",
+                "code-2",
+                "intent",
+                "security",
+                "verifier-code",
+                "verifier-intent",
+                "verifier-security",
+            ],
+            "",
+        ),
     }
     assert not marker.exists()
     assert "not-returned" not in result.stdout
@@ -167,3 +180,20 @@ def test_step_settings_read_saved_or_effective_values(tmp_path):
             check=True,
         )
         assert json.loads(result.stdout)["settings"]["steps"]["verifier-intent"] == expected
+
+
+def test_step_efforts_read_saved_or_effective_values(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("CODE_FINDER_EFFORT=medium\nCODE_FINDER_2_EFFORT=xhigh\n")
+    env = {**os.environ, "CODE_FINDER_2_EFFORT": "low"}
+    for effective, expected in [("0", "xhigh"), ("1", "low")]:
+        result = subprocess.run(
+            ["bash", str(ROOT / "bin/tui-settings.sh"), str(dotenv)],
+            env={**env, "PRA_TUI_EFFECTIVE": effective},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        efforts = json.loads(result.stdout)["settings"]["stepEfforts"]
+        assert efforts["code"] == "medium"
+        assert efforts["code-2"] == expected

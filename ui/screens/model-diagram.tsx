@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from 'ink';
 import type { useSetup } from '../core/use-setup.js';
-import type { stepDraftDiff, WorkflowStep } from '../domain/workflow.js';
+import { stepEffort, type stepDraftDiff, type WorkflowStep } from '../domain/workflow.js';
+import type { EffortStep } from '../domain/setup.js';
 import { buildLanes } from '../domain/workflow-diagram.js';
 
 export function ModelDiagram({
@@ -25,6 +26,7 @@ export function ModelDiagram({
   const diff = stepDiffs.get(selected.id);
   useInput((input, key) => {
     if (key.ctrl || key.meta) return;
+    if (input === 'e') setup.editStepEffort(selected.id);
     if (key.return) setup.pickStep(selected.id);
     if (input === '[' || input === ']') setup.cycleSummaryItem(selected.id, input === '[' ? -1 : 1);
     if (key.leftArrow || key.rightArrow) {
@@ -56,6 +58,10 @@ export function ModelDiagram({
     const origin = active.find((item) => item.id === step.id)?.origin;
     const badge = origin === 'council' ? step.label : origin;
     const assigned = !step.model.includes('(');
+    const effort = ` [${stepEffort(setup.settings, step)}]`;
+    const room = (step.id === 'risk-check' ? columns - 14 : width - 5) - effort.length;
+    const name = step.model.length <= room ? step.model : step.model.replace(/^[^:]+:/, '');
+    const display = name.length <= room ? name : name.slice(0, room - 6) + '…' + name.slice(-5);
     return (
       <Text
         key={step.id}
@@ -65,8 +71,9 @@ export function ModelDiagram({
         color={focused ? 'cyan' : edited ? 'yellow' : undefined}
       >
         {focused ? '›' : ' '}
-        {edited ? '*' : assigned ? '✓' : ' '} {step.model}
-        {assigned && badge && width >= step.model.length + badge.length + 8 ? ` [${badge}]` : ''}
+        {edited ? '*' : assigned ? '✓' : ' '} {display}
+        {effort}
+        {assigned && badge && room >= step.model.length + badge.length + 3 ? ` [${badge}]` : ''}
       </Text>
     );
   };
@@ -112,7 +119,9 @@ export function ModelDiagram({
         <Text color="cyan" bold>
           Selected:{' '}
         </Text>
-        {selected.label} · {selected.model} · {selected.origin}
+        {selected.label} · {selected.model} · {selected.origin} ·{' '}
+        {stepEffort(setup.settings, selected)}{' '}
+        {setup.settings.stepEfforts?.[selected.id as EffortStep] ? '(override)' : '(inherited)'}
       </Text>
       <Text color={diff ? 'yellow' : undefined} dimColor={!diff} wrap="truncate-end">
         {diff

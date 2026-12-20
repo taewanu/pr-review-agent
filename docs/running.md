@@ -37,7 +37,9 @@ bash bin/setup-model.sh
 
 After setup, run the same command in a terminal and choose which setting to change: harness, model, effort, or council. You can also re-run full setup. Changing the harness asks you to choose a model and only asks for effort if the existing effort is incompatible.
 
-Risk Check and all three Verifiers use low effort by default on the configured CLI. The defaults are `claude:haiku`, `codex:gpt-5.6-luna` and `agy:gemini-4-neon`. Finder models and effort stay unchanged. Set an explicit model with `--step-model STEP MODEL` or in setup. Clear it with `--step-model STEP ''` or `:default` to restore the low-effort default.
+Set a role's effort with `--step-effort STEP LEVEL` or press `e` in [Workflow & models](tui.md). Use `--step-effort STEP ''` to restore inheritance. A role keeps its explicit effort when you change its model with `--step-model STEP MODEL` or reset the model with `--step-model STEP ''`.
+
+By default, Finders use the workflow effort. Risk Check and Verifiers use low effort with `claude:haiku`, `codex:gpt-5.6-luna` or `agy:gemini-4-neon` on the configured CLI. Verifiers with explicit models inherit the workflow effort. Risk Check with an explicit model uses low for Claude, the workflow effort for a matching review model, and the CLI default otherwise.
 
 Use Up/Down (or `j`/`k`) to move and Enter to select. The picker starts on the current value when it is still available. Colors appear only in a terminal with room for the picker; set `NO_COLOR` to turn them off. At the Code Finder council step, choose **Use only the review model**, **Keep the existing council** (if configured), or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
 
@@ -60,9 +62,9 @@ To check the current setting without changing it:
 bash bin/setup-model.sh --check
 ```
 
-It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to also probe the review model and configured council members.
+It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to probe the default and each active model once per effort level. Only the first two council entries can run. Setup keeps extra entries but leaves them out of effort checks and probes.
 
-The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog; enter a name or alias when its default is not the one you want. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
+Council members inherit `REVIEW_EFFORT` unless you set `--step-effort code` or `--step-effort code-2` with a level. You can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog, so enter a name or alias to change its default. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
 
 ### Quota fallback
 

@@ -89,6 +89,11 @@ through a branch and ←/→ to switch branches. Press Enter to pick a model or
 asterisk marks a draft change and the arrow shows keyboard focus. Router and
 Publish use no model.
 
+Press `e` on a role in the diagram or list to set its reasoning effort.
+The brackets beside each model show its effective level. **Inherit** restores
+the level shown beside that option. **auto** lets the CLI choose.
+Each Code Finder keeps its effort by position when you reorder the council.
+
 The picker opens on **✓ current**. Pressing Enter there keeps the assignment
 and its inheritance unchanged. **Workflow default** is the shared model.
 **Step default** marks a different model inherited by that step. **In use ×N**
@@ -113,22 +118,24 @@ appear as **unused** in the council editor and list.
 The same settings are scriptable, for example:
 
 ```bash
-bash bin/setup-model.sh --step-model verifier-code codex:MODEL --no-test-call
-bash bin/setup-model.sh --step-model verifier-code '' --no-test-call
+bash bin/setup-model.sh --step-effort code medium --step-effort verifier-code low --no-test-call
+bash bin/setup-model.sh --step-effort code '' --no-test-call
 ```
 
-Steps are `risk-check`, `intent`, `security`, `verifier-code`, `verifier-intent`,
-and `verifier-security`. An empty value clears an override. Code Finders use
-the existing `--model` / `--council-models` flags. All changes use the same atomic
-writer; unknown steps or malformed targets leave `.env` untouched.
+Both `--step-model` and `--step-effort` accept `risk-check`, `intent`, `security`,
+`verifier-code`, `verifier-intent` and `verifier-security`. For Code Finders, use
+`--step-effort code` or `--step-effort code-2` followed by the level, and choose
+models with `--model` or `--council-models`. An empty value clears an override.
+Unknown steps or malformed targets leave `.env` untouched.
 
 Changes are kept in a private, checkout-specific draft under `~/.pr-review-agent/`.
 Returning to setup resumes accepted edits. The `.env` file changes only after
 **Save settings…** and a final choice:
 
 - **Save without test calls** (default).
-- **Send test calls, then save**. Shows every selected destination and provider data
-  notices before consent. The probe sends only `Reply with OK`, not repository code.
+- **Send test calls, then save**. Setup shows the destinations and provider data
+  notices before consent. Each distinct CLI, model and effort combination gets
+  one `Reply with OK` prompt. Probes send no repository code.
 
 The existing `bin/setup-model.sh` flag API validates combinations and writes settings.
 An invalid model/effort or failed probe leaves `.env` unchanged and keeps the draft.

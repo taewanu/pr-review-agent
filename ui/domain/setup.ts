@@ -7,12 +7,25 @@ export const stepModelKeys = {
   'verifier-security': 'SECURITY_VERIFIER_MODEL',
 } as const;
 export type ModelStep = keyof typeof stepModelKeys;
+export const stepEffortKeys = {
+  'risk-check': 'RISK_CHECK_EFFORT',
+  code: 'CODE_FINDER_EFFORT',
+  'code-2': 'CODE_FINDER_2_EFFORT',
+  intent: 'INTENT_FINDER_EFFORT',
+  security: 'SECURITY_FINDER_EFFORT',
+  'verifier-code': 'CODE_VERIFIER_EFFORT',
+  'verifier-intent': 'INTENT_VERIFIER_EFFORT',
+  'verifier-security': 'SECURITY_VERIFIER_EFFORT',
+} as const;
+export type EffortStep = keyof typeof stepEffortKeys;
+export const effortSteps = Object.keys(stepEffortKeys) as EffortStep[];
 export type Settings = {
   harness: string;
   model: string;
   effort: string;
   council: string;
   maxParallel?: string;
+  stepEfforts?: Partial<Record<EffortStep, string>>;
   steps?: Partial<Record<ModelStep, string>>;
 };
 export const settingKeys = {
@@ -88,6 +101,17 @@ export function isSettingsRecord(value: unknown): value is Settings {
     )
       return false;
   }
+  if (record.stepEfforts !== undefined) {
+    const levels = record.stepEfforts;
+    if (!levels || typeof levels !== 'object' || Array.isArray(levels)) return false;
+    if (
+      Object.entries(levels).some(
+        ([key, value]) =>
+          !Object.hasOwn(stepEffortKeys, key) || typeof value !== 'string' || value.length > 32,
+      )
+    )
+      return false;
+  }
   return fields.every((key) => {
     const field = record[key];
     return typeof field === 'string' && field.length <= 2000;
@@ -117,6 +141,13 @@ export function saveArguments(settings: Settings, probe: boolean): string[] {
   for (const step of Object.keys(stepModelKeys) as ModelStep[])
     if (settings.steps?.[step] !== undefined)
       args.push('--step-model', step, settings.steps[step] ?? '');
+  for (const step of effortSteps) {
+    const level = settings.stepEfforts?.[step];
+    if (level === undefined) continue;
+    if (level && !efforts.some((effort) => effort === level))
+      throw new Error(`Choose a supported effort for ${step}.`);
+    args.push('--step-effort', step, level);
+  }
   if (!probe) args.push('--no-test-call');
   return args;
 }

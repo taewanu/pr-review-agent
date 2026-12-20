@@ -58,6 +58,7 @@ const setupBack = {
   summary: 'home',
   harness: 'summary',
   effort: 'summary',
+  stepEffort: 'summary',
   parallel: 'summary',
   parallelCustom: 'parallel',
   model: 'summary',
@@ -312,6 +313,20 @@ await act(async () => app.stdin.write('\x1b[B'));
 assert.match(app.lastFrame() ?? '', /Selected:.*Code Finder 1/);
 await act(async () => app.stdin.write('\x1b[B'));
 assert.match(app.lastFrame() ?? '', /Selected:.*Code Finder 2/);
+assert.match(app.lastFrame() ?? '', /e effort/);
+await act(async () => app.stdin.write('e'));
+assert.match(app.lastFrame() ?? '', /Editing Code Finder 2 effort/);
+assert.match(app.lastFrame() ?? '', /Inherit · high/);
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /finder-two \[low\]/);
+assert.match(app.lastFrame() ?? '', /finder-one \[high\]/);
+assert.match(app.lastFrame() ?? '', /Draft change: \(inherit\) → low/);
+await act(async () => app.stdin.write('e'));
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /finder-two \[high\]/);
+assert.doesNotMatch(app.lastFrame() ?? '', /Draft change/);
 await act(async () => app.stdin.write('\x1b[B'));
 assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · code/);
 await act(async () => app.stdin.write('\r'));
@@ -347,6 +362,10 @@ await act(async () => {
 });
 assert.match(app.lastFrame() ?? '', /Pipeline: Risk Check/);
 assert.doesNotMatch(app.lastFrame() ?? '', /v diagram/);
+await act(async () => app.stdin.write('e'));
+assert.match(app.lastFrame() ?? '', /Editing Verifier · code effort/);
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
 await act(async () => {
   Object.defineProperties(app.stdout, {
     columns: { value: 110, configurable: true },
@@ -356,7 +375,7 @@ await act(async () => {
 });
 assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · code/);
 await act(async () => app.stdin.write('s'));
-assert.match(app.lastFrame() ?? '', /Review 2 pending changes to \.env/);
+assert.match(app.lastFrame() ?? '', /Review 3 pending changes to \.env/);
 assert.match(app.lastFrame() ?? '', /Save without test calls/);
 await act(async () => app.stdin.write('\x1b'));
 await unmount();
@@ -367,11 +386,18 @@ assert.equal(
   'step edits survive unmount',
 );
 assert.equal(current.settings.steps?.['verifier-code'], 'claude:chosen-verifier');
+assert.equal(current.settings.stepEfforts?.['verifier-code'], 'low');
+assert.equal(current.settings.stepEfforts?.['code-2'], '');
 await act(async () => current.selectMaxParallel('0'));
 assert.match(current.notice, /1 to 16/);
 await act(async () => current.selectMaxParallel('4'));
 assert.equal(current.settings.maxParallel, '4');
 await act(async () => current.save(false));
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--step-effort\nverifier-code\nlow/,
+);
+assert.doesNotMatch(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--step-effort\ncode-2/);
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--step-model\nrisk-check\nclaude:chosen-risk/,
@@ -581,6 +607,12 @@ assert.match(app.lastFrame() ?? '', /Supported efforts: medium/);
 assert.doesNotMatch(app.lastFrame() ?? '', /codex:third-model · Supported efforts/);
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Draft change:.*→.*codex:third-model/);
+await act(async () => app.stdin.write('e'));
+assert.match(app.lastFrame() ?? '', /^\s*medium\s*$/m);
+assert.doesNotMatch(app.lastFrame() ?? '', /^\s*(low|high|xhigh|max)\s*$/m);
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /third-model \[medium\]/);
 await unmount();
 clearDraft();
 

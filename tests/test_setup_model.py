@@ -237,6 +237,134 @@ def test_workflow_step_flags_write_atomically_and_preserve_other_settings(base):
     assert "INTENT_FINDER_MODEL=claude:intent-model" in dotenv.read_text()
 
 
+def test_step_effort_flags_write_by_role_repeat_and_clear_atomically(base):
+    dotenv = _dotenv(base)
+    result = _run(
+        base,
+        [
+            "--step-effort",
+            "code",
+            "medium",
+            "--step-effort",
+            "code-2",
+            "xhigh",
+            "--step-effort",
+            "verifier-code",
+            "low",
+            "--step-effort",
+            "code",
+            "high",
+            "--no-test-call",
+        ],
+        dotenv,
+    )
+    assert result.returncode == 0, result.stderr
+    data = dotenv.read_text()
+    assert data.count("CODE_FINDER_EFFORT=") == 1
+    assert "CODE_FINDER_EFFORT=high\n" in data
+    assert "CODE_FINDER_2_EFFORT=xhigh\n" in data
+    assert "CODE_VERIFIER_EFFORT=low\n" in data
+
+    cleared = _run(
+        base,
+        ["--step-effort", "code-2", "", "--no-test-call"],
+        dotenv,
+    )
+    assert cleared.returncode == 0, cleared.stderr
+    assert "CODE_FINDER_2_EFFORT=\n" in dotenv.read_text()
+
+
+@pytest.mark.parametrize("step,level", [("router", "low"), ("code", "fast")])
+def test_invalid_step_effort_never_writes(base, step, level):
+    dotenv = _dotenv(base)
+    original = dotenv.read_bytes()
+    result = _run(base, ["--step-effort", step, level, "--no-test-call"], dotenv)
+    assert result.returncode == 2
+    assert dotenv.read_bytes() == original
+
+
+def test_step_effort_rejects_level_the_target_cli_does_not_list(base):
+    dotenv = _dotenv(base)
+    original = dotenv.read_bytes()
+    result = _run(
+        base,
+        [
+            "--harness",
+            "claude",
+            "--model",
+            "base-model",
+            "--step-model",
+            "verifier-code",
+            "agy:gemini-example",
+            "--step-effort",
+            "verifier-code",
+            "medium",
+            "--no-test-call",
+        ],
+        dotenv,
+        _env(base, fakes=("claude", "agy")),
+    )
+    assert result.returncode == 1
+    assert "agy does not list gemini-example with medium effort" in result.stderr
+    assert dotenv.read_bytes() == original
+
+
+def test_clearing_effort_validates_the_inherited_level_before_writing(base):
+    dotenv = _dotenv(base)
+    dotenv.write_text(
+        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-second\nREVIEW_EFFORT=low\n"
+        "CODE_FINDER_COUNCIL_MODELS=codex:example-first\nCODE_FINDER_EFFORT=medium\n"
+    )
+    original = dotenv.read_bytes()
+    result = _run(
+        base,
+        ["--step-effort", "code", "", "--no-test-call"],
+        dotenv,
+        _env(base, FAKE_CATALOG=_catalog_with_defaults(base)),
+    )
+    assert result.returncode == 1
+    assert "example-first with low effort for code" in result.stderr
+    assert dotenv.read_bytes() == original
+
+
+def test_unused_council_entries_are_saved_but_not_validated_or_probed(base):
+    calls = base / "calls.log"
+    body = (
+        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n"
+        "CODE_FINDER_COUNCIL_MODELS=codex:example-first,codex:example-second,codex:unused\n"
+    )
+    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_CALLS=str(calls))
+    result, dotenv = _check(base, body, env, "--test-call")
+    assert result.returncode == 0, result.stderr
+    assert "code-2 effort: high" in result.stdout
+    assert "code-3 effort" not in result.stdout
+    models = [call.split(" -m ", 1)[1].split()[0] for call in _model_calls(calls)]
+    assert sorted(models) == ["example-first", "example-second", "gpt-5.6-luna"]
+    assert dotenv.read_text() == body
+
+
+def test_step_model_change_revalidates_its_saved_effort(base):
+    dotenv = _dotenv(base)
+    dotenv.write_text(
+        "REVIEW_HARNESS=claude\nREVIEW_MODEL=base-model\nCODE_VERIFIER_EFFORT=medium\n"
+    )
+    original = dotenv.read_bytes()
+    result = _run(
+        base,
+        [
+            "--step-model",
+            "verifier-code",
+            "agy:gemini-example",
+            "--no-test-call",
+        ],
+        dotenv,
+        _env(base, fakes=("claude", "agy")),
+    )
+    assert result.returncode == 1
+    assert "agy does not list gemini-example with medium effort" in result.stderr
+    assert dotenv.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     "step,target",
     [
@@ -1306,8 +1434,9 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
     assert b"\r\n  Codex CLI\r\n" in output
     assert b"\x1b[9A\r\x1b[J" in output
     assert b"Council models [" not in output
-    assert b"  Antigravity CLI: custom-model" in output
-    assert b"Antigravity CLI: Google records and stores service interactions" in output
+    assert b"  Codex CLI: example-first" in output
+    assert b"  Antigravity CLI: custom-model" not in output
+    assert b"Antigravity CLI: Google records and stores service interactions" not in output
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == (
         "claude:default-model,codex:example-first,agy:custom-model"
     )
@@ -2075,9 +2204,17 @@ PASSING_CHECKS = {
             "verifier-code model: claude:haiku",
             "verifier-intent model: claude:haiku",
             "verifier-security model: claude:haiku",
+            "risk-check effort: low",
+            "intent effort: low",
+            "security effort: low",
+            "verifier-code effort: low",
+            "verifier-intent effort: low",
+            "verifier-security effort: low",
+            "code effort: low",
             "claude on PATH: ok",
             "claude version: ok",
             "claude logged in: ok",
+            "workflow efforts supported: ok",
         ],
     ),
     "codex": (
@@ -2090,12 +2227,20 @@ PASSING_CHECKS = {
             "verifier-code model: codex:gpt-5.6-luna",
             "verifier-intent model: codex:gpt-5.6-luna",
             "verifier-security model: codex:gpt-5.6-luna",
+            "risk-check effort: low",
+            "intent effort: high",
+            "security effort: high",
+            "verifier-code effort: low",
+            "verifier-intent effort: low",
+            "verifier-security effort: low",
+            "code effort: high",
             "codex on PATH: ok",
             "codex is the real binary: ok",
             "codex logged in: ok",
             "model set for codex: ok",
             "effort listed for the model: ok",
             "per-PR clones outside the system temp directories: ok",
+            "workflow efforts supported: ok",
         ],
     ),
 }
@@ -2124,6 +2269,20 @@ def test_check_rejects_an_unlisted_default_or_missing_low_effort_before_probes(b
     assert result.returncode == 1
     assert "gpt-5.6-luna with low effort" in result.stderr
     assert _model_calls(calls) == []
+
+
+def test_check_probes_each_effort_once_when_roles_share_a_model(base):
+    calls = base / "calls.log"
+    body = (
+        "REVIEW_HARNESS=claude\nREVIEW_MODEL=haiku\nREVIEW_EFFORT=low\n"
+        "CODE_FINDER_EFFORT=medium\nSECURITY_FINDER_EFFORT=medium\n"
+    )
+    result, _ = _check(base, body, _env(base, FAKE_CALLS=str(calls)), "--test-call")
+    assert result.returncode == 0, result.stderr
+    probes = _model_calls(calls)
+    assert len(probes) == 2
+    assert "--effort low" in probes[0]
+    assert "--effort medium" in probes[1]
 
 
 def test_check_probes_a_shared_model_with_the_same_effort_only_once(base):

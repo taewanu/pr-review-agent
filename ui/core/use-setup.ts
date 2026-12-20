@@ -19,9 +19,11 @@ import {
   moveCouncilMember,
   removeCouncilMember,
   replaceCouncilMember,
+  stepEffort,
   trimUnusedCouncilMembers,
   uniqueEditableModels,
   workflowModelSettings,
+  workflowModelName,
 } from '../domain/workflow.js';
 import {
   changeHarness,
@@ -36,6 +38,8 @@ import {
   saveArguments,
   type CatalogModel,
   type Effort,
+  type EffortStep,
+  stepEffortKeys,
   type Harness,
   type Settings,
   type ModelStep,
@@ -46,6 +50,7 @@ export type SetupScreen =
   | 'summary'
   | 'harness'
   | 'effort'
+  | 'stepEffort'
   | 'parallel'
   | 'parallelCustom'
   | 'model'
@@ -66,6 +71,14 @@ const noAlternative = 'No other model available. Press Enter to pick or enter a 
 const waitingForCatalog =
   'Still discovering CLI models in the background. Press Enter to pick a model.';
 
+function changedEfforts(settings: Settings, saved: Settings) {
+  return Object.fromEntries(
+    Object.entries(settings.stepEfforts ?? {}).filter(
+      ([step, level]) => level !== (saved.stepEfforts?.[step as EffortStep] ?? ''),
+    ),
+  );
+}
+
 export function useSetup() {
   const [configuration] = useState(() => {
     try {
@@ -85,6 +98,7 @@ export function useSetup() {
       ? {
           ...configuration.settings,
           ...draft,
+          stepEfforts: { ...configuration.settings.stepEfforts, ...draft.stepEfforts },
           steps: { ...configuration.settings.steps, ...draft.steps },
         }
       : configuration.settings,
@@ -113,6 +127,14 @@ export function useSetup() {
   const busy = busyOperation !== undefined;
   const changes = draftChanges(savedSettings, settings, configuration.defaultModel);
   const steps = workflowModelSettings(settings, configuration.defaultModel);
+  const probeTargets = [
+    ...new Set([
+      `${settings.harness}:${workflowModelName(settings, configuration.defaultModel)} [${settings.effort}]`,
+      ...steps
+        .filter((step) => step.origin !== 'unused')
+        .map((step) => `${step.model} [${stepEffort(settings, step)}]`),
+    ]),
+  ];
   const catalogs = useModelCatalogs();
 
   useEffect(() => {
@@ -136,6 +158,7 @@ export function useSetup() {
           writeDraft({
             ...rest,
             ...draftParallel,
+            stepEfforts: changedEfforts(settings, savedSettings),
             steps: Object.fromEntries(
               Object.entries(settings.steps ?? {}).filter(
                 ([step, model]) => model !== savedSettings.steps?.[step as ModelStep],
@@ -155,6 +178,19 @@ export function useSetup() {
     setLastMenuId('harness');
     setScreen('summary');
     setNotice(`Default CLI set to ${harness} in draft. Save settings to apply.`);
+  };
+  const editStepEffort = (id: string) => {
+    if (!Object.hasOwn(stepEffortKeys, id)) return;
+    setLastMenuId(id);
+    setScreen('stepEffort');
+  };
+  const selectStepEffort = (level: string) => {
+    const id = lastMenuId as EffortStep;
+    setScreen('summary');
+    if ((settings.stepEfforts?.[id] ?? '') === level) return;
+    setSaved(false);
+    setSettings((s) => ({ ...s, stepEfforts: { ...s.stepEfforts, [id]: level } }));
+    setNotice('Effort changed in the draft. Save settings to apply it.');
   };
   const selectEffort = (effort: Effort) => {
     setSaved(false);
@@ -419,6 +455,7 @@ export function useSetup() {
       args = saveArguments(
         {
           ...settings,
+          stepEfforts: changedEfforts(settings, savedSettings),
           maxParallel: parallelChanged || parallelInvalid ? settings.maxParallel : undefined,
           model:
             settings.harness === 'claude' && !settings.model
@@ -432,8 +469,7 @@ export function useSetup() {
       setScreen('summary');
       return;
     }
-    const probedModels = uniqueEditableModels(steps);
-    const controller = begin({ kind: 'saving', probe, models: probedModels });
+    const controller = begin({ kind: 'saving', probe, models: probeTargets });
     setScreen('saving');
     setNotice(
       probe ? 'Testing models before writing .env…' : 'Validating and writing settings to .env…',
@@ -489,11 +525,14 @@ export function useSetup() {
     catalogModels: catalogs.models,
     catalogStatus: catalogs.status,
     catalogLoading: catalogs.loading,
+    probeTargets,
     busy,
     busyOperation,
     busyElapsed,
     selectHarness,
     selectEffort,
+    editStepEffort,
+    selectStepEffort,
     selectMaxParallel,
     update,
     steps,

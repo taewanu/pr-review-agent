@@ -1,5 +1,12 @@
 import { agentLabel, type Agent, type Phase, type Review } from './review.js';
-import { normalizedMaxParallel, stepModelKeys, type ModelStep, type Settings } from './setup.js';
+import {
+  effortSteps,
+  type EffortStep,
+  normalizedMaxParallel,
+  stepModelKeys,
+  type ModelStep,
+  type Settings,
+} from './setup.js';
 
 export type WorkflowStep = {
   id: string;
@@ -205,6 +212,20 @@ export type SettingChange = {
   after: string;
 };
 
+export function inheritedEffort(settings: Settings, step: Pick<WorkflowStep, 'id' | 'model'>) {
+  const small = step.id === 'risk-check' || step.id.startsWith('verifier-');
+  if (small && !settings.steps?.[step.id as ModelStep]) return 'low';
+  if (step.id !== 'risk-check') return settings.effort;
+  if (step.model.startsWith('claude:')) return 'low';
+  return step.model.split(':').slice(1).join(':') === workflowModelName(settings, '')
+    ? settings.effort
+    : 'auto';
+}
+
+export function stepEffort(settings: Settings, step: Pick<WorkflowStep, 'id' | 'model'>) {
+  return settings.stepEfforts?.[step.id as EffortStep] || inheritedEffort(settings, step);
+}
+
 export function workflowModelSettings(settings: Settings, defaultModel = '') {
   const steps = workflowSteps(settings, defaultModel);
   const sections = [
@@ -291,6 +312,17 @@ export function draftChanges(saved: Settings, draft: Settings, defaultModel = ''
         after: after ? modelTarget(after, draft.harness) : '(default)',
       });
   }
+  for (const step of effortSteps) {
+    const before = saved.stepEfforts?.[step] || '(inherit)';
+    const after = draft.stepEfforts?.[step] || '(inherit)';
+    if (before !== after)
+      changes.push({
+        id: `${step}-effort`,
+        label: `${step === 'code' ? 'Code Finder 1' : agentLabel(step)} effort`,
+        before,
+        after,
+      });
+  }
   return changes;
 }
 
@@ -302,6 +334,12 @@ export function stepDraftDiff(
 ): { before: string; after: string } | undefined {
   const before = workflowModelSettings(saved, defaultModel).find((s) => s.id === stepId)?.model;
   const after = workflowModelSettings(draft, defaultModel).find((s) => s.id === stepId)?.model;
+  const prev = saved.stepEfforts?.[stepId as EffortStep] || '(inherit)';
+  const next = draft.stepEfforts?.[stepId as EffortStep] || '(inherit)';
+  if (prev !== next)
+    return before === after
+      ? { before: prev, after: next }
+      : { before: `${before ?? '(none)'} [${prev}]`, after: `${after ?? '(removed)'} [${next}]` };
   if (before === after) return undefined;
   return { before: before ?? '(none)', after: after ?? '(removed)' };
 }
