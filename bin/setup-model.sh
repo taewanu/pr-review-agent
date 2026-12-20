@@ -1114,7 +1114,7 @@ if [[ "$mode" == --check ]]; then
     check "per-PR clones outside the system temp directories" check_temp_root || true
   fi
   if ((${#probe_step_targets[@]})); then
-    if [[ "$cli" != claude && -z "${catalog:-}" ]]; then
+    if [[ "$failed" != 0 || ("$cli" != claude && -z "${catalog:-}") ]]; then
       skip "workflow efforts supported"
     else
       check "workflow efforts supported" check_probe_efforts || true
