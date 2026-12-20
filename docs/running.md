@@ -62,9 +62,9 @@ To check the current setting without changing it:
 bash bin/setup-model.sh --check
 ```
 
-It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to also probe the review model and configured council members.
+It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to probe the default and each active model once per effort level. Only the first two council entries can run. Setup keeps extra entries but leaves them out of effort checks and probes.
 
-The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog; enter a name or alias when its default is not the one you want. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
+Council members inherit `REVIEW_EFFORT` unless you set `--step-effort code` or `--step-effort code-2` with a level. You can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog, so enter a name or alias to change its default. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
 
 ### Quota fallback
 

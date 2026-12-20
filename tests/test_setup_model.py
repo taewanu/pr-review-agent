@@ -1,36 +1,5 @@
 """Tests for bin/setup-model.sh, lib.sh's set_dotenv_keys, and offer_model_setup.
 
-def test_clearing_effort_validates_the_inherited_level_before_writing(base):
-    dotenv = _dotenv(base)
-    dotenv.write_text(
-        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-second\nREVIEW_EFFORT=low\n"
-        "CODE_FINDER_COUNCIL_MODELS=codex:example-first\nCODE_FINDER_EFFORT=medium\n"
-    )
-    original = dotenv.read_bytes()
-    result = _run(
-        base,
-        ["--step-effort", "code", "", "--no-test-call"],
-        dotenv,
-        _env(base, FAKE_CATALOG=_catalog_with_defaults(base)),
-    )
-    assert result.returncode == 1
-    assert "example-first with low effort for code" in result.stderr
-    assert dotenv.read_bytes() == original
-
-
-def test_unused_council_entries_are_saved_but_not_validated_or_probed(base):
-    calls = base / "calls.log"
-    body = (
-        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n"
-        "CODE_FINDER_COUNCIL_MODELS=codex:example-first,codex:example-second,codex:unused\n"
-    )
-    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_CALLS=str(calls))
-    result, dotenv = _check(base, body, env, "--test-call")
-    assert result.returncode == 0, result.stderr
-    assert "code-2 effort: high" in result.stdout
-    assert "code-3 effort" not in result.stdout
-    assert all("unused" not in call for call in _model_calls(calls))
-    assert dotenv.read_text() == body
 Fake `claude` and `codex` binaries stand first on a PATH that holds nothing else
 but jq, python3, and the system directories, so no real agent CLI is reached.
 Answers are piped on stdin, except where a test needs a terminal and gets a
@@ -338,6 +307,40 @@ def test_step_effort_rejects_level_the_target_cli_does_not_list(base):
     assert result.returncode == 1
     assert "agy does not list gemini-example with medium effort" in result.stderr
     assert dotenv.read_bytes() == original
+
+
+def test_clearing_effort_validates_the_inherited_level_before_writing(base):
+    dotenv = _dotenv(base)
+    dotenv.write_text(
+        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-second\nREVIEW_EFFORT=low\n"
+        "CODE_FINDER_COUNCIL_MODELS=codex:example-first\nCODE_FINDER_EFFORT=medium\n"
+    )
+    original = dotenv.read_bytes()
+    result = _run(
+        base,
+        ["--step-effort", "code", "", "--no-test-call"],
+        dotenv,
+        _env(base, FAKE_CATALOG=_catalog_with_defaults(base)),
+    )
+    assert result.returncode == 1
+    assert "example-first with low effort for code" in result.stderr
+    assert dotenv.read_bytes() == original
+
+
+def test_unused_council_entries_are_saved_but_not_validated_or_probed(base):
+    calls = base / "calls.log"
+    body = (
+        "REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n"
+        "CODE_FINDER_COUNCIL_MODELS=codex:example-first,codex:example-second,codex:unused\n"
+    )
+    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_CALLS=str(calls))
+    result, dotenv = _check(base, body, env, "--test-call")
+    assert result.returncode == 0, result.stderr
+    assert "code-2 effort: high" in result.stdout
+    assert "code-3 effort" not in result.stdout
+    models = [call.split(" -m ", 1)[1].split()[0] for call in _model_calls(calls)]
+    assert sorted(models) == ["example-first", "example-second", "gpt-5.6-luna"]
+    assert dotenv.read_text() == body
 
 
 def test_step_model_change_revalidates_its_saved_effort(base):
@@ -1431,8 +1434,9 @@ def test_terminal_council_toggles_in_order_and_confirms_once(base):
     assert b"\r\n  Codex CLI\r\n" in output
     assert b"\x1b[9A\r\x1b[J" in output
     assert b"Council models [" not in output
-    assert b"  Antigravity CLI: custom-model" in output
-    assert b"Antigravity CLI: Google records and stores service interactions" in output
+    assert b"  Codex CLI: example-first" in output
+    assert b"  Antigravity CLI: custom-model" not in output
+    assert b"Antigravity CLI: Google records and stores service interactions" not in output
     assert _resolve("CODE_FINDER_COUNCIL_MODELS", dotenv) == (
         "claude:default-model,codex:example-first,agy:custom-model"
     )
