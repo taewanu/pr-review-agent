@@ -1,5 +1,13 @@
-import { Box, Text } from 'ink';
-import { Field, Menu, Panel, type BadgeColor, type MenuItem } from '../components/primitives.js';
+import { useState } from 'react';
+import { Box, Text, useInput, useIsScreenReaderEnabled } from 'ink';
+import {
+  Field,
+  Menu,
+  Panel,
+  useTerminalSize,
+  type BadgeColor,
+  type MenuItem,
+} from '../components/primitives.js';
 import { useFrame } from '../core/use-frame.js';
 import { useSetup } from '../core/use-setup.js';
 import {
@@ -18,6 +26,7 @@ import {
   uniqueEditableModels,
   type StepOrigin,
 } from '../domain/workflow.js';
+import { ModelDiagram } from './model-diagram.js';
 import { SetupNavigation } from './setup-navigation.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
@@ -42,6 +51,21 @@ function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
 export function Setup({ onBack }: { onBack: () => void }) {
   const setup = useSetup();
   const { settings, savedSettings, defaultModel, changes, screen, setScreen, notice, busy } = setup;
+  const [list, setList] = useState(false);
+  const { columns, rows } = useTerminalSize();
+  const reader = useIsScreenReaderEnabled();
+  const canDiagram = !reader && columns >= 78 && rows >= 24;
+  const diagram = canDiagram && !list && screen === 'summary' && !busy;
+  useInput((input, key) => {
+    if (screen !== 'summary' || busy || key.ctrl || key.meta) return;
+    if (input === 'v' && canDiagram) setList(!list);
+    if (input === 's') setScreen('confirm');
+    if (input === 'c') setScreen('council');
+    if (input === 'd' && diagram) {
+      setup.setLastMenuId('harness');
+      setList(true);
+    }
+  });
   const editing = setup.steps.find((step) => step.id === setup.editingStep);
   const spinnerFrame = useFrame(SPINNER_FRAMES.length, 100, busy);
   const spinner = SPINNER_FRAMES[spinnerFrame];
@@ -89,9 +113,15 @@ export function Setup({ onBack }: { onBack: () => void }) {
         : `${councilList.length} active`;
   const changeById = new Map(changes.map((change) => [change.id, change]));
 
+  const stepDiffs = new Map(
+    setup.steps.map((step) => [
+      step.id,
+      stepDraftDiff(savedSettings, settings, step.id, defaultModel),
+    ]),
+  );
   const summaryItems: MenuItem<string>[] = [
     ...setup.steps.map((step) => {
-      const diff = stepDraftDiff(savedSettings, settings, step.id, defaultModel);
+      const diff = stepDiffs.get(step.id);
       const origin = originBadge(step.origin);
       const shortLabel = step.id.startsWith('verifier-') ? 'Verifier' : step.label;
       return {
@@ -190,7 +220,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
   );
 
   const renderSummaryFooter = (item: MenuItem<string>) => {
-    const stepDiff = stepDraftDiff(savedSettings, settings, item.value, defaultModel);
+    const stepDiff = stepDiffs.get(item.value);
     const fieldDiff = changeById.get(item.value);
     const diffLine = stepDiff
       ? `Draft change: ${stepDiff.before} → ${stepDiff.after}`
@@ -249,23 +279,34 @@ export function Setup({ onBack }: { onBack: () => void }) {
 
   return (
     <Box flexDirection="column">
-      <Panel
-        title={`Workflow & models · ${statusTag}`}
-        borderColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'gray'}
-        titleColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'cyan'}
-      >
-        <Text wrap="truncate-end">
-          <Text dimColor>Default </Text>
-          <Text bold>{defaultDisplay}</Text>
-          <Text dimColor> · Effort </Text>
-          <Text bold>{settings.effort}</Text>
-          <Text dimColor> · Parallel </Text>
-          <Text bold>{parallel}</Text>
-        </Text>
-        <Text dimColor wrap="truncate-end">
-          Pipeline: Risk Check → Router (rules · no model) → parallel Finders → parallel Verifiers
-        </Text>
-      </Panel>
+      {diagram ? (
+        <Box flexDirection="column">
+          <Text bold color={changes.length ? 'yellow' : 'cyan'} wrap="truncate-end">
+            Workflow & models · {statusTag}
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            Default {defaultDisplay} · Effort {settings.effort} · Parallel {parallel}
+          </Text>
+        </Box>
+      ) : (
+        <Panel
+          title={`Workflow & models · ${statusTag}`}
+          borderColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'gray'}
+          titleColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'cyan'}
+        >
+          <Text wrap="truncate-end">
+            <Text dimColor>Default </Text>
+            <Text bold>{defaultDisplay}</Text>
+            <Text dimColor> · Effort </Text>
+            <Text bold>{settings.effort}</Text>
+            <Text dimColor> · Parallel </Text>
+            <Text bold>{parallel}</Text>
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            Pipeline: Risk Check → Router (rules · no model) → parallel Finders → parallel Verifiers
+          </Text>
+        </Panel>
+      )}
 
       {!busy && notice && screen !== 'done' && (
         <Text color="yellow" wrap="truncate-end">
@@ -326,9 +367,11 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </Box>
       )}
 
-      {!busy && screen === 'summary' && (
+      {diagram && <ModelDiagram setup={setup} stepDiffs={stepDiffs} columns={columns} />}
+      {!diagram && !busy && screen === 'summary' && (
         <Menu
           initial={initialSummaryIndex}
+          onHighlight={setup.setLastMenuId}
           reservedRows={18}
           renderFooter={renderSummaryFooter}
           onCycle={setup.cycleSummaryItem}
@@ -751,7 +794,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </>
       )}
 
-      <SetupNavigation setup={setup} onBack={onBack} />
+      <SetupNavigation setup={setup} onBack={onBack} diagram={diagram} canDiagram={canDiagram} />
     </Box>
   );
 }

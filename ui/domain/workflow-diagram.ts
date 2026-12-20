@@ -114,7 +114,7 @@ type Lane = {
   verifier?: WorkflowStep;
 };
 
-function buildLanes(steps: WorkflowStep[]): {
+export function buildLanes(steps: WorkflowStep[]): {
   preparation: WorkflowStep[];
   preReview: WorkflowStep[];
   lanes: Lane[];

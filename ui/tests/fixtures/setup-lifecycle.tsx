@@ -33,10 +33,10 @@ async function waitFor(check: () => boolean) {
 const stateDir = join(homedir(), '.pr-review-agent');
 const drafts = () =>
   existsSync(stateDir) ? readdirSync(stateDir).filter((name) => name.endsWith('.json')) : [];
-const saveConfig = (harness: string, model: string) =>
+const saveConfig = (harness: string, model: string, council = '') =>
   writeFileSync(
     join(root, '.env'),
-    `REVIEW_HARNESS=${harness}\nREVIEW_MODEL=${model}\nREVIEW_EFFORT=high\nCODE_FINDER_COUNCIL_MODELS=\n`,
+    `REVIEW_HARNESS=${harness}\nREVIEW_MODEL=${model}\nREVIEW_EFFORT=high\nCODE_FINDER_COUNCIL_MODELS=${council}\n`,
   );
 
 assert.equal(readReviewView(), 'diagram');
@@ -272,15 +272,22 @@ for (const status of [0, 1]) {
   await act(async () => current.save(false));
   await unmount();
 }
-saveConfig('claude', 'rendered');
+saveConfig('claude', 'rendered', 'claude:finder-one,codex:finder-two');
 let app!: ReturnType<typeof render>;
 await act(async () => {
   app = render(<Setup onBack={() => {}} />);
+  Object.defineProperties(app.stdout, {
+    columns: { value: 110, configurable: true },
+    rows: { value: 40, configurable: true },
+  });
+  app.stdout.emit('resize');
 });
 assert.match(app.lastFrame() ?? '', /Risk Check/);
 assert.match(app.lastFrame() ?? '', /Router.*rules.*no model/);
+assert.match(app.lastFrame() ?? '', /finder-one/);
+assert.match(app.lastFrame() ?? '', /finder-two/);
 assert.match(app.lastFrame() ?? '', /Esc returns home/);
-assert.match(app.lastFrame() ?? '', /You’re in Workflow and models/);
+assert.match(app.lastFrame() ?? '', /Workflow & models · Saved/);
 assert.match(app.lastFrame() ?? '', /Selected:.*Risk Check/);
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Use workflow default/);
@@ -292,6 +299,57 @@ await act(async () => app.stdin.write('chosen-risk'));
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Risk Check.*claude:chosen-risk/);
 assert.match(app.lastFrame() ?? '', /Draft change:.*→.*claude:chosen-risk/);
+await act(async () => app.stdin.write('\x1b[B'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Code Finder 1/);
+await act(async () => app.stdin.write('\x1b[B'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Code Finder 2/);
+await act(async () => app.stdin.write('\x1b[B'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · code/);
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Editing Verifier · code/);
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /model for claude/);
+await act(async () => app.stdin.write('chosen-verifier'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Verifier.*claude:chosen-verifier/);
+assert.match(app.lastFrame() ?? '', /Draft change:.*→.*claude:chosen-verifier/);
+await act(async () => app.stdin.write('\x1b[C'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · intent/);
+await act(async () => app.stdin.write('\x1b[D'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · code/);
+
+// The diagram toggle keeps the existing list controls, and narrow terminals fall back to it.
+await act(async () => app.stdin.write('v'));
+assert.match(app.lastFrame() ?? '', /Pipeline: Risk Check/);
+assert.match(app.lastFrame() ?? '', /↑↓ choose · ←→ cycle · Enter select · v diagram · s save/);
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('v'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Intent Finder/);
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\x1b[D'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · code/);
+await act(async () => {
+  Object.defineProperties(app.stdout, {
+    columns: { value: 70, configurable: true },
+    rows: { value: 20, configurable: true },
+  });
+  app.stdout.emit('resize');
+});
+assert.match(app.lastFrame() ?? '', /Pipeline: Risk Check/);
+assert.doesNotMatch(app.lastFrame() ?? '', /v diagram/);
+await act(async () => {
+  Object.defineProperties(app.stdout, {
+    columns: { value: 110, configurable: true },
+    rows: { value: 40, configurable: true },
+  });
+  app.stdout.emit('resize');
+});
+assert.match(app.lastFrame() ?? '', /Selected:.*Verifier · code/);
+await act(async () => app.stdin.write('s'));
+assert.match(app.lastFrame() ?? '', /Review 2 pending changes to \.env/);
+assert.match(app.lastFrame() ?? '', /Save without test calls/);
+await act(async () => app.stdin.write('\x1b'));
 await unmount();
 await mount();
 assert.equal(
@@ -299,6 +357,7 @@ assert.equal(
   'claude:chosen-risk',
   'step edits survive unmount',
 );
+assert.equal(current.settings.steps?.['verifier-code'], 'claude:chosen-verifier');
 await act(async () => current.selectMaxParallel('0'));
 assert.match(current.notice, /1 to 16/);
 await act(async () => current.selectMaxParallel('4'));
@@ -307,6 +366,10 @@ await act(async () => current.save(false));
 assert.match(
   readFileSync(join(root, 'save-argv.txt'), 'utf8'),
   /--step-model\nrisk-check\nclaude:chosen-risk/,
+);
+assert.match(
+  readFileSync(join(root, 'save-argv.txt'), 'utf8'),
+  /--step-model\nverifier-code\nclaude:chosen-verifier/,
 );
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--max-parallel\n4/);
 await unmount();
@@ -324,10 +387,7 @@ await act(async () => {
   });
   app.stdout.emit('resize');
 });
-// Move up twice from row 0: wraps to Back, then Save settings…
-await act(async () => app.stdin.write('\x1b[A'));
-await act(async () => app.stdin.write('\x1b[A'));
-await act(async () => app.stdin.write('\r'));
+await act(async () => app.stdin.write('s'));
 assert.match(app.lastFrame() ?? '', /Send test calls, then save/);
 // Choose "Send test calls, then save" (second option)
 await act(async () => app.stdin.write('\x1b[B'));
@@ -532,6 +592,20 @@ await act(async () => {
   });
   app.stdout.emit('resize');
 });
+assert.doesNotMatch(app.lastFrame() ?? '', /codex:gpt-6\.2-sol/);
+await act(async () => app.stdin.write(']'));
+assert.match(app.lastFrame() ?? '', /Risk Check.*agy:claude-opus-5-5/);
+await act(async () => app.stdin.write('['));
+assert.match(app.lastFrame() ?? '', /Selected:.*Risk Check.*agy:gemini-4-neon/);
+await act(async () => app.stdin.write('c'));
+assert.match(app.lastFrame() ?? '', /Code Finder council · 2 active, 1 unused/);
+await act(async () => app.stdin.write('\x1b'));
+await act(async () => app.stdin.write('d'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Default CLI/);
+await act(async () => app.stdin.write('v'));
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('v'));
 assert.match(app.lastFrame() ?? '', /←→ cycle · Enter edit/);
 // Press → on Risk Check (row 0) to cycle model inline, then ← to return to default
 await act(async () => app.stdin.write('\x1b[C'));

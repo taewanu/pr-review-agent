@@ -159,7 +159,7 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
   });
   const codeSteps = codeModels(settings, defaultModel).slice(0, codeFinderModelLimit);
   return [
-    step('risk-check', 'when path/Semgrep risk is absent; not tidying', smallStepModel),
+    step('risk-check', 'on non-tidying changes with no path or Semgrep risk', smallStepModel),
     {
       id: 'router',
       label: 'Router',
@@ -175,7 +175,7 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
       editable: true,
     })),
     step('intent', 'when description or linked issue exists'),
-    step('security', 'when risk is detected'),
+    step('security', 'when risk is detected or the diff exceeds the Risk Check limit'),
     step('verifier-code', 'when Code Finder has findings', smallStepModel),
     step('verifier-intent', 'when Intent Finder has findings', smallStepModel),
     step('verifier-security', 'when Security Finder has findings', smallStepModel),

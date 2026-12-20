@@ -83,23 +83,26 @@ Settings are read through `bin/tui-settings.sh` using the daemon's existing
 `.env` resolution, not by evaluating `.env` as shell code. Only model-setting keys
 are returned. Exported settings still override `.env`; the TUI names them.
 
-The run-order summary shows Risk Check → Router → parallel Finders → parallel Verifiers.
-Model settings group each Verifier with its Finders; defaults and save actions
-are in a separate section, without tree glyphs implying an execution hierarchy.
-Choose a step with ↑/↓ and press Enter to open its model picker. Reuse a configured
-model, choose a CLI, discover its models (Codex/Antigravity), or enter a name.
-The router is deterministic: it shows **rules · no model**, not a model picker.
-Conditional steps explain when they run; one Code Verifier checks the merged Code
-Finder batch, even with multiple council members.
+The diagram pairs each Finder with its Verifier. Use ↑/↓ to move from Risk Check
+through a branch and ←/→ to switch branches. Press Enter to pick a model or
+`[` and `]` to cycle through configured models. An asterisk marks a draft change.
+The selected step shows its model name and when it runs, or the pending change.
+Router and Publish use no model.
 
-Each step inherits the default review model unless overridden. Risk Check keeps
-its existing default: Haiku on Claude, otherwise the review model. Changing a Code
-Finder changes only that council member, not the default used by other steps.
-Use **Add/remove Code Finder council members** to edit the ordered council list.
-The first model reviews every PR. The second joins the Security Finder only when
-a path rule, Semgrep, or Risk Check detects risk. A completed Risk Check can
-therefore appear alongside a skipped Security Finder. Additional council entries
-remain editable and appear as **unused**.
+Press `d` for defaults, `c` for the Code Finder council, or `s` to review changes
+before saving. Press `v` to switch between the diagram and list. Terminals smaller
+than 78 columns or 24 rows and screen readers use the list. In the list, ↑/↓
+selects a setting and ←/→ cycles its value.
+
+Finders inherit the review model unless overridden. Risk Check and the Verifiers
+default to Haiku on Claude, Luna on Codex, and Gemini Neon on Antigravity at low
+effort. Changing one Code Finder affects only that council member.
+
+The first Code Finder reviews every PR. When a path rule, Semgrep, or Risk Check
+detects risk, the router also selects Security Finder and a second Code Finder
+if configured. A diff too large for Risk Check triggers Security Finder on its
+own. One Code Verifier checks the combined findings. Further council members
+appear as **unused** in the council editor and list.
 
 The same settings are scriptable, for example:
 

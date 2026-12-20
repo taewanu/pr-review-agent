@@ -5,9 +5,13 @@ import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 export function SetupNavigation({
   setup,
   onBack,
+  diagram,
+  canDiagram,
 }: {
   setup: ReturnType<typeof useSetup>;
   onBack: () => void;
+  diagram?: boolean;
+  canDiagram?: boolean;
 }) {
   const { screen, busy, setScreen, cancel, editingStep, steps } = setup;
   const isCouncilPicker = editingStep.startsWith('council-');
@@ -38,11 +42,24 @@ export function SetupNavigation({
     }
   });
   const canCycle = screen === 'summary' || screen === 'council';
+  if (diagram)
+    return (
+      <>
+        <Text dimColor>↑↓←→ move · Enter edit · [ ] cycle · v list · d defaults · c council</Text>
+        <Text>
+          <Text bold color="green">
+            s review &amp; save
+          </Text>
+          <Text dimColor> · Esc returns home · Ctrl+C quit</Text>
+        </Text>
+      </>
+    );
   return (
     <>
       {!busy && !isTextInput && (
         <Text dimColor>
           {canCycle ? '↑↓ choose · ←→ cycle · Enter select' : '↑↓ choose · Enter select'}
+          {canDiagram && screen === 'summary' ? ' · v diagram · s save' : ''}
         </Text>
       )}
       <NavigationHints
