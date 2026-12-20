@@ -82,7 +82,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     NUMBERED_BASENAME=diff.txt
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
-    printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' >"$DIFF_FILE"
+    printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' '+source-only-text' >"$DIFF_FILE"
     INTENT_DIR=""
     INTENT_FILE=""
     GUIDANCE_BASENAME=""
@@ -96,7 +96,9 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
       grep -q 'copy the exact quote from diff without its diff marker' "$3" || return 1
-      [[ "$(grep -c 'diff --git a/src/auth.py' "$3")" == 1 ]] || return 1
+      grep -q '1 a/src/auth.py b/src/auth.py' "$3" || return 1
+      grep -q 'hunks in diff.txt' "$3" || return 1
+      if grep -q 'source-only-text' "$3"; then return 1; fi
       grep -q 'Do not run tests or builds' "$3" || return 1
       case "$6" in
         review-agent-code)
@@ -124,8 +126,12 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
       esac
     }}
     {intent}
+    SELECTED_CALLERS=caller-location
     {dispatch}
     [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
+    grep -q caller-location "$SCRATCH/.pr-review-role-prompt-code.txt"
+    ! grep -q caller-location "$SCRATCH/.pr-review-role-prompt-security.txt" || exit 1
+    ! grep -q caller-location "$INTENT_DIR/.pr-review-role-prompt-intent.txt" || exit 1
     [[ "$(<"$CODE_DIR/.pr-review-raw-security.txt")" == security ]]
     [[ "$(<"$CODE_DIR/.pr-review-raw-code-2.txt")" == code-2 ]]
     """
@@ -280,7 +286,8 @@ def _run_routing(
     printf 'roles=%s\n' "${LENS_LABELS[*]}"
     printf 'payloads=%s\n' "${LENS_RAW_FILES[*]##*/}"
     printf 'verdict=%s\n' "$ROUTE_VERDICT"
-    STATIC_HINTS=static-signal print_role_task code "$NUMBERED_FILE" "" >"$SCRATCH/finder-prompt"
+    STATIC_HINTS=static-signal
+    print_role_task code "$NUMBERED_BASENAME" "" >"$SCRATCH/finder-prompt"
     """
     )
     result = subprocess.run(
@@ -378,7 +385,7 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
     assert "code_models=2" in risky[0] and "code_models=1" in ordinary[0]
 
 
-def test_numbered_diff_fits_exactly_or_falls_back_to_the_complete_file(tmp_path):
+def test_only_risk_check_receives_the_full_diff_up_to_the_byte_limit(tmp_path):
     baseline = tmp_path / "baseline"
     _run_routing(baseline, "", 0, added="")
     overhead = (baseline / "numbered").stat().st_size
@@ -388,8 +395,9 @@ def test_numbered_diff_fits_exactly_or_falls_back_to_the_complete_file(tmp_path)
     numbered = (exact / "numbered").read_bytes()
     assert len(numbered) == 64 * 1024
     assert "model_risky=false" in output[0]
-    prompt = (exact / "finder-prompt").read_bytes()
-    assert b"static-signal" in prompt and prompt.endswith(numbered)
+    prompt = (exact / "finder-prompt").read_text()
+    assert "static-signal" in prompt and "1 a/main.py b/main.py" in prompt
+    assert last_line not in prompt
 
     large = tmp_path / "large"
     output = _run_routing(large, "", 0, added=last_line + "!", risk_model="codex:unavailable")
@@ -398,9 +406,21 @@ def test_numbered_diff_fits_exactly_or_falls_back_to_the_complete_file(tmp_path)
     assert "model_risky=oversized" in output[0]
     assert "code_models=1" in output[0]
     assert output[-3] == "roles=code security"
-    prompt = (large / "finder-prompt").read_text()
-    assert "diff in numbered" in prompt and "diff --git" not in prompt
+    assert (large / "finder-prompt").read_text() == prompt
     assert (large / "numbered").read_text().endswith("끝!\n")
+
+
+def test_finder_index_uses_diff_rows_and_omits_over_budget_lists_entirely(tmp_path):
+    _run_routing(tmp_path, "", 0, extra_path="src/새 파일.py", added="diff --git fake header")
+    prompt = (tmp_path / "finder-prompt").read_text()
+    assert "1 a/main.py b/main.py\n7 a/src/새 파일.py b/src/새 파일.py" in prompt
+    assert "fake header" not in prompt
+
+    large = tmp_path / "large"
+    _run_routing(large, "", 0, extra_path="가" * 180 + ".py")
+    prompt = (large / "finder-prompt").read_text()
+    assert "hunks in numbered" in prompt and "searching for the diff --git headers" in prompt
+    assert "main.py" not in prompt
 
 
 def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):
