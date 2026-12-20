@@ -6,12 +6,11 @@ import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
 import { costSummary } from '../domain/review.js';
 import { logPage } from '../domain/logs.js';
 import { latestPerPullRequest, reviewPage } from '../domain/review-list.js';
-import { buildWorkflowDiagram, diagramPage } from '../domain/workflow-diagram.js';
 import { ReviewList } from './review-list.js';
 import { diagramRows } from './workflow-diagram.js';
 import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 import { DaemonOutput } from './daemon-output.js';
-import { ReviewRail, reviewRailRows } from './review-rail.js';
+import { ReviewRail } from './review-rail.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
   return <DashboardView mode={mode} onBack={onBack} dashboard={useDashboard(mode)} />;
@@ -123,9 +122,12 @@ export function DashboardView({
   // Leave one row beyond the app heading so Ink can redraw without scrolling.
   const resultsPath = mode.kind === 'watch' && mode.dryRun ? review?.dryRunResultsPath : undefined;
   const reviewRows = 5 + Number(Boolean(resultsPath)); // Borders, title, activity, and workflow controls.
+  const sharedRows = appRows + reviewRows + Number(showRail);
   const detailRows = view === 'list' ? 4 : 2;
-  const detailAndFooterRows = 2 + detailRows + 1 + (narrow ? compactFooterRows : 4);
-  const minWorkflowRowsWithThumbnails = 14;
+  const fullFixedRows = sharedRows + 2 + detailRows + 1 + (narrow ? compactFooterRows : 4);
+  const compact = terminal.rows <= fullFixedRows;
+  const fixedRows = compact ? sharedRows + 1 + compactFooterRows : fullFixedRows;
+  const visibleSteps = Math.max(1, terminal.rows - fixedRows);
   const workflow = review ? liveWorkflow(steps, review) : steps;
   const publishDetail =
     mode.kind === 'demo'
@@ -136,30 +138,11 @@ export function DashboardView({
           : 'save .pr-review-payload.json'
         : 'combine findings & post review';
   const diagram =
-    view === 'diagram'
-      ? buildWorkflowDiagram(workflow, terminal.columns, now, route, publishDetail)
-      : [];
+    view === 'diagram' ? diagramRows(workflow, terminal.columns, now, route, publishDetail) : [];
   const totalRows = view === 'diagram' ? diagram.length : workflow.length;
-  const showThumbnails =
-    terminal.columns >= 28 &&
-    terminal.rows >=
-      appRows + reviewRows + detailAndFooterRows + reviewRailRows + minWorkflowRowsWithThumbnails;
-  const sharedRows = appRows + reviewRows + (showRail ? (showThumbnails ? reviewRailRows : 1) : 0);
-  const fullFixedRows = sharedRows + detailAndFooterRows;
-  const compact = terminal.rows <= fullFixedRows;
-  const fixedRows = compact ? sharedRows + 1 + compactFooterRows : fullFixedRows;
-  const visibleSteps = Math.max(1, terminal.rows - fixedRows);
-  const listMaxOffset = Math.max(0, totalRows - visibleSteps);
-  const listStart = Math.min(offset, listMaxOffset);
-  const { start, end, maxOffset } =
-    view === 'diagram'
-      ? diagramPage(diagram, offset, visibleSteps)
-      : {
-          start: listStart,
-          end: Math.min(listStart + visibleSteps, totalRows),
-          maxOffset: listMaxOffset,
-        };
-  const rows = workflow.slice(start, end);
+  const maxOffset = Math.max(0, totalRows - visibleSteps);
+  const start = Math.min(offset, maxOffset);
+  const rows = workflow.slice(start, start + visibleSteps);
   const shortBack = stopping
     ? 'Returning home…'
     : reviews.length > 1
@@ -205,14 +188,7 @@ export function DashboardView({
     <Box flexDirection="column">
       {header}
       {showRail && (
-        <ReviewRail
-          reviews={attempts}
-          index={index}
-          columns={terminal.columns - 2}
-          steps={steps}
-          publishDetail={publishDetail}
-          showThumbnails={showThumbnails}
-        />
+        <ReviewRail reviews={attempts} index={index} columns={terminal.columns - 2} steps={steps} />
       )}
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
@@ -244,11 +220,11 @@ export function DashboardView({
               </Text>
             )}
             <Text dimColor wrap="truncate-end">
-              Workflow · {view} · ↑↓ scroll · {end > start ? `${start + 1}–${end}` : '—'}/
-              {totalRows}
+              Workflow · {view} · ↑↓ scroll · {start + 1}–
+              {Math.min(start + visibleSteps, totalRows)}/{totalRows}
             </Text>
             {view === 'diagram'
-              ? diagramRows(diagram.slice(start, end))
+              ? diagram.slice(start, start + visibleSteps)
               : rows.map((step) => {
                   const a = step.agent;
                   const activity = step.phase ?? a;
@@ -282,12 +258,6 @@ export function DashboardView({
                     </Text>
                   );
                 })}
-            {view === 'diagram' && (end < totalRows || start > 0) && (
-              <Text dimColor wrap="truncate-end">
-                {end === start ? 'Enlarge terminal to see this section · ' : ''}
-                {end < totalRows ? `↓ ${totalRows - end} more` : `↑ ${start} above`} · ↑↓ scroll
-              </Text>
-            )}
             {!compact && (
               <>
                 <Text bold wrap="truncate-end">
