@@ -53,8 +53,8 @@ step_model_key() {
 default_step_target() {
   case "$1:$2" in
     risk-check:claude | verifier-*:claude) printf 'claude:haiku\n' ;;
-    risk-check:agy | verifier-*:agy) printf 'agy:gemini-4-flash\n' ;;
-    risk-check:codex | verifier-*:codex) printf 'codex:gpt-5-mini\n' ;;
+    risk-check:agy | verifier-*:agy) printf 'agy:gemini-4-neon\n' ;;
+    risk-check:codex | verifier-*:codex) printf 'codex:gpt-5.6-luna\n' ;;
     *) printf '%s:%s\n' "$2" "$3" ;;
   esac
 }
@@ -71,19 +71,42 @@ parse_step_target() {
   fi
 }
 
-resolve_step_target() {
-  local key spec
-  key="$(step_model_key "$1")" || return 1
-  spec="$(resolve_tunable "$key" "$2")"
-  parse_step_target "$1" "$spec" "$3" "$4"
+step_effort() {
+  local step="$1" spec="$2" target="$3" review_model="$4" effort="$5"
+  if [[ -z "$spec" && ("$step" == risk-check || "$step" == verifier-*) ]]; then
+    printf low
+  elif [[ "$step" != risk-check ]]; then
+    printf '%s' "$effort"
+  elif [[ "${target%%:*}" == claude ]]; then
+    printf low
+  elif [[ "${target#*:}" == "$review_model" ]]; then
+    printf '%s' "$effort"
+  fi
 }
 
-small_step_effort() {
-  if [[ "$1" == claude ]]; then
-    printf low
-  elif [[ "$2" == "$3" ]]; then
-    printf '%s' "$4"
-  fi
+resolve_step_settings() {
+  local key spec target
+  key="$(step_model_key "$1")" || return 1
+  spec="$(resolve_tunable "$key" "$2")"
+  target="$(parse_step_target "$1" "$spec" "$3" "$4")" || return 1
+  printf '%s:%s\n' "$target" "$(step_effort "$1" "$spec" "$target" "$4" "$5")"
+}
+
+resolve_review_fallbacks() {
+  local spec targets target
+  spec="$(resolve_tunable REVIEW_FALLBACK_MODELS "$1")"
+  [[ -n "$spec" ]] || return 0
+  targets="$(parse_code_finder_models "$spec" explicit REVIEW_FALLBACK_MODELS)" || return 1
+  while IFS= read -r target; do
+    case "$target" in
+      codex:* | agy:gemini-*) ;;
+      *)
+        log_err "REVIEW_FALLBACK_MODELS requires codex:model or agy:gemini-model"
+        return 1
+        ;;
+    esac
+  done <<<"$targets"
+  printf '%s\n' "$targets"
 }
 
 resolve_code_finder_council() {
@@ -102,8 +125,9 @@ resolve_code_finder_council() {
 
 parse_code_finder_models() {
   local spec selected_harness selected_model i entries=() selected=()
+  local setting="${3:-CODE_FINDER_COUNCIL_MODELS}"
   if [[ "$1" == *$'\n'* || "$1" == *, ]]; then
-    log_err "CODE_FINDER_COUNCIL_MODELS must be a comma-separated list of models"
+    log_err "$setting must be a comma-separated list of models"
     return 1
   fi
   IFS=, read -r -a entries <<<"$1"
@@ -120,11 +144,11 @@ parse_code_finder_models() {
     if [[ "$selected_harness" != claude && "$selected_harness" != codex && "$selected_harness" != agy ]] ||
       [[ -z "$selected_model" || "$selected_model" == -* || "$selected_model" == *:* || ! "$selected_model" =~ $DOTENV_VALUE_RE ]] ||
       [[ "$selected_harness" == codex && "$selected_model" == claude-* ]]; then
-      log_err "CODE_FINDER_COUNCIL_MODELS entry $((i + 1)) must be a model or harness:model"
+      log_err "$setting entry $((i + 1)) must be a model or harness:model"
       return 1
     fi
     if ((i > 0)) && [[ " ${selected[*]} " == *" $selected_harness:$selected_model "* ]]; then
-      log_err "CODE_FINDER_COUNCIL_MODELS must list distinct models"
+      log_err "$setting must list distinct models"
       return 1
     fi
     selected+=("$selected_harness:$selected_model")

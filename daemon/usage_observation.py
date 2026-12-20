@@ -57,6 +57,13 @@ def append_observation(
         "usage": usage,
         "tool_calls": raw.get("tool_calls", 0) if isinstance(raw.get("tool_calls", 0), int) else 0,
     }
+    tools = raw.get("tools")
+    if isinstance(tools, dict):
+        observation["tools"] = {
+            key: value
+            for key in ("read", "search", "shell", "other", "repeat", "reread", "context")
+            if type(value := tools.get(key)) is int and 0 <= value <= observation["tool_calls"]
+        }
     data = (json.dumps(observation, separators=(",", ":"), sort_keys=True) + "\n").encode()
     if ledger.exists() and not ledger.is_file():
         return

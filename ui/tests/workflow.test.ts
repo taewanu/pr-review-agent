@@ -215,14 +215,13 @@ test('step origins and draft diffs distinguish default, custom, council, unused,
     ['effort', 'parallel', 'risk-check'],
   );
   assert.deepEqual(stepDraftDiff(saved, edited, 'risk-check'), {
-    before: 'agy:gemini-4-flash',
+    before: 'agy:gemini-4-neon',
     after: 'codex:fast',
   });
   assert.deepEqual(uniqueEditableModels(workflowModelSettings(edited)), [
     'codex:fast',
     'agy:gemini-4-neon',
     'agy:claude-opus-5-5',
-    'agy:gemini-4-flash',
     'claude:opus',
     'codex:gpt-6.2-sol',
   ]);
@@ -288,17 +287,15 @@ test('cycleStepModel cycles council slots and step overrides cleanly with left/r
   // Non-council step (risk-check) starts at default ('') and cycles to distinct models, then back to default
   const risk1 = cycleStepModel(saved, saved, 'risk-check', 1);
   assert.equal(risk1.changed, true);
-  assert.equal(risk1.settings.steps?.['risk-check'], 'agy:gemini-4-neon');
+  assert.equal(risk1.settings.steps?.['risk-check'], 'agy:claude-opus-5-5');
   const risk2 = cycleStepModel(saved, risk1.settings, 'risk-check', 1);
-  assert.equal(risk2.settings.steps?.['risk-check'], 'agy:claude-opus-5-5');
-  const risk3 = cycleStepModel(saved, risk2.settings, 'risk-check', 1);
-  assert.equal(risk3.settings.steps?.['risk-check'], 'codex:gpt-6.2-sol');
-  const riskBackToDefault = cycleStepModel(saved, risk3.settings, 'risk-check', 1);
+  assert.equal(risk2.settings.steps?.['risk-check'], 'codex:gpt-6.2-sol');
+  const riskBackToDefault = cycleStepModel(saved, risk2.settings, 'risk-check', 1);
   assert.equal(riskBackToDefault.settings.steps?.['risk-check'], '');
 
   // Single-model workflow with no discovered models reports changed=false;
   // cycling right through 2 discovered alternatives visits each once and returns to empty council
-  const single = { ...defaultSettings, harness: 'agy', model: 'gemini-4-flash', council: '' };
+  const single = { ...defaultSettings, harness: 'agy', model: 'gemini-4-neon', council: '' };
   assert.equal(cycleStepModel(single, single, 'code', 1).changed, false);
   const discovered = ['codex:first', 'codex:second'];
   const code1 = cycleStepModel(single, single, 'code', 1, '', discovered);

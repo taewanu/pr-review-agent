@@ -8,6 +8,7 @@ export type WorkflowStep = {
   condition: string;
   editable: boolean;
   status?: string;
+  error?: string;
   agent?: Agent;
   phase?: Phase;
 };
@@ -145,8 +146,8 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
   const reviewModel = modelTarget(settings.model || defaultModel || '(default)', settings.harness);
   const smallStepModels: Record<string, string> = {
     claude: 'claude:haiku',
-    codex: 'codex:gpt-5-mini',
-    agy: 'agy:gemini-4-flash',
+    codex: 'codex:gpt-5.6-luna',
+    agy: 'agy:gemini-4-neon',
   };
   const smallStepModel = smallStepModels[settings.harness] ?? reviewModel;
   const step = (id: ModelStep, condition: string, fallback = reviewModel): WorkflowStep => ({
@@ -394,10 +395,11 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
     .map((agent) => ({
       id: known.has(agent.id) ? `${agent.name}:${agent.id}` : agent.id,
       label: agentLabel(agent.name),
-      model: agent.model,
+      model: agent.retry ? `${agent.model} · ${agent.retry}` : agent.model,
       condition: '',
       editable: false,
       agent,
+      error: agent.error,
       status: agent.status,
     }));
   const preparation: WorkflowStep[] = review.phases?.length
@@ -423,7 +425,14 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
       const normalized =
         step.id === 'code' && multipleCode ? { ...step, label: 'Code Finder 1' } : step;
       const agent = review.agents.find((agent) => agent.name === normalized.id);
-      if (agent) return { ...normalized, agent, model: agent.model, status: agent.status };
+      if (agent)
+        return {
+          ...normalized,
+          agent,
+          model: agent.retry ? `${agent.model} · ${agent.retry}` : agent.model,
+          status: agent.status,
+          error: agent.error,
+        };
       if (normalized.id === 'router')
         return {
           ...normalized,

@@ -2075,10 +2075,10 @@ PASSING_CHECKS = {
             "harness: codex",
             "model: example-first",
             "effort: high",
-            "risk-check model: codex:gpt-5-mini",
-            "verifier-code model: codex:gpt-5-mini",
-            "verifier-intent model: codex:gpt-5-mini",
-            "verifier-security model: codex:gpt-5-mini",
+            "risk-check model: codex:gpt-5.6-luna",
+            "verifier-code model: codex:gpt-5.6-luna",
+            "verifier-intent model: codex:gpt-5.6-luna",
+            "verifier-security model: codex:gpt-5.6-luna",
             "codex on PATH: ok",
             "codex is the real binary: ok",
             "codex logged in: ok",
@@ -2094,12 +2094,35 @@ PASSING_CHECKS = {
 def test_check_passing_reports_each_check_and_makes_no_model_call(base, case):
     body, lines = PASSING_CHECKS[case]
     calls = base / "calls.log"
-    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog(base))
+    default = {"slug": "gpt-5.6-luna", "supported_reasoning_levels": [{"effort": "low"}]}
+    catalog = {"models": [*CATALOG["models"], default]}
+    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog(base, catalog))
     result, dotenv = _check(base, body, env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == lines
     assert _model_calls(calls) == []
     assert dotenv.read_text() == body
+
+
+@pytest.mark.parametrize("levels", [None, ["high"]])
+def test_check_rejects_an_unlisted_default_or_missing_low_effort_before_probes(base, levels):
+    catalog = {"models": [*CATALOG["models"]]}
+    if levels:
+        catalog["models"].append({"slug": "gpt-5.6-luna", "supported_reasoning_levels": levels})
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog(base, catalog))
+    result, _ = _check(base, PASSING_CHECKS["codex"][0], env, "--test-call")
+    assert result.returncode == 1
+    assert "gpt-5.6-luna with low effort" in result.stderr
+    assert _model_calls(calls) == []
+
+
+def test_check_probes_a_shared_model_with_the_same_effort_only_once(base):
+    calls = base / "calls.log"
+    body = "REVIEW_HARNESS=claude\nREVIEW_MODEL=haiku\nREVIEW_EFFORT=low\n"
+    result, _ = _check(base, body, _env(base, FAKE_CALLS=str(calls)), "--test-call")
+    assert result.returncode == 0, result.stderr
+    assert len(_model_calls(calls)) == 1
 
 
 CHECK_FAILURES = {

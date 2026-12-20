@@ -123,6 +123,7 @@ offer_initial_review_setup() {
 offer_initial_review_setup
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
+REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
 log_info "harness: ${REVIEW_HARNESS}"
 
 require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
@@ -227,6 +228,9 @@ flip_status_failed() {
 on_exit() {
   conclude_check_incomplete
   flip_status_failed "$1"
+  if [[ "$1" -ne 0 && -n "${FAILED_FINDER_RAWS[0]:-}" && $DRY_RUN -eq 1 && $KEEP_SCRATCH -eq 0 ]]; then
+    save_dry_run_result --failed-run || log_info "could not save failed dry-run diagnostics"
+  fi
   ui_event review-end --code "$1"
   cleanup
   if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 ]]; then

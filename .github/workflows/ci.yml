@@ -34,5 +34,5 @@ jobs:
       - uses: jdx/mise-action@dad1bfd3df957f44999b559dd69dc1671cb4e9ea # v4.2.1
       - run: npm ci
       - run: npm run check
-      - run: mise exec -- pip install -e '.[dev]'
+      - run: mise exec -- pip install -e '.[dev,context]'
       - run: mise exec -- pytest -q

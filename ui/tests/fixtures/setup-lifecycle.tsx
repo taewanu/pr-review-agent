@@ -385,7 +385,7 @@ await act(async () => current.save(false));
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--council-models\n\n/);
 await unmount();
 
-saveConfig('codex', 'gpt-5-mini');
+saveConfig('codex', 'gpt-5.6-luna');
 writeFileSync(
   join(root, 'bin/setup-model.sh'),
   `#!/usr/bin/env bash
@@ -400,7 +400,7 @@ if [[ "$3" == agy ]]; then
   printf 'Antigravity is not available\\n' >&2
   exit 1
 fi
-printf 'gpt-5-mini\\thigh\\nnew-model\\tlow,high\\nthird-model\\tmedium\\n'
+printf 'gpt-5.6-luna\\thigh\\nnew-model\\tlow,high\\nthird-model\\tmedium\\n'
 `,
 );
 const queries = () =>
@@ -444,7 +444,7 @@ for (const [direction, expected] of [
   await act(async () => current.cycleSummaryItem('code', direction));
   assert.equal(current.settings.council, expected);
 }
-await act(async () => current.update('council', 'codex:gpt-5-mini,codex:new-model'));
+await act(async () => current.update('council', 'codex:gpt-5.6-luna,codex:new-model'));
 await act(async () => current.cycleCouncilSlot(0, 1));
 assert.equal(current.settings.council, 'codex:third-model,codex:new-model');
 const priorNotice = current.notice;
@@ -535,10 +535,10 @@ await act(async () => {
 assert.match(app.lastFrame() ?? '', /←→ cycle · Enter edit/);
 // Press → on Risk Check (row 0) to cycle model inline, then ← to return to default
 await act(async () => app.stdin.write('\x1b[C'));
-assert.match(app.lastFrame() ?? '', /Risk Check.*agy:gemini-4-neon/);
+assert.match(app.lastFrame() ?? '', /Risk Check.*agy:claude-opus-5-5/);
 assert.match(app.lastFrame() ?? '', /Model cycled in draft/);
 await act(async () => app.stdin.write('\x1b[D'));
-assert.match(app.lastFrame() ?? '', /Risk Check.*agy:gemini-4-flash.*default/);
+assert.match(app.lastFrame() ?? '', /Risk Check.*agy:gemini-4-neon.*default/);
 // Move down to Code Finder 1 (row 1) and press →: must skip models already in Code Finder 2/#3
 await act(async () => app.stdin.write('\x1b[B'));
 await act(async () => app.stdin.write('\x1b[C'));

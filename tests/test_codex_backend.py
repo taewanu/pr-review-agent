@@ -92,7 +92,10 @@ emit({"type": "item.completed", "item": {"type": "command_execution",
       "command": "cat in.txt", "aggregated_output": "x", "exit_code": 0}})
 fail_on = os.environ.get("FAKE_CODEX_FAIL_ON")
 if fail_on is not None and fail_on in stdin:
-    emit({"type": "turn.failed", "error": {"message": "fixture failure"}})
+    if os.environ.get("FAKE_CODEX_ERROR_ONLY"):
+        emit({"type": "error", "message": "fixture error without a turn"})
+    else:
+        emit({"type": "turn.failed", "error": {"message": "fixture failure"}})
     sys.exit(int(os.environ.get("FAKE_CODEX_RC", "1")))
 text = os.environ.get("FAKE_CODEX_RESULT", stdin)
 emit({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
@@ -421,15 +424,15 @@ def test_paths_under_the_clone_print_relative_to_it(base):
 
 def test_formatter_writes_structured_usage(base):
     events = base / "events.ndjson"
+    command = json.dumps(
+        {"type": "item.completed", "item": {"type": "command_execution", "command": "secret"}}
+    )
     events.write_text(
         "\n".join(
             [
-                json.dumps(
-                    {
-                        "type": "item.completed",
-                        "item": {"type": "command_execution", "command": "secret"},
-                    }
-                ),
+                command,
+                command,
+                json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call"}}),
                 json.dumps(
                     {
                         "type": "turn.completed",
@@ -465,7 +468,8 @@ def test_formatter_writes_structured_usage(base):
         check=True,
     )
     assert json.loads(usage.read_text()) == {
-        "tool_calls": 1,
+        "tool_calls": 3,
+        "tools": {"shell": 2, "other": 1, "repeat": 1},
         "usage": [
             {
                 "input_tokens": 100,
@@ -483,11 +487,23 @@ def test_error_exit_surfaces_with_empty_output(base):
     assert result.returncode == 1
     assert raw.read_text() == ""
     assert "turn.failed: fixture failure" in result.stderr
+    assert "turn.failed: fixture failure" in Path(f"{raw}.stderr").read_text()
 
 
 def test_turn_failed_surfaces_even_when_codex_exits_zero(base):
     result, _ = _run_agent(base, env={"FAKE_CODEX_FAIL_ON": "", "FAKE_CODEX_RC": "0"})
     assert result.returncode != 0
+
+
+def test_nonzero_exit_with_only_an_error_event_preserves_the_diagnostic(base):
+    result, raw = _run_agent(
+        base,
+        env={"FAKE_CODEX_FAIL_ON": "", "FAKE_CODEX_ERROR_ONLY": "1", "FAKE_CODEX_RC": "2"},
+    )
+    diagnostic = "error: fixture error without a turn"
+    assert result.returncode == 2
+    assert diagnostic in result.stderr
+    assert Path(f"{raw}.stderr").read_text().strip() == diagnostic
 
 
 def test_timeout_kills_the_shell_commands_codex_started(base):

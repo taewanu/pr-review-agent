@@ -60,6 +60,7 @@ resolve_tunable() {{ :; }}
 log_step() {{ printf 'step:%s\\n' "$*"; }}
 log_failure() {{ printf 'failure:%s:%s\\n' "$1" "$4" >&2; }}
 stop_on_review_account_failure() {{ :; }}
+stop_on_review_quota_failure() {{ :; }}
 acquire_claude_slot() {{ printf 'slot\\n'; }}
 release_claude_slot() {{ printf 'released:%s\\n' "$1" >>"$SCRATCH/releases"; }}
 run_agent() {{

@@ -131,7 +131,7 @@ def _flag(argv: list[str], name: str) -> str:
 
 
 @pytest.mark.parametrize("risk_model", ["", MODEL, "alternate-model"])
-def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
+def test_agy_risk_check_uses_low_by_default_and_respects_overrides(base, risk_model):
     bindir = _install_fake(base, {"response": '{"risky":true,"reason":"Boundary change"}'})
     diff = base / "numbered.diff"
     diff.write_text("numbered diff")
@@ -162,8 +162,10 @@ def test_agy_risk_check_pins_effort_only_for_the_review_model(base, risk_model):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "true\n"
     (call,) = _calls(base)
-    assert _flag(call["argv"], "--model") == (risk_model or "gemini-4-flash")
-    if risk_model == MODEL:
+    assert _flag(call["argv"], "--model") == (risk_model or "gemini-4-neon")
+    if not risk_model:
+        assert _flag(call["argv"], "--effort") == "low"
+    elif risk_model == MODEL:
         assert _flag(call["argv"], "--effort") == EFFORT
     else:
         assert "--effort" not in call["argv"]
@@ -296,6 +298,25 @@ def test_a_run_that_does_not_succeed_fails_and_leaves_no_output(base):
     assert "ERROR: invalid model" in result.stderr
 
 
+def test_result_error_is_retained_with_cli_stderr(tmp_path):
+    stderr = tmp_path / "finder.stderr"
+    stderr.write_text("native warning\n")
+    result = json.dumps(
+        {"event": "result", "result": {"status": "ERROR", "error": "invalid model"}}
+    )
+    assert (
+        agy_exec.format_stream(
+            [result], "", tmp_path / "raw", tmp_path / "tokens", stderr_out=stderr
+        )
+        == 1
+    )
+    assert stderr.read_text().splitlines() == [
+        "native warning",
+        "",
+        "agy result: ERROR: invalid model",
+    ]
+
+
 @darwin_only
 def test_orchestrate_and_a_clone_under_a_system_temp_root_are_refused(base):
     result, _ = _run_agent(base, mode="orchestrate")
@@ -307,6 +328,49 @@ def test_orchestrate_and_a_clone_under_a_system_temp_root_are_refused(base):
         shutil.rmtree(clone, ignore_errors=True)
     assert result.returncode == 1 and "refusing to run agy" in result.stderr
     assert _calls(base) == []
+
+
+def test_usage_distinguishes_repeated_arguments_from_different_ranges_of_one_file(tmp_path):
+    def step(name, state="DONE", **params):
+        return json.dumps(
+            {
+                "step_update": {
+                    "step_type": "tool",
+                    "state": state,
+                    "tool_name": name,
+                    "tool_info": {"parameters": params},
+                }
+            }
+        )
+
+    lines = [
+        step("view_file", "ACTIVE", Path="private", StartLine=1),
+        step("view_file", Path="private", StartLine=1),
+        step("view_file", StartLine=1, Path="private"),
+        step("view_file", Path="private", StartLine=50),
+        step("view_file", Path="./.pr-review-context.json"),
+        step("grep_search", Query="private"),
+        step("run_command", "ERROR", CommandLine="private"),
+        step("private"),
+        json.dumps({"event": "result", "result": {"status": "SUCCESS"}}),
+    ]
+    usage = tmp_path / "usage"
+    assert (
+        agy_exec.format_stream(lines, "", tmp_path / "raw", tmp_path / "tokens", usage_out=usage)
+        == 0
+    )
+    data = json.loads(usage.read_text())
+    assert data["tool_calls"] == 7
+    assert data["tools"] == {
+        "read": 4,
+        "search": 1,
+        "shell": 1,
+        "other": 1,
+        "repeat": 1,
+        "reread": 2,
+        "context": 1,
+    }
+    assert "private" not in usage.read_text()
 
 
 def test_only_finished_tool_steps_render_and_a_denied_one_says_so():
@@ -361,9 +425,18 @@ def test_formatter_records_usage_even_when_the_call_fails(tmp_path, status, rc):
     ]
     assert agy_exec.format_stream(lines, "", raw, tokens, usage_out=usage) == rc
     assert raw.exists() == (rc == 0)
-    assert tokens.exists() == (rc == 0)
+    assert tokens.read_text() == "107"
     assert json.loads(usage.read_text()) == {
         "tool_calls": 1,
+        "tools": {
+            "read": 1,
+            "search": 0,
+            "shell": 0,
+            "other": 0,
+            "repeat": 0,
+            "reread": 0,
+            "context": 0,
+        },
         "usage": [
             {
                 "input_tokens": 100,

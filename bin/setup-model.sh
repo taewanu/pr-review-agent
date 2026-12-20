@@ -44,7 +44,7 @@ leave unspecified settings alone. Changing harness requires a new model.
                    set one workflow step to a model or harness:model; empty
                    clears its override. STEP is risk-check, intent, security,
                    verifier-code, verifier-intent, or verifier-security.
-                   Risk Check and Verifiers default to a cheaper model on the review CLI.
+                   Risk Check and Verifiers default to low effort on the review CLI.
                    Code Finders use --model / --council-models. Router has no model.
   --check          check the current setting (environment, then ENV_FILE, then
                    defaults) and write nothing
@@ -636,17 +636,30 @@ test_council() {
 }
 
 test_step_models() {
-  local i target probe_effort seen=""
+  local i target probe_effort seen=$'\n'"$cli:$model|$effort"$'\n'
+  while IFS= read -r target; do
+    [[ -z "$target" ]] || seen+="$target|$effort"$'\n'
+  done <<<"$council"
   for i in "${!probe_step_names[@]}"; do
     target="${probe_step_targets[$i]}"
-    probe_effort="$effort"
-    if [[ "${probe_step_names[$i]}" == risk-check ||
-      ("${probe_step_names[$i]}" == verifier-* && -z "${probe_step_specs[$i]}") ]]; then
-      probe_effort="$(small_step_effort "${target%%:*}" "${target#*:}" "$model" "$effort")"
-    fi
+    probe_effort="$(step_effort "${probe_step_names[$i]}" "${probe_step_specs[$i]}" "$target" "$model" "$effort")"
     [[ "$seen" != *$'\n'"$target|$probe_effort"$'\n'* ]] || continue
     seen+=$'\n'"$target|$probe_effort"$'\n'
     effort="$probe_effort" test_council_member "$target" || return 1
+  done
+}
+
+check_step_defaults() {
+  local i slug
+  for i in "${!probe_step_names[@]}"; do
+    [[ -z "${probe_step_specs[$i]}" ]] || continue
+    slug="${probe_step_targets[$i]#*:}"
+    if ! jq -e --arg slug "$slug" 'any(.models[]?; .slug == $slug and
+      any(.supported_reasoning_levels[]?; (if type == "object" then .effort else . end) == "low"))' \
+      <<<"$catalog" >/dev/null; then
+      setup_error "$cli does not list $slug with low effort for ${probe_step_names[$i]}. Choose an available model with --step-model."
+      return 1
+    fi
   done
 }
 
@@ -991,18 +1004,12 @@ if [[ "$mode" == --check ]]; then
       failed=1
     fi
   fi
-  step_targets=""
   for step in risk-check intent security verifier-code verifier-intent verifier-security; do
     step_key="$(step_model_key "$step")"
     step_value="$(resolve_tunable "$step_key" "$DOTENV")"
     [[ -n "$step_value" || "$step" == risk-check || "$step" == verifier-* ]] || continue
     if step_target="$(parse_step_target "$step" "$step_value" "$cli" "$model")"; then
       printf '%s model: %s\n' "$step" "$step_target"
-      if [[ -n "$step_value" ]]; then
-        step_targets+="${step_targets:+$'\n'}$step_target"
-        step_keys+=("$step_key")
-        step_values+=("$step_value")
-      fi
     else
       printf '%s model: failed\n' "$step"
       failed=1
@@ -1043,7 +1050,9 @@ if [[ "$mode" == --check ]]; then
     if [[ "$cli_ok" == 0 || "$model_ok" == 0 ]]; then
       skip "effort listed for the model"
     elif load_catalog && [[ -n "$catalog" ]]; then
-      check "effort listed for the model" check_effort || true
+      if check "effort listed for the model" check_effort; then
+        check_step_defaults || failed=1
+      fi
     else
       printf '%s returned no model list, so the effort was not checked.\n' "$(catalog_command)" >&2
       skip "effort listed for the model"

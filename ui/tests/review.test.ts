@@ -71,6 +71,74 @@ test('concurrent runs of the same PR do not reset one another', () => {
   assert.equal(state.reviews[0].label, 'a/repo#1');
 });
 
+test('replaying a saved dry-run result restores it without replacing actual review history', () => {
+  const message = '/state/dry-run-results/a/repo/1/head/latest';
+  const saved = event({ event: 'dry-run-results', run: 'review', message });
+  const skipped = event({ ...saved, run: 'poll', name: 'skipped' });
+  const restarted = reduceEvent(emptyState(), skipped);
+  assert.equal(restarted.reviews[0].status, 'skipped');
+  assert.equal(restarted.reviews[0].dryRunResultsPath, message);
+  assert.strictEqual(reduceEvent(restarted, { ...skipped, run: 'next-poll' }), restarted);
+
+  const completed = reduceEvent(
+    reduceEvent(emptyState(), saved),
+    event({ event: 'review-end', run: 'review', code: 0 }),
+  );
+  assert.equal(completed.reviews[0].status, 'done');
+  assert.strictEqual(reduceEvent(completed, skipped), completed);
+});
+
+test('repeated poll replays cannot evict completed workflows or replace a running attempt', () => {
+  let state = emptyState();
+  const results = Array.from({ length: 10 }, (_, index) =>
+    event({
+      event: 'dry-run-results',
+      run: 'worker',
+      review: `a/repo#${index + 1}`,
+      message: `/results/${index + 1}/head/latest`,
+    }),
+  );
+  for (const result of results) {
+    state = reduceEvent(state, {
+      ...result,
+      event: 'agent-end',
+      name: 'code',
+      tokens: 42,
+      code: 0,
+    });
+    state = reduceEvent(state, result);
+    state = reduceEvent(state, { ...result, event: 'review-end', code: 0 });
+  }
+  const completed = state.reviews;
+  assert.equal(completed.length, 9);
+  for (const run of ['first', 'second']) {
+    for (const result of results) {
+      state = reduceEvent(state, { ...result, run, name: 'skipped' });
+    }
+    assert.deepEqual(
+      state.reviews.filter((r) => r.status === 'done'),
+      completed,
+    );
+    assert.equal(state.reviews.filter((r) => r.status === 'skipped').length, 1);
+  }
+  const first = results[0];
+  state = reduceEvent(state, { ...first, event: 'review-start', run: 'new' });
+  assert.equal(state.reviews.filter((r) => r.label === first.review).length, 1);
+  assert.strictEqual(reduceEvent(state, { ...first, name: 'skipped', run: 'new' }), state);
+});
+
+test('restored rows stay bounded and show the latest saved head per PR', () => {
+  let state = emptyState();
+  const saved = event({ event: 'dry-run-results', name: 'skipped', message: '/head/one' });
+  for (let i = 0; i < 30; i++) {
+    state = reduceEvent(state, { ...saved, review: `a/repo#${i}` });
+  }
+  state = reduceEvent(state, { ...saved, review: 'a/repo#29', message: '/head/two' });
+  assert.equal(state.reviews.length, 9);
+  assert.equal(state.reviews.filter((r) => r.label === 'a/repo#29').length, 1);
+  assert.equal(state.reviews.at(-1)?.dryRunResultsPath, '/head/two');
+});
+
 function* schedules(remaining: string[][], prefix: string[] = []): Generator<string[]> {
   if (remaining.every((lane) => lane.length === 0)) {
     yield prefix;
@@ -131,6 +199,38 @@ test('duplicate endings do not double-count and review end cannot leave running 
   assert.equal(state.reviews[0].agents.length, 2);
   assert.equal(state.reviews[0].agents[0].tokens, 13);
   assert.ok(state.reviews[0].agents.every((a) => a.status !== 'running'));
+});
+
+test('a fallback retry replaces the same agent and keeps cumulative ending usage', () => {
+  let state = reduceEvent(
+    emptyState(),
+    event({ event: 'agent-start', id: 'code', name: 'code', harness: 'agy', model: 'first' }),
+  );
+  state = reduceEvent(
+    state,
+    event({ event: 'agent-end', id: 'code', code: 1, error: 'quota', tokens: 20 }),
+  );
+  state = reduceEvent(
+    state,
+    event({
+      event: 'agent-start',
+      id: 'code',
+      name: 'code',
+      harness: 'codex',
+      model: 'fallback',
+      message: 'quota fallback from agy:first',
+    }),
+  );
+  const retry = state.reviews[0].agents[0];
+  assert.equal(state.reviews[0].agents.length, 1);
+  assert.equal(retry.status, 'running');
+  assert.equal(retry.model, 'codex:fallback');
+  assert.equal(retry.retry, 'quota fallback from agy:first');
+  assert.equal(retry.error, undefined);
+  assert.equal(retry.tokens, undefined);
+
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'code', code: 0, tokens: 70 }));
+  assert.equal(state.reviews[0].agents[0].tokens, 70);
 });
 
 test('shutdown marks unfinished calls interrupted, never successful', () => {

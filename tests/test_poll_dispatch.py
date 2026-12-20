@@ -130,7 +130,19 @@ url="${{@: -1}}"
 echo "start $n" >> "{events}"
 sleep {sleep}
 echo "end $n" >> "{events}"
+if [[ -f "{faildir}/pause_$n" ]]; then
+  source "$(dirname "$0")/lib.sh"
+  session_pause_write "$(($(date +%s) + 600))" >/dev/null
+  exit 1
+fi
 [[ -f "{faildir}/fail_${{n}}" ]] && exit 1
+if [[ " $* " == *" --dry-run "* ]]; then
+  repo="${{url#https://github.com/}}"
+  repo="${{repo%/pull/*}}"
+  sha="$(jq -r --argjson n "$n" '.[] | select(.number == $n).headRefOid' "{data}/pr_list.json")"
+  exec python3 "$(dirname "$0")/save_dry_run.py" "$PR_REVIEW_STATE_DIR" \\
+    "${{repo%%/*}}" "${{repo##*/}}" "$n" "$sha" "{data}/findings.json"
+fi
 exit 0
 """
 
@@ -148,17 +160,21 @@ def _run_poll(
     reviews_fail: set[int] | None = None,
     state_seed: dict[int, str] | None = None,
     review_fail: set[int] | None = None,
+    review_pause: int | None = None,
     opt_out_label: str = "no-ai-review",
     max_parallel: int = 1,
     review_sleep: float = 0,
     dry_run: bool = False,
+    state_dir: Path | None = None,
+    ui_feed: Path | None = None,
 ) -> PollResult:
     root = tmp_path / "root"
     daemon = root / "daemon"
     data = tmp_path / "ghdata"
     bindir = tmp_path / "bin"
-    state_dir = tmp_path / "state"
-    for d in (daemon, data, bindir, state_dir):
+    state_dir = state_dir or (tmp_path / "state")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    for d in (daemon, data, bindir):
         d.mkdir(parents=True)
 
     # Real scripts under test; everything else around them is a stub.
@@ -167,9 +183,13 @@ def _run_poll(
         DAEMON / "run.sh",
         DAEMON / "lib.sh",
         DAEMON / "load_config.py",
+        DAEMON / "session_pause.py",
         *DAEMON.glob("lib-*.sh"),
     ):
         shutil.copy(script, daemon / script.name)
+    # Resolve imports next to the real entry points as their dependencies change.
+    for name in ("save_dry_run.py", "ui_events.py"):
+        (daemon / name).symlink_to(DAEMON / name)
 
     (root / ".env").write_text(
         f"REPOS={OWNER_REPO}\n"
@@ -179,6 +199,7 @@ def _run_poll(
     )
 
     (data / "pr_list.json").write_text(json.dumps(prs))
+    (data / "findings.json").write_text("[]")
     for number, payload in (reviews or {}).items():
         (data / f"reviews_{number}.json").write_text(json.dumps(payload))
     for number in reviews_fail or set():
@@ -196,11 +217,15 @@ def _run_poll(
     faildir.mkdir()
     for number in review_fail or set():
         (faildir / f"fail_{number}").write_text("")
+    if review_pause is not None:
+        (faildir / f"pause_{review_pause}").touch()
 
     _executable(bindir / "gh", _STUB_GH.format(data=data))
     _executable(
         daemon / "review-pr.sh",
-        _STUB_REVIEW.format(log=review_log, events=events, sleep=review_sleep, faildir=faildir),
+        _STUB_REVIEW.format(
+            log=review_log, events=events, sleep=review_sleep, faildir=faildir, data=data
+        ),
     )
     _executable(daemon / "reply-pr.sh", _STUB_CHILD.format(log=reply_log, faildir=faildir))
     app_env = install_app_stubs(bindir)
@@ -209,6 +234,9 @@ def _run_poll(
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env.update(app_env)
     env["PR_REVIEW_STATE_DIR"] = str(state_dir)
+    if ui_feed is not None:
+        ui_feed.touch()
+        env["PRA_UI_EVENTS"] = str(ui_feed)
     command = ["bash", str(daemon / "poll.sh")]
     if dry_run:
         env["POLL_INTERVAL_SECONDS"] = "293"
@@ -395,6 +423,14 @@ def test_parallel_dispatch_runs_up_to_the_cap(tmp_path):
     assert all(res.state[n]["last_reviewed_sha"] == SHA_HEAD for n in (1, 2, 3, 4))
 
 
+def test_poll_stops_dispatching_when_an_active_review_sets_a_pause(tmp_path):
+    result = _run_poll(tmp_path, [_pr(1), _pr(2)], reviews={1: [], 2: []}, review_pause=1)
+    assert result.reviewed(1)
+    assert not result.reviewed(2)
+    assert not result.state
+    assert "session limit pause active" in result.stderr
+
+
 def test_parallel_dispatch_preserves_per_pr_scoping(tmp_path):
     # The contract #33 pinned must survive parallelism: each PR keeps its own
     # --last-sha (first-review vs advanced-sentinel re-review) when dispatched
@@ -434,3 +470,56 @@ def test_dry_run_dispatches_read_only_without_advancing_review_state(tmp_path, r
     }
     assert "3 reviewed" in res.stderr
     assert ("1 failed" in res.stderr) == bool(review_fail)
+
+
+def test_exhausted_role_defers_only_the_failed_head_and_mode(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / f"session-pause-review-1-example+example-1-{SHA_HEAD}.epoch").write_text(
+        "4102444800\n"
+    )
+    prs = [_pr(1), _pr(2)]
+    dry = _run_poll(tmp_path / "dry", prs, state_dir=state, dry_run=True)
+    assert not dry.reviewed(1) and dry.reviewed(2)
+    new = _run_poll(tmp_path / "new", [_pr(1, head=SHA_PRIOR)], state_dir=state, dry_run=True)
+    assert new.reviewed(1)
+    live = _run_poll(tmp_path / "live", prs, state_dir=state)
+    assert live.reviewed(1)
+
+
+def test_live_dry_run_skips_only_published_results_for_the_same_pr_and_head(tmp_path):
+    state_dir = tmp_path / "state"
+    prs = [_pr(1), _pr(2)]
+    prs[0]["url"] = "https://github.com/Example/Example/pull/1"
+    first = _run_poll(tmp_path / "first", prs, dry_run=True, state_dir=state_dir, review_fail={2})
+    assert first.reviewed(1) and first.reviewed(2)
+    assert "1 failed" in first.stderr
+    assert first.state == {}
+
+    partial = state_dir / "dry-run-results" / OWNER_REPO / "2" / SHA_HEAD / ".result-partial"
+    partial.mkdir(parents=True)
+    (partial / ".pr-review-findings.json").write_text("[]")
+
+    feed = tmp_path / "restarted-ui.jsonl"
+    second = _run_poll(
+        tmp_path / "second", prs[:1], dry_run=True, state_dir=state_dir, ui_feed=feed
+    )
+    assert not second.review_calls
+    assert f"skipped (dry run already reviewed {SHA_HEAD[:12]}): {prs[0]['url']}" in second.stderr
+    assert second.state == {}
+    events = [json.loads(line) for line in feed.read_text().splitlines()]
+    review_events = [event for event in events if event["review"] != "daemon"]
+    assert [(e["event"], e.get("name"), e["review"], e["message"]) for e in review_events] == [
+        (
+            "dry-run-results",
+            "skipped",
+            "Example/Example#1",
+            str(state_dir / "dry-run-results" / "Example/Example" / "1" / SHA_HEAD / "latest"),
+        )
+    ]
+
+    prs[0]["headRefOid"] = SHA_PRIOR
+    third = _run_poll(tmp_path / "third", [*prs, _pr(3)], dry_run=True, state_dir=state_dir)
+    assert third.reviewed(1)
+    assert third.reviewed(2) and third.reviewed(3)
+    assert third.state == {}

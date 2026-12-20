@@ -180,8 +180,12 @@ write_heartbeat() {
   fi
 }
 
+review_pause_scope() {
+  printf 'review-%s-%s+%s-%s-%s' "$@" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
 _session_pause_path() {
-  printf '%s/session-pause.epoch' "$(_state_dir)"
+  printf '%s/session-pause%s.epoch' "$(_state_dir)" "${1:+-$1}"
 }
 
 # Bound both retry storms and overshoot when the quota reset time is unreadable.
@@ -192,14 +196,13 @@ session_pause_write() {
   if ! [[ "$deadline" =~ ^[0-9]+$ ]]; then
     deadline="$(($(date +%s) + SESSION_PAUSE_FALLBACK_SECONDS))"
   fi
-  mkdir -p "$(_state_dir)"
-  printf '%s\n' "$deadline" >"$(_session_pause_path)"
-  printf '%s\n' "$deadline"
+  mkdir -p "$(_state_dir)" || return 1
+  python3 "$(dirname "${BASH_SOURCE[0]}")/session_pause.py" "$(_session_pause_path "${2:-}")" "$deadline"
 }
 
 session_pause_active() {
   local path deadline now
-  path="$(_session_pause_path)"
+  path="$(_session_pause_path "${2:-}")"
   [[ -r "$path" ]] || return 1
   read -r deadline <"$path" 2>/dev/null || deadline=""
   now="$(date +%s)"
@@ -207,8 +210,8 @@ session_pause_active() {
     printf '%s\n' "$deadline"
     return 0
   fi
-  rm -f "$path"
-  return 1
+  [[ "${1:-}" != --read-only ]] || return 1
+  python3 "$(dirname "${BASH_SOURCE[0]}")/session_pause.py" "$path"
 }
 
 # Fall back across BSD and GNU date, then keep the raw epoch rather than drop the log.
