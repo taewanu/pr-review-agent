@@ -235,6 +235,9 @@ run_agent() (
   local effort="${REVIEW_EFFORT:-}"
   step="${PRA_UI_AGENT_NAME:-$5}"
   case "$step" in
+    code | code-*)
+      effort="$(resolve_step_effort "$step" "$here/../.env" "" "$harness:$model" "$model" "$effort")" || return 1
+      ;;
     intent | security | verifier-code | verifier-intent | verifier-security)
       target="$(resolve_step_settings "$step" "$here/../.env" "$harness" "$model" "$effort")" || return 1
       [[ "${target%%:*}" == "$harness" ]] || require_review_harness "${target%%:*}" || return 1

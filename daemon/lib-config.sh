@@ -50,6 +50,20 @@ step_model_key() {
   esac
 }
 
+step_effort_key() {
+  case "$1" in
+    risk-check) printf RISK_CHECK_EFFORT ;;
+    code | code-1) printf CODE_FINDER_EFFORT ;;
+    code-2) printf CODE_FINDER_2_EFFORT ;;
+    intent) printf INTENT_FINDER_EFFORT ;;
+    security) printf SECURITY_FINDER_EFFORT ;;
+    verifier-code) printf CODE_VERIFIER_EFFORT ;;
+    verifier-intent) printf INTENT_VERIFIER_EFFORT ;;
+    verifier-security) printf SECURITY_VERIFIER_EFFORT ;;
+    *) return 1 ;;
+  esac
+}
+
 default_step_target() {
   case "$1:$2" in
     risk-check:claude | verifier-*:claude) printf 'claude:haiku\n' ;;
@@ -73,7 +87,13 @@ parse_step_target() {
 
 step_effort() {
   local step="$1" spec="$2" target="$3" review_model="$4" effort="$5"
-  if [[ -z "$spec" && ("$step" == risk-check || "$step" == verifier-*) ]]; then
+  if [[ -n "${6:-}" ]]; then
+    if ! valid_effort "$6"; then
+      log_err "$(step_effort_key "$step") must be one of: $REVIEW_EFFORT_LEVELS"
+      return 1
+    fi
+    printf '%s' "$6"
+  elif [[ -z "$spec" && ("$step" == risk-check || "$step" == verifier-*) ]]; then
     printf low
   elif [[ "$step" != risk-check ]]; then
     printf '%s' "$effort"
@@ -84,12 +104,24 @@ step_effort() {
   fi
 }
 
+valid_effort() {
+  [[ -n "$1" && "$1" != *[[:space:]]* && " $REVIEW_EFFORT_LEVELS " == *" $1 "* ]]
+}
+
+resolve_step_effort() {
+  local key override
+  key="$(step_effort_key "$1")" || return 1
+  override="$(resolve_tunable "$key" "$2")"
+  step_effort "$1" "$3" "$4" "$5" "$6" "$override"
+}
+
 resolve_step_settings() {
-  local key spec target
+  local key spec target effort
   key="$(step_model_key "$1")" || return 1
   spec="$(resolve_tunable "$key" "$2")"
   target="$(parse_step_target "$1" "$spec" "$3" "$4")" || return 1
-  printf '%s:%s:%s\n' "${target%%:*}" "$(step_effort "$1" "$spec" "$target" "$4" "$5")" "${target#*:}"
+  effort="$(resolve_step_effort "$1" "$2" "$spec" "$target" "$4" "$5")" || return 1
+  printf '%s:%s:%s\n' "${target%%:*}" "$effort" "${target#*:}"
 }
 
 resolve_review_fallbacks() {
@@ -163,7 +195,7 @@ resolve_review_effort() {
   effort="$(resolve_tunable REVIEW_EFFORT "$1")"
   if [[ -z "$effort" ]]; then
     effort="$default"
-  elif [[ " $REVIEW_EFFORT_LEVELS " != *" $effort "* ]]; then
+  elif ! valid_effort "$effort"; then
     log_info "ignoring invalid REVIEW_EFFORT='${effort}', using default ${default}"
     effort="$default"
   fi

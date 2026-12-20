@@ -45,12 +45,12 @@ export function SetupNavigation({
   if (diagram)
     return (
       <>
-        <Text dimColor>↑↓←→ move · Enter edit · [ ] cycle · v list · d defaults · c council</Text>
+        <Text dimColor>↑↓←→ move · Enter model · e effort · [ ] cycle · v list · d defaults</Text>
         <Text>
           <Text bold color="green">
             s review &amp; save
           </Text>
-          <Text dimColor> · Esc returns home · Ctrl+C quit</Text>
+          <Text dimColor> · c council · Esc returns home · Ctrl+C quit</Text>
         </Text>
       </>
     );
@@ -60,6 +60,10 @@ export function SetupNavigation({
         <Text dimColor>
           {canCycle ? '↑↓ choose · ←→ cycle · Enter select' : '↑↓ choose · Enter select'}
           {canDiagram && screen === 'summary' ? ' · v diagram · s save' : ''}
+          {screen === 'summary' &&
+          steps.some((step) => step.id === setup.lastMenuId && step.origin !== 'unused')
+            ? ' · e effort'
+            : ''}
         </Text>
       )}
       <NavigationHints
