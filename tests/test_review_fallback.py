@@ -48,6 +48,17 @@ def dispatch(tmp_path, body, rc=0):
     return (tmp_path / "calls").read_text().splitlines()
 
 
+@pytest.mark.parametrize("step", ["intent", "security"])
+def test_inherited_model_keeps_colons_without_changing_effort(tmp_path, step):
+    calls = dispatch(
+        tmp_path,
+        "REVIEW_HARNESS=codex REVIEW_MODEL=family:variant REVIEW_EFFORT=high "
+        f"run_agent read-only 1 prompt out {step}\n",
+    )
+    assert calls == [f"codex:family:variant {step}"]
+    assert (tmp_path / "efforts").read_text().strip() == "high"
+
+
 @pytest.mark.parametrize(
     "step",
     [

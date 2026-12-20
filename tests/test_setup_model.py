@@ -305,6 +305,15 @@ def _catalog(base: Path, catalog: dict = CATALOG) -> str:
     return str(path)
 
 
+def _catalog_with_defaults(base: Path) -> str:
+    default = {
+        "slug": "gpt-5.6-luna",
+        "visibility": "list",
+        "supported_reasoning_levels": [{"effort": "low"}],
+    }
+    return _catalog(base, {"models": [*CATALOG["models"], default]})
+
+
 def _temp_root_at(base: Path, root: str = "/tmp") -> None:
     """Moves the temp root to `root` by answering make_temp_dir's -u probe there,
     because macOS mktemp -t ignores TMPDIR; every other call runs unchanged."""
@@ -1792,7 +1801,9 @@ def test_no_test_call_alone_selects_the_flag_form_and_never_asks(base):
 def test_read_only_modes_on_a_silent_terminal_finish_without_waiting(base, args):
     dotenv = base / ".env"
     dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n")
-    env = _env(base, FAKE_CATALOG=_catalog(base), PR_REVIEW_ANSWER_TIMEOUT_SECONDS="60")
+    env = _env(
+        base, FAKE_CATALOG=_catalog_with_defaults(base), PR_REVIEW_ANSWER_TIMEOUT_SECONDS="60"
+    )
     started = time.monotonic()
     result = _on_terminal(["bash", str(SETUP), *args, str(dotenv)], env)
     assert time.monotonic() - started < 15
@@ -1813,7 +1824,7 @@ def test_cli_started_by_a_non_interactive_mode_reads_no_stdin(base, args):
     dotenv = base / ".env"
     dotenv.write_text("REVIEW_HARNESS=codex\nREVIEW_MODEL=example-first\nREVIEW_EFFORT=high\n")
     stdin_log = base / "stdin.log"
-    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_STDIN_LOG=str(stdin_log))
+    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_STDIN_LOG=str(stdin_log))
     result = _run(base, args, dotenv, env, stdin="planted answer\n")
     assert result.returncode == 0, result.stderr
     assert stdin_log.exists()
@@ -2094,9 +2105,7 @@ PASSING_CHECKS = {
 def test_check_passing_reports_each_check_and_makes_no_model_call(base, case):
     body, lines = PASSING_CHECKS[case]
     calls = base / "calls.log"
-    default = {"slug": "gpt-5.6-luna", "supported_reasoning_levels": [{"effort": "low"}]}
-    catalog = {"models": [*CATALOG["models"], default]}
-    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog(base, catalog))
+    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog_with_defaults(base))
     result, dotenv = _check(base, body, env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == lines

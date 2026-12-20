@@ -89,7 +89,7 @@ resolve_step_settings() {
   key="$(step_model_key "$1")" || return 1
   spec="$(resolve_tunable "$key" "$2")"
   target="$(parse_step_target "$1" "$spec" "$3" "$4")" || return 1
-  printf '%s:%s\n' "$target" "$(step_effort "$1" "$spec" "$target" "$4" "$5")"
+  printf '%s:%s:%s\n' "${target%%:*}" "$(step_effort "$1" "$spec" "$target" "$4" "$5")" "${target#*:}"
 }
 
 resolve_review_fallbacks() {

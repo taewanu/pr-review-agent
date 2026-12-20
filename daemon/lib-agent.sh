@@ -238,7 +238,7 @@ run_agent() (
     intent | security | verifier-code | verifier-intent | verifier-security)
       target="$(resolve_step_settings "$step" "$here/../.env" "$harness" "$model" "$effort")" || return 1
       [[ "${target%%:*}" == "$harness" ]] || require_review_harness "${target%%:*}" || return 1
-      IFS=: read -r harness model effort <<<"$target"
+      IFS=: read -r harness effort model <<<"$target"
       ;;
   esac
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
@@ -648,7 +648,7 @@ run_risk_check() (
   local workdir target harness slot="" effort="${REVIEW_EFFORT:-}" raw="$outputs/.pr-review-raw-risk-check.txt"
   target="$(resolve_step_settings risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model" "$effort")" || return 1
   [[ "${target%%:*}" == "$REVIEW_HARNESS" ]] || require_review_harness "${target%%:*}" || return 1
-  IFS=: read -r harness model effort <<<"$target"
+  IFS=: read -r harness effort model <<<"$target"
   workdir="$(make_clone_dir pr-review-risk-check)" || return 1
   trap 'release_claude_slot "$slot"; rm -rf -- "${workdir%/*}"' EXIT
   trap 'exit 130' INT

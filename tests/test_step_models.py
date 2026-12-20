@@ -35,8 +35,8 @@ resolve_code_finder_council /dev/null 1 "$2" strong
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [f"{harness}:{cheap}:low"] * 4 + [
-        f"{harness}:strong:high"
+    assert result.stdout.splitlines() == [f"{harness}:low:{cheap}"] * 4 + [
+        f"{harness}:high:strong"
     ] * 2 + [f"{harness}:strong"]
 
 
@@ -94,7 +94,7 @@ printf 'parent:%s:%s:%s\\n' "$REVIEW_HARNESS" "$REVIEW_MODEL" "$GH_TOKEN"
 def test_risk_target_resolves_from_saved_data_but_environment_wins(tmp_path):
     dotenv = tmp_path / ".env"
     dotenv.write_text("RISK_CHECK_MODEL=codex:saved\n")
-    for override, expected in [("", "codex:saved:"), ("claude:exported", "claude:exported:low")]:
+    for override, expected in [("", "codex::saved"), ("claude:exported", "claude:low:exported")]:
         result = subprocess.run(
             [
                 "bash",
