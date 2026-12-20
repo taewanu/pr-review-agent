@@ -94,6 +94,12 @@ On both harnesses, the Code finder and the Verifier (editor) run without GitHub 
 
 The daemon appends one record per reported call to `usage-observations.jsonl` in the state directory (default `~/.pr-review-agent/`). Each record identifies the PR, commit, role, harness, model and dry-run status. It includes tool counts and the token counters the CLI supplied, without prompts, responses or tool arguments. Missing counters stay absent. Cache accounting varies by CLI, so compare runs with the same harness and avoid adding cache reads to the reported total.
 
+To inspect local attempts without calling a model or GitHub, set `PR_URL` to the full pull request URL and run `python3 eval/review_usage.py "$PR_URL"`. Add `--sha` followed by a full commit SHA to narrow the report. Missing counters from older runs appear as `unavailable`.
+
+Each attempt splits tool events into `read`, `search`, `shell` and `other`. Three counters overlap those categories. `repeat` counts subsequent requests with the same tool name and nonempty arguments. `reread` counts subsequent explicit reads of the same path, even across different line ranges. `context` counts explicit reads of files named `.pr-review-context.json`.
+
+Codex reports shell commands and counts MCP calls under `other`. Only commands contribute to its repeat count. Shell commands can read files without exposing individual reads, so Codex file metrics are unavailable. Counts include failed agy steps. They cannot establish which requests were unnecessary or how many tokens a particular tool used.
+
 ## Codex
 
 With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI.

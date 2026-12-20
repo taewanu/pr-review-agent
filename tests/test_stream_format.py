@@ -257,6 +257,15 @@ def test_usage_sidecar_preserves_per_model_counts_without_content(tmp_path):
     )
     assert json.loads(usage.read_text()) == {
         "tool_calls": 1,
+        "tools": {
+            "read": 1,
+            "search": 0,
+            "shell": 0,
+            "other": 0,
+            "repeat": 0,
+            "reread": 0,
+            "context": 0,
+        },
         "usage": [
             {
                 "model": "claude-a",

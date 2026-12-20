@@ -328,6 +328,49 @@ def test_orchestrate_and_a_clone_under_a_system_temp_root_are_refused(base):
     assert _calls(base) == []
 
 
+def test_usage_distinguishes_repeated_arguments_from_different_ranges_of_one_file(tmp_path):
+    def step(name, state="DONE", **params):
+        return json.dumps(
+            {
+                "step_update": {
+                    "step_type": "tool",
+                    "state": state,
+                    "tool_name": name,
+                    "tool_info": {"parameters": params},
+                }
+            }
+        )
+
+    lines = [
+        step("view_file", "ACTIVE", Path="private", StartLine=1),
+        step("view_file", Path="private", StartLine=1),
+        step("view_file", StartLine=1, Path="private"),
+        step("view_file", Path="private", StartLine=50),
+        step("view_file", Path="./.pr-review-context.json"),
+        step("grep_search", Query="private"),
+        step("run_command", "ERROR", CommandLine="private"),
+        step("private"),
+        json.dumps({"event": "result", "result": {"status": "SUCCESS"}}),
+    ]
+    usage = tmp_path / "usage"
+    assert (
+        agy_exec.format_stream(lines, "", tmp_path / "raw", tmp_path / "tokens", usage_out=usage)
+        == 0
+    )
+    data = json.loads(usage.read_text())
+    assert data["tool_calls"] == 7
+    assert data["tools"] == {
+        "read": 4,
+        "search": 1,
+        "shell": 1,
+        "other": 1,
+        "repeat": 1,
+        "reread": 2,
+        "context": 1,
+    }
+    assert "private" not in usage.read_text()
+
+
 def test_only_finished_tool_steps_render_and_a_denied_one_says_so():
     def step(state, params):
         return {
@@ -383,6 +426,15 @@ def test_formatter_records_usage_even_when_the_call_fails(tmp_path, status, rc):
     assert tokens.read_text() == "107"
     assert json.loads(usage.read_text()) == {
         "tool_calls": 1,
+        "tools": {
+            "read": 1,
+            "search": 0,
+            "shell": 0,
+            "other": 0,
+            "repeat": 0,
+            "reread": 0,
+            "context": 0,
+        },
         "usage": [
             {
                 "input_tokens": 100,

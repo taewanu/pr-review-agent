@@ -42,6 +42,7 @@ def test_concurrent_observations_are_complete_and_prompt_free(tmp_path):
             {
                 "usage": [{"input_tokens": 10, "output_tokens": 2}],
                 "tool_calls": 3,
+                "tools": {"read": 2, "context": 1, "repeat": -1, "reread": True, "path": "secret"},
                 "prompt": "must not persist",
             }
         )
@@ -65,6 +66,8 @@ def test_concurrent_observations_are_complete_and_prompt_free(tmp_path):
     assert sorted(item["role"] for item in observations) == sorted(f"role-{n}" for n in range(100))
     assert all(item["usage"] == [{"input_tokens": 10, "output_tokens": 2}] for item in observations)
     assert "prompt" not in ledger.read_text()
+    assert all(item["tools"] == {"read": 2, "context": 1} for item in observations)
+    assert "secret" not in ledger.read_text()
 
 
 def test_symlink_sidecar_and_ledger_are_rejected(tmp_path):

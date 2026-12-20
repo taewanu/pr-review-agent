@@ -424,15 +424,15 @@ def test_paths_under_the_clone_print_relative_to_it(base):
 
 def test_formatter_writes_structured_usage(base):
     events = base / "events.ndjson"
+    command = json.dumps(
+        {"type": "item.completed", "item": {"type": "command_execution", "command": "secret"}}
+    )
     events.write_text(
         "\n".join(
             [
-                json.dumps(
-                    {
-                        "type": "item.completed",
-                        "item": {"type": "command_execution", "command": "secret"},
-                    }
-                ),
+                command,
+                command,
+                json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call"}}),
                 json.dumps(
                     {
                         "type": "turn.completed",
@@ -468,7 +468,8 @@ def test_formatter_writes_structured_usage(base):
         check=True,
     )
     assert json.loads(usage.read_text()) == {
-        "tool_calls": 1,
+        "tool_calls": 3,
+        "tools": {"shell": 2, "other": 1, "repeat": 1},
         "usage": [
             {
                 "input_tokens": 100,
