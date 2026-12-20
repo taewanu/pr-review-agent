@@ -9,9 +9,16 @@ description = "Self-hosted PR review daemon driven by Claude Code subagents."
 requires-python = ">=3.13"
 dependencies = [
   "pydantic>=2",
+  "semgrep>=1",
 ]
 
 [project.optional-dependencies]
+context = [
+  "tree-sitter",
+  "tree-sitter-bash",
+  "tree-sitter-python",
+  "tree-sitter-typescript",
+]
 dev = [
   "pytest>=8",
 ]

@@ -1,9 +1,13 @@
 # ADR 0007: Operator-bundled agent definitions for cross-repo review
 
 Date: 2026-05-29
-Status: Accepted
+Status: Accepted. Amended 2026-11-12: the daemon no longer copies its definitions into the per-PR clone; `run_agent` (`daemon/lib.sh`) passes them to `claude -p` directly (`--agents` for the orchestrator's roles, the stripped body as the system prompt otherwise) and runs with `--restricted`, which loads no settings file or `CLAUDE.md` from the clone. The target-repo override below is withdrawn, because the clone holds the PR head and its author controls it, so a carried file let any PR author replace the reviewer's instructions. A future per-repo override would have to be read from the base branch, not the clone.
 
 ## Context
+
+The [default review guide](../review-guide.md) and [shared Finder output contract](../finder-output.md) follow the same trust boundary as the agent definitions. The daemon appends the matching guide section and the full contract to each Finder's system prompt before launching Claude or Codex. It does not read either file from the PR clone and does not launch a Finder if the bundled contract is missing, unreadable, or empty.
+
+The Finder isolation change (#349) supersedes the `--agents` dispatch described above. Both harnesses launch the Finders directly with their rendered system prompts.
 
 `claude -p "/review-pr ..."` runs with cwd set to the daemon's per-PR clone (the `$SCRATCH` directory in `review-pr.sh`), and claude loads slash commands + subagents from `cwd/.claude/`. Until now this forced target repos to carry `.claude/agents/review-agent-default.md` + `.claude/commands/review-pr.md` at PR HEAD. Only self-hosting worked out of the box.
 

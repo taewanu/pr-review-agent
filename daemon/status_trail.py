@@ -22,14 +22,11 @@ import re
 import sys
 from pathlib import Path
 
-# The trail block is fenced by this summary so parsing reads only its own rows,
-# never a findings-index list item (ADR 0020) that resembles an entry. The inner
-# group is the block body; _ENTRY_RE then pulls the rows from inside it.
+# Fence the trail so the parser doesn't mistake an index list item for a SHA row.
 _BLOCK_RE = re.compile(
     r"<details><summary>Commits reviewed so far \(\d+\)</summary>(.*?)</details>",
     re.DOTALL,
 )
-# A row is `- ` + a backtick-wrapped short SHA + ` · ` + the reviewed-at text.
 _ENTRY_RE = re.compile(r"^- `([0-9a-f]{4,40})` · (.+)$", re.MULTILINE)
 
 
@@ -69,7 +66,6 @@ def merge(
 
 
 def render(body: str, add_sha: str | None = None, add_time: str | None = None) -> str:
-    """The full trail block, or "" when there is nothing to show."""
     entries = merge(parse_entries(body), add_sha, add_time)
     if not entries:
         return ""

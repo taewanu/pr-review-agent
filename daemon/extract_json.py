@@ -8,21 +8,14 @@ import sys
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, StrictBool, ValidationError, model_validator
 
-# daemon/ is not a package and this script is run by path, so add its own dir to
-# the import path before importing the shared voice rules (ADR 0010).
+# This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice  # noqa: E402
 
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
-# Findings cap; env MAX_FINDINGS overrides (#199), read per-call via
-# max_findings() so review-pr.sh's export lands the same way as
-# CONFIDENCE_THRESHOLD's.
 DEFAULT_MAX_FINDINGS = 10
-# ADR 0022 as amended. The precision floor for the confidence gate; env
-# CONFIDENCE_THRESHOLD overrides. The value is a boundary in the roles' scoring
-# rubric, not a tuned number; ADR 0022's Consequences holds the reasoning.
 DEFAULT_CONFIDENCE_THRESHOLD = 60
 
 
@@ -42,20 +35,11 @@ class Finding(BaseModel):
     severity: Literal["important", "nit", "pre_existing"]
     type: Literal["bug", "refactor", "polish", "intent"]
     body: str
-    # Exact source text of the flagged line, used to content-anchor the finding
-    # to its true line (ADR 0018). Optional with graceful fallback: a missing
-    # quote never fails the review (#44); the agent omits it only for region-level
-    # findings with no single line to quote.
     quote: str | None = None
-    # How far the role's verification got, 0-100, not a probability that the
-    # finding is real (ADR 0022). Optional like `quote`: an unscored finding
-    # (None) is never dropped by the gate, so an older payload or a #44 omission
-    # is kept, not culled.
     confidence: int | None = Field(default=None, ge=0, le=100)
-    # One line naming what the score above did not reach, which is what makes a
-    # score comparable across runs (#302). Optional on the same terms, and read
-    # by no gate.
     verification_gap: str | None = None
+    finder: str | None = None
+    description_only: StrictBool | None = None
 
     @model_validator(mode="after")
     def _check_end_line(self) -> Self:
@@ -66,10 +50,6 @@ class Finding(BaseModel):
 
 class ReviewPayload(BaseModel):
     summary: str
-    # `comments` defaults to `[]` so a payload like `{"summary": "..."}` validates
-    # cleanly when the agent omits the field on a zero-finding review (intermittent
-    # behavior tracked in #44). The prompt still asks for explicit `comments: []`,
-    # but the pipeline absorbs the omission instead of failing schema-invalid.
     comments: list[Finding] = []
 
 
@@ -94,8 +74,6 @@ def parse_payload(raw: str, *, validate_style: bool = True) -> ReviewPayload:
     matches = FENCE_RE.findall(raw)
     if not matches:
         raise ExtractError("no-fence", "no ```json fence found in input")
-    # Separate JSON parse from schema validation so the failure category
-    # distinguishes a malformed payload from a well-formed-but-invalid one.
     try:
         data = json.loads(matches[-1])
     except json.JSONDecodeError as exc:
@@ -154,13 +132,9 @@ def enforce_cap(payload: ReviewPayload) -> None:
 
 
 def extract(raw: str, *, validate_style: bool = True) -> ReviewPayload:
-    # Order: style, then the confidence gate (ADR 0022), then the cap. Style
-    # first so an em-dash finding surfaces before count noise (culling to N=cap
-    # doesn't fix em-dashes); the gate before the cap so a low-confidence finding
-    # never takes a cap slot. The editor stage (#133) parses the author payload
-    # with --no-style: the voice gate moves behind the Editor (ADR 0016), so the
-    # author parse only shapes the findings to hand on. The gate and cap are not
-    # style and always apply.
+    # Check style before culling so the cap cannot hide a style error. Gate before
+    # the cap so an unverified finding can't take a slot. If style is deferred to
+    # the final payload, still apply the confidence gate and cap.
     payload = parse_payload(raw, validate_style=validate_style)
     _drop_low_confidence(payload)
     enforce_cap(payload)
@@ -212,9 +186,7 @@ def _drop_low_confidence(payload: ReviewPayload) -> None:
 def _validate_style(payload: ReviewPayload) -> None:
     """Post-hoc voice checks. Routes through ADR 0005 as a system failure.
 
-    Shared rules live in voice.py (ADR 0010); voice.check_payload applies the
-    summary-vs-body split once so the author parse and the post-Editor gate
-    (apply_edits.py) stay identical. Fidelity is off here: the author emits a
+    Shared rules live in voice.py. Fidelity is off here: the author emits a
     single fence the pipeline already JSON-parses, so it cannot smuggle an
     escaped entity the way a re-emitting Editor can (ADR 0016)."""
     violations = voice.check_payload(payload.summary, [c.body for c in payload.comments])

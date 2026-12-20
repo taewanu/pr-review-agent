@@ -46,13 +46,17 @@ The organizing question changes. Not "which lens set is optimal", which is unans
 
 7. **Merge, gate, and posting are untouched.** Two generators' findings union, dedup, confidence-gate, and post exactly as five lenses' did (the pipeline was lens-count-agnostic by design, ADR 0023). Per-axis reporting in the posted review is out of scope here and stays a candidate follow-up.
 
+### Finder isolation (#349)
+
+The Code and Intent finders run as separate read-only processes on both harnesses. A shared Claude session cannot give its subagents different environments and sandbox policies. Each finder holds its own slot and returns its payload in its final message. Neither the Code finder nor the Verifier (editor) has GitHub tokens, GitHub CLI access, or a web tool. The daemon keeps PR claims, Intent payloads and transcripts, and the Verifier's input files outside the clone and in a temp directory the agents' tools cannot read. It supplies claims in the Intent finder's prompt and in the Verifier's prompt only if there are intent findings to verify.
+
 ## Considered and rejected
 
 - **One reviewer reading everything.** The simplest shape, and the null hypothesis this ADR starts from. Rejected on the one ground decision 1 accepts: it hands the author's claims to the only pair of eyes reading the code, and an agent told "this restores the playing context" reads the code looking for confirmation. The two-generator split is the minimal isolation, not an ensemble bet.
 - **Keeping `data-flow` as a second deep read.** Its evidence is one catch in one run of a non-deterministic system, and its cost is every review. Decision 4.
 - **A separate `standards`/`design` agent.** Pocock's skill separates Standards and Spec, but his axes differ by *input documents*, and a conventions file is not a contamination source. Folding it into `code` keeps the input-isolation criterion clean; splitting it would be an attention bet in disguise.
 - **An orchestrator session spawning role subagents (one `claude -p`, parallel Agent calls).** ~~Buys in-context aggregation, but costs process-level failure isolation (one session, one timeout), breaks the slot pool's concurrency accounting (one slot, N hidden API calls), and loses per-role cost/raw sidecars. The aggregation it buys is the editor's seat anyway.~~ *Accepted by the 2026-07-24 amendment (#299).* This entry recorded a decision flagged as open being resolved inside the draft rather than asked; the operator overrode it to the orchestrator shape, and its costs are handled as engineering in amended decision 6. The next-phase motivation is structural: splitting generation into more roles (the planned checklist-split comparison in Consequences) fans out inside one session instead of multiplying OS processes.
-- **Per-repo role sets.** With the set fixed at two generators whose scope is total, there is nothing left to vary per repo except prompt content, which forks already own via the bundle (ADR 0007).
+- **Per-repo role sets.** With the set fixed at two generators whose scope is total, there is nothing left to vary per repo except prompt content, which a fork already owns: it edits its own checkout's `.claude/agents/` files, and the daemon passes those to the agent (ADR 0007).
 
 ## Consequences
 

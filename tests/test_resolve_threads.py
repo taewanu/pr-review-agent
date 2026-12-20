@@ -13,7 +13,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESOLVE_PATH = REPO_ROOT / "daemon" / "resolve_threads.py"
-LIB_SH = REPO_ROOT / "daemon" / "lib.sh"
+GITHUB_PR_LIB = REPO_ROOT / "daemon" / "lib-github-pr.sh"
 _spec = importlib.util.spec_from_file_location("resolve_threads", RESOLVE_PATH)
 assert _spec is not None and _spec.loader is not None
 resolve_threads = importlib.util.module_from_spec(_spec)
@@ -851,7 +851,7 @@ def test_act_skips_when_comment_id_missing():
 # ---------- resolution sentinel pinned across the bash/Python boundary ----------
 
 
-def test_resolution_sentinel_pinned_in_lib_sh():
-    # lib.sh's fetch_open_review_threads scans the root comment for the same literal
+def test_resolution_sentinel_pinned_in_shell():
+    # fetch_open_review_threads scans the root comment for the same literal
     # to compute has_resolution_stamp; a drift would silently break retry detection.
-    assert RESOLVED_SENTINEL in LIB_SH.read_text()
+    assert RESOLVED_SENTINEL in GITHUB_PR_LIB.read_text()

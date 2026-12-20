@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""Union parallel lens review payloads, dedup same-defect findings, gate, cap
-(ADR 0023).
+"""Union parallel Finder review payloads, stamp Finder type, gate, cap
+(ADR 0023, #353).
 
-Each independent review lens emits its own payload. This merges them into one
-*before* the ADR 0022 confidence gate, which is what lets redundancy lift recall:
-the union carries a candidate one lens missed but another caught. Findings at
-the same (path, line) are clustered by body-text similarity, not collapsed
-outright: same-defect duplicates merge and keep the strongest score, so overlap
-raises effective confidence instead of averaging it away, while two genuinely
-different defects sharing a line both survive. The gate and cap then run once,
-on the merged set, reusing extract_json so the filter semantics stay
-single-sourced."""
+Each independent Finder emits its own payload. This unions them, stamps each
+finding with its Finder label so the Verifier can tell Finder types apart, and
+runs the ADR 0022 confidence gate and cap once on the union. Deduplication moved
+to the Verifier (#353): duplicates within one Finder type collapse there, while
+findings from different Finder types are judged separately."""
 
-import difflib
 import re
 import sys
 from datetime import datetime, timedelta
@@ -22,23 +17,22 @@ from pathlib import Path
 # importing the sibling parse/gate module (same idiom extract_json uses).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_json  # noqa: E402
-from extract_json import ExtractError, Finding, ReviewPayload  # noqa: E402
+from extract_json import ExtractError, ReviewPayload  # noqa: E402
 
-# Its own failure category, separate from all-lenses-failed (#231). The two look
-# identical from the outside (no lens produced a parseable payload) but mean
-# opposite things: all-lenses-failed says the agents ran and their output would
-# not parse, a pipeline defect to go debug; session-limit says the agents never
-# ran at all, an external quota with a known reset. Conflating them sends the
-# operator to the wrong place and, worse, leaves the daemon retrying every cycle
-# against a wall it cannot pass.
 SESSION_LIMIT_CATEGORY = "session-limit"
+
+
+class SessionLimitError(ExtractError):
+    def __init__(self, message: str, reset: str) -> None:
+        super().__init__(SESSION_LIMIT_CATEGORY, f"{message}, resets {reset or 'unknown'}")
+        self.reset = reset
+
 
 # Matched from `hit your` onward: the sentinel opens with a contraction
 # (`You've`), and which apostrophe character it uses is not worth guessing.
 # `usage` is accepted alongside `session` because the two are used
 # interchangeably for the same quota in Claude's own wording.
 _SESSION_LIMIT_RE = re.compile(r"\bhit your (?:session|usage) limit\b", re.IGNORECASE)
-# Everything after `resets`, punctuation and spacing between them ignored.
 _SESSION_LIMIT_RESET_RE = re.compile(r"\bresets?\b[\s·:,-]*(?P<when>\S.*)\Z", re.IGNORECASE | re.S)
 # A limited lens does no work and prints one line. Anything longer is a real
 # payload, so this bound is what keeps the phrase quoted inside reviewed code
@@ -116,81 +110,33 @@ def session_limit_deadline(reset_text: str, now: datetime) -> int | None:
 
 
 def _merge_summaries(summaries: list[str]) -> str:
-    """Provisional merged summary: the first lens's, since the editor reconciles
-    the summary to the surviving findings downstream (ADR 0016). It only reaches
-    the operator verbatim on a zero-finding review, where every lens's summary is
-    an equivalent "nothing to flag" and the choice does not matter."""
+    """Provisional merged summary: the first Finder's, since the Verifier
+    reconciles the summary to the surviving findings downstream (ADR 0016). It
+    only reaches the operator verbatim on a zero-finding review, where every
+    Finder's summary is an equivalent "nothing to flag" and the choice does not
+    matter."""
     return next((s for s in summaries if s.strip()), summaries[0] if summaries else "")
-
-
-# Two findings at the same (path, line) with body-text similarity at or above
-# this ratio (difflib.SequenceMatcher) are treated as independent reports of
-# the SAME defect and merged; below it, they're treated as distinct defects
-# that happen to share a line and both survive. Chosen to cluster paraphrases
-# of one defect (different lenses describe the same mechanism in their own
-# words) while not merging two genuinely different bugs at one line.
-_SAME_DEFECT_SIMILARITY_THRESHOLD = 0.5
-
-
-def _merge_cluster(cluster: list[Finding]) -> Finding:
-    """Collapse findings judged to be the same defect into one.
-
-    The merged `confidence` is the max of the cluster's scored values, not min
-    or mean, so overlap *raises* effective confidence: a location two lenses
-    flag is not dropped for one lens's lukewarm score. `confidence is None`
-    means unscored (never gated), not zero, so an unscored finding never
-    stands in for a scored one, and a lone unscored finding is kept as-is."""
-    scored = [f for f in cluster if f.confidence is not None]
-    if not scored:
-        return cluster[0]
-    # The most confident finding stands for the cluster: its score is the max,
-    # and its body is presumed the best-verified take on the shared defect.
-    return max(scored, key=lambda f: f.confidence)
-
-
-def _combine(group: list[Finding]) -> list[Finding]:
-    """Cluster same-location findings by body-text similarity, merge each
-    cluster, and return one Finding per cluster (not one Finding per location).
-
-    Every finding in `group` shares a (path, line), but two lenses can flag two
-    genuinely different defects on the same line (one lens's null-deref, a
-    different lens's off-by-one). Collapsing the whole group to a single
-    Finding would silently drop the distinct one; clustering by similarity
-    keeps them apart unless their bodies actually describe the same defect."""
-    clusters: list[list[Finding]] = []
-    for finding in group:
-        for cluster in clusters:
-            if (
-                difflib.SequenceMatcher(None, finding.body, cluster[0].body).ratio()
-                >= _SAME_DEFECT_SIMILARITY_THRESHOLD
-            ):
-                cluster.append(finding)
-                break
-        else:
-            clusters.append([finding])
-    return [_merge_cluster(cluster) for cluster in clusters]
 
 
 _SEVERITY_RANK = {"important": 0, "nit": 1, "pre_existing": 2}
 
 
-def _truncate_to_cap(payload: ReviewPayload) -> None:
-    """Keep the top max_findings() findings when the merged, deduped set exceeds
+def truncate_to_cap(payload: ReviewPayload) -> int:
+    """Keep the top max_findings() findings when the merged set exceeds
     the cap, instead of hard-failing the way extract_json.enforce_cap does for
     a single payload. The cap was sized for one generator; a union of up
     to 5 independently-capped lenses can legitimately exceed it even when every
     lens behaved correctly, so hard-failing here would discard every already-
     completed lens's output over a byproduct of merging, not a real defect.
 
-    Ranks by severity (important > nit > pre_existing, the same order
-    review-agent-code.md's own single-payload truncation convention uses) then
-    by confidence descending. An unscored (None) finding ranks after every
+    Ranks by severity (important > nit > pre_existing) then by confidence
+    descending. An unscored (None) finding ranks after every
     scored finding at the same severity: a demonstrated high score is a
     stronger signal for a forced truncation choice than an absent one, though
     None is still never *gated* elsewhere in the pipeline."""
     cap = extract_json.max_findings()
     if len(payload.comments) <= cap:
-        return
+        return 0
     dropped = len(payload.comments) - cap
     payload.comments.sort(
         key=lambda f: (
@@ -203,29 +149,9 @@ def _truncate_to_cap(payload: ReviewPayload) -> None:
         f"merge-cap: truncated {dropped} finding(s) beyond {cap} post-merge",
         file=sys.stderr,
     )
-    # Machine-parseable line (mirrors ExtractError's `category=` convention):
-    # review-pr.sh greps this out of merge_findings.py's captured stderr and
-    # passes it to apply_edits.py, which appends a count to the posted summary
-    # (Anthropic's own code-review plugin does the same for its nit cap: report
-    # at most N, mention the rest as a count in the summary) rather than the
-    # drop happening silently past the operator's own view of the review.
+    # The caller reads this stderr count to report truncation even on success.
     print(f"truncated_count={dropped}", file=sys.stderr)
-
-
-def _dedup(findings: list[Finding]) -> list[Finding]:
-    """Group unioned findings by (path, line), then dedup each group by
-    same-defect similarity. A group can yield more than one surviving Finding
-    if it contains genuinely distinct defects sharing a line.
-
-    Insertion order is preserved (dict keeps first-seen key order), so the
-    merged output is deterministic across runs given a fixed lens order."""
-    groups: dict[tuple[str, int], list[Finding]] = {}
-    for f in findings:
-        groups.setdefault((f.path, f.line), []).append(f)
-    result: list[Finding] = []
-    for group in groups.values():
-        result.extend(_combine(group))
-    return result
+    return dropped
 
 
 def merge(
@@ -234,76 +160,84 @@ def merge(
     validate_style: bool = False,
     labels: list[str] | None = None,
     session_limit_probe: str | None = None,
+    require_each_lens: bool = False,
+    failed_indices: set[int] | None = None,
+    defer_cap: bool = False,
 ) -> ReviewPayload:
-    """Parse each lens payload, union and dedup findings, then gate and truncate.
+    """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
 
-    One lens's malformed payload (a schema-invalid severity value, a missing
-    fence, etc.) does not sink the others: dogfooding hit exactly this case,
-    where one lens's bad output crashed the merge and discarded four other
-    already-completed lenses' valid findings. Each payload is parsed
-    independently; a lens that fails to parse is skipped (logged to stderr with
-    its label and category) rather than aborting the whole merge, the same
-    "one bad component doesn't sink everyone" principle _truncate_to_cap
-    already applies to the cap. Only failing every lens is fatal.
+    Deduplication is handled downstream by the Verifier (#353), which keeps one
+    per duplicate within a Finder type and judges different Finder types
+    separately. Each finding carries its Finder label so that boundary is
+    explicit.
 
-    Style is off by default: the daemon runs lenses with --no-style (the voice
-    gate lives behind the editor, ADR 0016), and the merged draft is handed to
-    the editor, not posted directly."""
+    Each payload is parsed independently; a Finder that fails to parse is logged
+    to stderr with its label and category. At least one valid payload is
+    required, or one per distinct Finder type when require_each_lens is set.
+
+    Style is off by default: the daemon runs Finders with --no-style (the voice
+    gate lives behind the Verifier, ADR 0016), and the merged draft is handed to
+    the Verifier, not posted directly."""
     if not raws:
         raise ExtractError("empty-stdout", "no lens payloads to merge")
     labels = labels if labels is not None else [f"lens {i}" for i in range(len(raws))]
+    code_council = require_each_lens and labels.count("code") > 1
     payloads = []
-    for label, raw in zip(labels, raws, strict=True):
+    valid_lenses = set()
+    resets = []
+    for index, (label, raw) in enumerate(zip(labels, raws, strict=True)):
         try:
-            payloads.append(extract_json.parse_payload(raw, validate_style=validate_style))
+            payload = extract_json.parse_payload(raw, validate_style=validate_style)
         except ExtractError as exc:
+            if (reset := session_limit_reset(raw)) is not None:
+                if code_council and label == "code":
+                    raise SessionLimitError("a Code Finder hit the session limit", reset) from exc
+                resets.append(reset)
             print(f"merge-skip: {label} payload failed ({exc.category}): {exc}", file=sys.stderr)
+            continue
+        if failed_indices and index in failed_indices:
+            continue
+        payload.comments = [c.model_copy(update={"finder": label}) for c in payload.comments]
+        payloads.append(payload)
+        valid_lenses.add(label)
     if not payloads:
-        # Every lens limited is a quota pause, not a pipeline defect (#231). The
-        # test is the sentinel on every raw, never the count of failed lenses: a
-        # real defect that broke all five would otherwise be misread as a quota
-        # hit and stop polling for hours. A lens that timed out writes an empty
-        # raw, which is not a sentinel, so a mixed run stays all-lenses-failed.
-        resets = [session_limit_reset(raw) for raw in raws]
-        if all(reset is not None for reset in resets):
-            raise ExtractError(
-                SESSION_LIMIT_CATEGORY,
-                f"all {len(raws)} lenses hit the session limit, resets {resets[0] or 'unknown'}",
-            )
-        # Orchestrator dispatch (#299): the roles write only their payload
-        # files, so a quota hit leaves those empty and the sentinel lands in
-        # the orchestrator's own transcript instead. The probe is that
-        # transcript, consulted only when NO payload parsed, so a mixed run
-        # (a role that landed before the wall) stays a degraded success.
+        # Require a quota sentinel on every payload. Many failures alone could be a
+        # pipeline defect, and an empty timed-out payload isn't a quota sentinel.
+        if len(resets) == len(raws):
+            raise SessionLimitError(f"all {len(raws)} lenses hit the session limit", resets[0])
+        # Roles may leave empty payload files when the quota sentinel is in the
+        # orchestrator transcript. Look there only when no payload parsed.
         if session_limit_probe is not None:
             probe_reset = session_limit_reset(session_limit_probe)
             if probe_reset is not None:
-                raise ExtractError(
-                    SESSION_LIMIT_CATEGORY,
-                    f"generation hit the session limit, resets {probe_reset or 'unknown'}",
-                )
+                raise SessionLimitError("generation hit the session limit", probe_reset)
         raise ExtractError(
             "all-lenses-failed", f"every one of {len(raws)} lens payload(s) failed to parse"
         )
+    missing_lenses = set(labels) - valid_lenses
+    if require_each_lens and missing_lenses:
+        raise ExtractError(
+            "partial-lenses-failed",
+            f"no usable payload for {', '.join(sorted(missing_lenses))}",
+        )
     merged = ReviewPayload(
         summary=_merge_summaries([p.summary for p in payloads]),
-        comments=_dedup([c for p in payloads for c in p.comments]),
+        comments=[c for p in payloads for c in p.comments],
     )
     extract_json._drop_low_confidence(merged)
-    _truncate_to_cap(merged)
+    if not defer_cap:
+        truncate_to_cap(merged)
     return merged
 
 
 def _label_from_path(path: str) -> str:
-    """Derive a readable lens name from its raw-output filename, e.g.
-    `.pr-review-raw-perf.txt` -> "perf", `.pr-review-raw.txt`
-    (the code role) -> "code". Best-effort for stderr diagnostics only;
-    an unrecognized name just prints as-is."""
+    """Derive the Finder type from its raw-output filename, not its council slot."""
     name = Path(path).name
     prefix, suffix = ".pr-review-raw", ".txt"
     if name.startswith(prefix) and name.endswith(suffix):
         middle = name[len(prefix) : -len(suffix)]
-        return middle.lstrip("-") or "code"
+        label = middle.lstrip("-") or "code"
+        return "code" if re.fullmatch(r"code-[0-9]+", label) else label
     return name
 
 
@@ -314,6 +248,9 @@ def main() -> int:
     lens's raw ```json-fenced output; the first stderr line is the parseable
     failure category for review-pr.sh's log_failure routing (ADR 0005)."""
     argv = sys.argv[1:]
+    require_each_lens = "--require-each-lens" in argv
+    defer_cap = "--defer-cap" in argv
+    argv = [arg for arg in argv if arg not in ("--require-each-lens", "--defer-cap")]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -327,29 +264,34 @@ def main() -> int:
         try:
             probe_text = Path(argv[i + 1]).read_text()
         except OSError:
-            # A missing transcript degrades to no probe: classification falls
-            # back to all-lenses-failed, never aborts the merge itself.
             probe_text = None
+        argv = argv[:i] + argv[i + 2 :]
+    failed_paths = set()
+    while "--failed-lens" in argv:
+        i = argv.index("--failed-lens")
+        if i + 1 >= len(argv):
+            print("category=unknown", file=sys.stderr)
+            print("merge_findings: --failed-lens requires a path", file=sys.stderr)
+            return 1
+        failed_paths.add(argv[i + 1])
         argv = argv[:i] + argv[i + 2 :]
     validate_style, paths = extract_json.parse_no_style_flag(argv)
     raws = [Path(p).read_text() for p in paths]
     labels = [_label_from_path(p) for p in paths]
     try:
         merged = merge(
-            raws, validate_style=validate_style, labels=labels, session_limit_probe=probe_text
+            raws,
+            validate_style=validate_style,
+            labels=labels,
+            session_limit_probe=probe_text,
+            require_each_lens=require_each_lens,
+            failed_indices={i for i, path in enumerate(paths) if path in failed_paths},
+            defer_cap=defer_cap,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)
-        if exc.category == SESSION_LIMIT_CATEGORY:
-            # Second machine-readable line, so review-pr.sh pauses by comparing
-            # two integers. Empty value means the sentinel was there but its time
-            # was not readable; the caller falls back to a fixed interval.
-            # The reset time lives wherever the sentinel was found: the raws
-            # under per-role dispatch, the orchestrator transcript under #299.
-            reset = session_limit_reset(raws[0]) if raws else None
-            if reset is None and probe_text is not None:
-                reset = session_limit_reset(probe_text)
-            deadline = session_limit_deadline(reset or "", datetime.now())
+        if isinstance(exc, SessionLimitError):
+            deadline = session_limit_deadline(exc.reset, datetime.now())
             print(
                 f"session_limit_deadline={deadline if deadline is not None else ''}",
                 file=sys.stderr,

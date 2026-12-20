@@ -106,6 +106,26 @@ def test_render_carries_no_provenance_tag():
     assert "🤖 _pr-review-agent_" not in out
 
 
+def test_reviewing_status_puts_the_banner_and_headline_in_a_note():
+    out, rc, _ = _run(
+        "render_status_comment 'Reviewing a commit…' 'full PR' 1 'only.sh' "
+        "'' '' '' youshallnotmerge reviewing"
+    )
+    assert rc == 0
+    assert out.startswith("> [!NOTE]\n> ![Gandalf faces the fiery Balrog on the bridge](")
+    assert "\n>\n> ---\n>\n> Reviewing a commit…\n\n_Scope:" in out
+
+
+def test_fork_status_has_no_youshallnotmerge_branding():
+    out, rc, _ = _run(
+        "render_status_comment 'Reviewing a commit…' 'full PR' 1 'only.sh' "
+        "'' '' '' my-fork reviewing"
+    )
+    assert rc == 0
+    assert out.startswith("Reviewing a commit…\n\n_Scope:")
+    assert "gandalf-balrog.svg" not in out
+
+
 def test_render_is_scope_only_never_findings():
     # The status comment must never carry the review body/findings — that would
     # duplicate the Review object (#60). render takes only scope inputs, so a

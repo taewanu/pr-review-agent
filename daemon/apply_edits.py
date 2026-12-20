@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Apply the Editor agent's decisions to the author payload, gate, emit (#133).
+"""Apply the Verifier agent's keep/drop decisions to the author payload, gate,
+emit (#133, #353).
 
-The review pipeline now has two agents (ADR 0016). The review agent emits a
-draft payload (`{summary, comments[]}`), parsed by `extract_json.py --no-style`.
-The Editor agent then emits `{summary, decisions[]}`, one decision per draft
-finding keyed by index. This module applies those decisions to the draft,
-assembles the final `{summary, comments[]}`, and runs the voice-plus-fidelity
-gate that moved behind the Editor. Its stdout is the final payload the rest of
-the pipeline (`anchor_findings.py`, `create-review.sh`) consumes, identical in
-shape to what `extract_json.py` used to emit directly.
+The review pipeline separates generation from verification (ADR 0016, #353).
+Finders emit candidate payloads (`{summary, comments[]}`), unioned by
+`merge_findings.py` with each finding tagged by its Finder type. The Verifier
+runs in a fresh context per Finder type and emits `{summary, decisions[]}`,
+one `keep` or `drop` decision per candidate finding keyed by its 0-based index.
+This module applies those decisions (from one or more Verifier batches) to the
+draft, assembles the final `{summary, comments[]}`, and runs the voice-plus-
+fidelity gate. Its stdout is the final payload the rest of the pipeline
+(`anchor_findings.py`, `create-review.sh`) consumes.
 
-Kept findings carry the author's body by reference: the Editor names an index
-and an action, never re-types a body it did not change, so the common path
-cannot corrupt a body the Editor left alone. Only `rewrite` carries new text,
-and that text plus the reconciled summary are the only fields fidelity-checked.
+Kept findings carry the Finder's body verbatim unless the Verifier consolidates
+duplicates or fixes a voice violation. Findings without a valid body are omitted.
 """
 
 from __future__ import annotations
@@ -23,14 +23,16 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal
 
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError, field_validator
 
-# daemon/ is not a package and this script is run by path, so add its own dir to
-# the import path before importing the shared voice rules (ADR 0010).
+# This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import merge_findings  # noqa: E402
+import verifier_prompt  # noqa: E402
 import voice  # noqa: E402
+from anchor_findings import Diff  # noqa: E402
 
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 
@@ -44,18 +46,46 @@ class ApplyError(Exception):
         super().__init__(message)
 
 
+class ChangedPath(BaseModel):
+    path: str
+    side: Literal["new", "old", "file"]
+    line: StrictInt | None = Field(default=None, gt=0)
+    reason: str
+
+    def matches(self, diff: Diff) -> bool:
+        if not self.reason.strip():
+            return False
+        if self.side == "file":
+            return self.line is None and self.path in diff.metadata_paths
+        return self.line is not None and (self.path, self.side, self.line) in diff.changed_lines
+
+
 class EditDecision(BaseModel):
     index: int
-    action: Literal["keep", "rewrite", "drop"]
-    # Present only on rewrite; keep/drop reuse the author body or omit it, so any
-    # body they carry is ignored (the by-reference contract, ADR 0016).
+    action: Literal["keep", "drop"]
     body: str | None = None
+    merge_indices: list[StrictInt] = Field(default_factory=list)
+    changed_path: ChangedPath | None = None
+    missing_requirement: str | None = None
+    description_only: StrictBool | None = None
 
-    @model_validator(mode="after")
-    def _rewrite_has_body(self) -> Self:
-        if self.action == "rewrite" and not (self.body and self.body.strip()):
-            raise ValueError(f"index {self.index}: rewrite requires a non-empty body")
-        return self
+    @field_validator("body", "missing_requirement", mode="before")
+    @classmethod
+    def ignore_non_string(cls, value: object) -> str | None:
+        return value if isinstance(value, str) else None
+
+    @field_validator("description_only", mode="before")
+    @classmethod
+    def ignore_non_boolean(cls, value: object) -> bool | None:
+        return value if isinstance(value, bool) else None
+
+    @field_validator("changed_path", mode="before")
+    @classmethod
+    def ignore_invalid_changed_path(cls, value: object) -> ChangedPath | None:
+        try:
+            return ChangedPath.model_validate(value)
+        except ValidationError:
+            return None
 
 
 class EditorPayload(BaseModel):
@@ -85,77 +115,211 @@ def _parse_edits(raw: str) -> EditorPayload:
         raise ApplyError("edit-schema-invalid", str(exc)) from exc
 
 
-def apply_edits(author: dict, edits: EditorPayload) -> dict:
+def _combine_summaries(batches: list[EditorPayload]) -> str:
+    """Reconcile summaries across one or more per-Finder Verifier batches.
+
+    A single batch keeps its summary verbatim. Across multiple batches, prefer
+    summaries from batches that kept at least one finding so a batch that
+    dropped everything does not dilute the review summary with a clean note;
+    if every batch dropped all its findings, fall back to the first non-empty
+    summary.
+    """
+    if len(batches) == 1:
+        return batches[0].summary
+    active = [
+        b.summary.strip()
+        for b in batches
+        if b.summary.strip() and any(d.action == "keep" for d in b.decisions)
+    ]
+    if active:
+        return "\n\n".join(dict.fromkeys(active))
+    non_empty = [b.summary.strip() for b in batches if b.summary.strip()]
+    return non_empty[0] if non_empty else (batches[0].summary if batches else "")
+
+
+def _voice_checked_comment(
+    comment: dict, index: int, replacement: str | None = None, *, merged: bool = False
+) -> dict | None:
+    label = f"comments[{index}].body"
+    violations = voice.check_artifact(voice.INLINE_COMMENT, comment["body"], label=label)
+    if not violations and not merged:
+        return comment
+    if replacement is not None:
+        if not replacement.strip():
+            replacement_violations = [f"{label} replacement is blank"]
+        else:
+            replacement_violations = voice.check_artifact(
+                voice.INLINE_COMMENT, replacement, label=label
+            )
+            if corruption := voice.fidelity_violation(replacement):
+                replacement_violations.append(f"{label} {corruption}")
+        if not replacement_violations:
+            return {**comment, "body": replacement}
+        if violations:
+            violations = replacement_violations
+    if not violations:
+        return comment
+    print(f"voice-drop: dropped finding: {'; '.join(violations)}", file=sys.stderr)
+    return None
+
+
+def apply_edits(
+    author: dict,
+    edits: EditorPayload | list[EditorPayload],
+    *,
+    diff: Diff | None = None,
+    intent_text: str = "",
+) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
-    Every draft finding must be covered by exactly one decision, keyed by its
-    0-based index; a missing, duplicated, or out-of-range index is an error
-    rather than a silent drop. Survivors keep the draft's order.
+    Accepts either one Verifier payload or a list of per-Finder-type Verifier
+    payloads. Every draft finding must be covered by exactly one decision across
+    the payload(s), keyed by its 0-based index; a missing, duplicated, or
+    out-of-range index is an error rather than a silent drop. Survivors keep
+    the draft's order and anchor. A body can be replaced for voice or a merge.
     """
+    batches = [edits] if isinstance(edits, EditorPayload) else list(edits)
     comments = author.get("comments", [])
     n = len(comments)
-    covered = sorted(d.index for d in edits.decisions)
+    all_decisions = [d for batch in batches for d in batch.decisions]
+    covered = sorted(d.index for d in all_decisions)
     if covered != list(range(n)):
         raise ApplyError(
             "edit-coverage",
             f"decisions cover indices {covered}, expected one each of {list(range(n))}",
         )
-    by_index = {d.index: d for d in edits.decisions}
+    if len(batches) > 1:
+        expected_batches = [
+            (finder, sorted(c["index"] for c in batch_payload["comments"]))
+            for finder, batch_payload in verifier_prompt.partition_batches(author)
+        ]
+        if len(batches) != len(expected_batches):
+            raise ApplyError(
+                "edit-coverage",
+                f"received {len(batches)} Verifier batch(es), expected {len(expected_batches)} "
+                f"({[f for f, _ in expected_batches]})",
+            )
+        for (finder, expected_indices), batch in zip(expected_batches, batches, strict=True):
+            actual_indices = sorted(d.index for d in batch.decisions)
+            if actual_indices != expected_indices:
+                raise ApplyError(
+                    "edit-coverage",
+                    f"Verifier batch for finder {finder!r} covers indices {actual_indices}, "
+                    f"expected {expected_indices}",
+                )
+    by_index = {d.index: d for d in all_decisions}
+    merged_indices: set[int] = set()
+    for batch in batches:
+        dropped_indices = {d.index for d in batch.decisions if d.action == "drop"}
+        for decision in batch.decisions:
+            for duplicate in decision.merge_indices:
+                if (
+                    decision.action != "keep"
+                    or duplicate not in dropped_indices
+                    or duplicate in merged_indices
+                    or verifier_prompt.finder_of(comments[decision.index])
+                    != verifier_prompt.finder_of(comments[duplicate])
+                ):
+                    raise ApplyError(
+                        "edit-coverage",
+                        f"invalid merge from finding {duplicate} into {decision.index}",
+                    )
+                merged_indices.add(duplicate)
     survivors = []
     dropped = []
+    gate_dropped = set()
+    intent_claims = " ".join(intent_text.split())
     for i, comment in enumerate(comments):
         decision = by_index[i]
         if decision.action == "drop":
             dropped.append(i)
             continue
-        if decision.action == "rewrite":
-            survivors.append({**comment, "body": decision.body})
+        if diff is not None:
+            evidence = decision.changed_path
+            requirement = " ".join((decision.missing_requirement or "").split())
+            has_intent_evidence = (
+                comment.get("finder") == "intent"
+                and comment.get("type") == "intent"
+                and bool(requirement)
+                and requirement in intent_claims
+            )
+            if not has_intent_evidence and (evidence is None or not evidence.matches(diff)):
+                print(
+                    f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
+                )
+                gate_dropped.add(i)
+                continue
+        checked = _voice_checked_comment(
+            comment, i, decision.body, merged=bool(decision.merge_indices)
+        )
+        if checked is not None:
+            if checked.get("finder") == "intent" and checked.get("type") == "intent":
+                if decision.description_only is not None:
+                    checked = {**checked, "description_only": decision.description_only}
+                elif any(
+                    comments[duplicate].get("type") == "intent"
+                    and comments[duplicate].get("description_only") is True
+                    for duplicate in decision.merge_indices
+                ):
+                    checked = {**checked, "description_only": True}
+            survivors.append(checked)
         else:
-            survivors.append(comment)
+            gate_dropped.add(i)
     if dropped:
-        # Surfaced by log_degradation_warnings' `editor-drop` prefix, the same way
-        # the confidence gate's own drops are, so an editor drop leaves a trace in
-        # the daemon log rather than vanishing silently (#259).
+        # Use the prefix log_degradation_warnings forwards on success.
         print(
             f"editor-drop: dropped {len(dropped)} finding(s) at author index(es) {dropped}",
             file=sys.stderr,
         )
-    return {"summary": edits.summary, "comments": survivors}
+    if gate_dropped:
+        # A batch's free-text summary can mention any finding it voted to keep.
+        batches = [
+            b
+            for b in batches
+            if all(d.index not in gate_dropped for d in b.decisions)
+            and (not survivors or any(d.action == "keep" for d in b.decisions))
+        ]
+    return {"summary": _combine_summaries(batches), "comments": survivors}
 
 
-def _gate(payload: dict, *, check_fidelity: bool) -> None:
-    """Fail on a corrupt payload; warn (never fail) on a cosmetic voice miss.
-
-    A style violation — a forbidden opener, an em dash, a bullet count — is not a
-    reason to discard a review that correctly found a real bug; it posts with a
-    warning instead (CR treats tone as customizable, never a gate that drops
-    findings). Only a reserialization corruption (an HTML-escaped character, a
-    literal backslash-n; #133), which malforms the text the reader sees, stays
-    fail-closed — and only post-Editor, where re-emission can introduce it. The
-    warning goes to stderr so it reaches the daemon log without touching stdout,
-    which carries the final payload.
-    """
-    summary = payload["summary"]
-    bodies = [c["body"] for c in payload["comments"]]
-    if check_fidelity and (corruptions := voice.fidelity_violations(summary, bodies)):
+def _check_summary(summary: str, *, check_fidelity: bool) -> None:
+    if check_fidelity and (corruptions := voice.fidelity_violations(summary, [])):
         raise ApplyError("edit-fidelity", "; ".join(corruptions))
-    style = voice.check_payload(summary, bodies)  # cosmetic only; fidelity handled above
-    if style:
+    if style := voice.check_artifact(voice.SUMMARY, summary):
         print(f"voice-warning: posting despite {'; '.join(style)}", file=sys.stderr)
 
 
-def finalize(author: dict, edits_raw: str | None) -> dict:
+def finalize(
+    author: dict,
+    edits_raw: str | list[str] | None,
+    *,
+    diff: Diff | None = None,
+    intent_text: str = "",
+) -> dict:
     """Return the gated final payload.
 
-    With editor output, apply the decisions and gate with fidelity on (the Editor
-    re-emitted text). Without it (the zero-finding skip, ADR 0016 point 4), the
-    author payload is final and the gate runs without fidelity, matching the
-    author parse: the author never re-emits, so it cannot corrupt a body."""
-    if edits_raw is None:
-        _gate(author, check_fidelity=False)
-        return author
-    final = apply_edits(author, _parse_edits(edits_raw))
-    _gate(final, check_fidelity=True)
+    With Verifier output (one raw string or a list of per-Finder raw strings),
+    apply the decisions and check the Verifier-authored summary for fidelity.
+    Otherwise, filter the Finder draft the same way. Omit any summary that
+    could describe a comment dropped by a gate.
+    """
+    if edits_raw is None or edits_raw == []:
+        comments = author.get("comments", [])
+        survivors = [
+            checked
+            for i, comment in enumerate(comments)
+            if (checked := _voice_checked_comment(comment, i)) is not None
+        ]
+        summary = author["summary"] if len(survivors) == len(comments) else ""
+        _check_summary(summary, check_fidelity=False)
+        return {**author, "summary": summary, "comments": survivors}
+    parsed: EditorPayload | list[EditorPayload] = (
+        _parse_edits(edits_raw)
+        if isinstance(edits_raw, str)
+        else [_parse_edits(raw) for raw in edits_raw]
+    )
+    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text)
+    _check_summary(final["summary"], check_fidelity=True)
     return final
 
 
@@ -175,10 +339,6 @@ def append_truncation_note(payload: dict, truncated_count: int) -> dict:
     if truncated_count <= 0:
         return payload
     plural = "" if truncated_count == 1 else "s"
-    # No severity word: the cap keeps the top-ranked findings and drops the
-    # lowest-ranked tail, which is low-severity in a mixed set but is important
-    # when a PR carries more important findings than the cap. The note only
-    # knows the count, so it must not assert a severity it cannot verify (#194).
     return _append_note(
         payload,
         f"{truncated_count} additional finding{plural} omitted by the review cap.",
@@ -202,12 +362,23 @@ def append_editor_bypass_note(payload: dict) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, help="path to the author payload JSON")
-    parser.add_argument("--edits", help="path to the Editor agent's raw stdout; omit to skip")
+    parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
+    parser.add_argument("--intent", type=Path, help="claims used to check missing requirements")
+    parser.add_argument(
+        "--edits",
+        action="append",
+        help="path to a Verifier agent's raw stdout; repeat for multiple batches, omit to skip",
+    )
     parser.add_argument(
         "--truncated-count",
         type=int,
         default=0,
         help="findings dropped by merge_findings.py's cap truncation (ADR 0023)",
+    )
+    parser.add_argument(
+        "--cap-findings",
+        action="store_true",
+        help="apply the findings cap deferred for the Code Finder council",
     )
     parser.add_argument(
         "--on-editor-error",
@@ -220,23 +391,27 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    if args.edits and args.diff is None:
+        parser.error("--diff is required with --edits")
     author = json.loads(Path(args.author).read_text())
-    edits_raw = Path(args.edits).read_text() if args.edits else None
+    edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
+    diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
+    intent_text = args.intent.read_text() if edits_raw and args.intent else ""
 
     def emit(payload: dict) -> int:
-        payload = append_truncation_note(payload, args.truncated_count)
+        truncated = args.truncated_count
+        if args.cap_findings:
+            candidates = merge_findings.ReviewPayload.model_validate(payload)
+            truncated += merge_findings.truncate_to_cap(candidates)
+            payload = candidates.model_dump()
+        payload = append_truncation_note(payload, truncated)
         print(json.dumps(payload))
         return 0
 
     try:
-        return emit(finalize(author, edits_raw))
+        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text))
     except ApplyError as exc:
-        # A failure applying the editor's decisions is recoverable: the author
-        # draft is independently valid and posting it beats discarding a review
-        # that already passed generation. finalize(author, None) gates fidelity
-        # off, so a cosmetic voice miss warns rather than fails, the same fail-open
-        # the zero-finding skip gets; a structurally broken author would still
-        # raise, but merge_findings.py schema-validated it upstream.
+        # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:
             print(f"warning=editor-bypassed category={exc.category}", file=sys.stderr)
             print(f"apply_edits: {exc}", file=sys.stderr)

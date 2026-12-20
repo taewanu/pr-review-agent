@@ -208,25 +208,11 @@ def check_text(
     return violations
 
 
-# Artifact types. Each names a posted surface whose voice rule set this module
-# owns, so a call site validates by artifact and never re-assembles the flags
-# itself. SUMMARY / INLINE_COMMENT / REPLY_BODY mirror ADR 0010 §4; RESOLUTION_STAMP
-# is the later fix-rationale surface (resolve_threads.py), folded in here so no
-# posting path assembles voice flags on its own.
 SUMMARY = "summary"
 INLINE_COMMENT = "inline-comment"
 REPLY_BODY = "reply-body"
 RESOLUTION_STAMP = "resolution-stamp"
 
-# The per-artifact rule matrix: the opener set, whether a bold or italic lead is
-# peeled before the opener scan, and whether the structural 2–4 bullet count
-# applies. The em dash and task-ref checks run on every artifact, so they are not
-# matrix flags. Reserialization fidelity is not here either: the post-Editor gate
-# routes it through fidelity_violations so a corruption fails the review while a
-# cosmetic miss only warns. INLINE_COMMENT and REPLY_BODY share a rule set (reply
-# bodies validate with the Inline-comment rules, ADR 0010 §4 and its #100/#106
-# amendments) but stay distinct keys, since they are distinct artifacts a future
-# divergence would split.
 _ARTIFACT_RULES: dict[str, dict[str, object]] = {
     SUMMARY: {"prefixes": FORBIDDEN_SUMMARY_PREFIXES, "strip_bold": False, "check_bullets": False},
     INLINE_COMMENT: {"prefixes": FORBIDDEN_PREFIXES, "strip_bold": True, "check_bullets": True},
@@ -250,13 +236,10 @@ def check_payload(summary: str, bodies: list[str]) -> list[str]:
     """Return the cosmetic voice violations for a final review payload.
 
     The two-artifact convenience for the review path: the SUMMARY plus each
-    INLINE_COMMENT body, each validated under its own artifact rule set. Both
-    `extract_json.py` (author parse) and `apply_edits.py` (post-Editor gate) call
-    this so the review rules live in one place.
+    INLINE_COMMENT body, each validated under its own artifact rule set.
 
     Reserialization corruption is not checked here; `fidelity_violations` owns that
-    rule, and the post-Editor gate routes it there separately so a corruption
-    fails the review while a cosmetic miss only warns.
+    rule.
     """
     violations = check_artifact(SUMMARY, summary, label="summary")
     for i, body in enumerate(bodies):
@@ -267,14 +250,8 @@ def check_payload(summary: str, bodies: list[str]) -> list[str]:
 def fidelity_violations(summary: str, bodies: list[str]) -> list[str]:
     """Return only the reserialization-corruption violations for a final payload.
 
-    The subset of check_payload that signals a genuinely broken payload (an
-    Editor that HTML-escaped a character or wrote a literal backslash-n for a
-    newline, #133) rather than a cosmetic voice miss (a forbidden opener, an em
-    dash, a bullet count). The post-Editor gate fails the review on these but
-    only warns on the cosmetic rest: a review that correctly found a real bug
-    must not be discarded because its summary opens with "The" — style is a thing
-    to polish, not a gate that drops findings. Corruption is different: it means
-    the text the reader would see is malformed, so it stays fail-closed.
+    A reserialization corruption malforms what the reader sees: for example,
+    an HTML-escaped character or a literal backslash-n instead of a newline.
     """
     out = []
     for label, text in [

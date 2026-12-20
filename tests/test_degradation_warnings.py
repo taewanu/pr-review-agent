@@ -92,6 +92,11 @@ def test_voice_warning_from_the_edit_stage_is_forwarded(tmp_path):
     assert "voice-warning: posting despite summary opens with a forbidden word" in log
 
 
+def test_voice_drop_from_the_edit_stage_is_forwarded(tmp_path):
+    line = "voice-drop: dropped finding: comments[2].body opens with forbidden prefix 'The'"
+    assert line in _forward(f"{line}\n", tmp_path)
+
+
 def test_editor_drop_from_the_edit_stage_is_forwarded(tmp_path):
     # apply_edits.py prints this on its SUCCESS path when the editor drops a
     # finding; the forwarder is the only thing that surfaces which indices went (#259).

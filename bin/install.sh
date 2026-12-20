@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# install.sh — register the launchd job for run.sh. Re-runnable; reinstall
-# replaces the existing plist and reloads.
 
 set -euo pipefail
 
@@ -25,10 +23,7 @@ if ! command -v launchctl >/dev/null 2>&1; then
   exit 1
 fi
 
-# Read POLL_INTERVAL_SECONDS from .env, default 300. The bash subset of .env we
-# accept doesn't need full `source` — a simple grep is safer (no surprise eval).
-# Brace-guard the grep so a missing key (exit 1) doesn't abort under pipefail.
-# This script doesn't source lib.sh, so it can't reuse resolve_tunable.
+# Read .env as data, not shell code. A missing key is normal under pipefail.
 poll_interval="$({ grep -E '^POLL_INTERVAL_SECONDS=' "$REPO_ROOT/.env" || true; } | head -1 | cut -d= -f2- | tr -d '"'\''')"
 poll_interval="${poll_interval:-300}"
 if ! [[ "$poll_interval" =~ ^[0-9]+$ ]] || [[ "$poll_interval" -lt 1 ]]; then
@@ -36,17 +31,11 @@ if ! [[ "$poll_interval" =~ ^[0-9]+$ ]] || [[ "$poll_interval" -lt 1 ]]; then
   exit 1
 fi
 
-# Idempotent reinstall — boot out any existing job first. Modern launchctl:
-# `load`/`unload` are deprecated and were observed not to arm the job reliably
-# (#83), so install/uninstall use bootstrap/bootout.
 DOMAIN="gui/$(id -u)"
 launchctl bootout "$DOMAIN/$PLIST_NAME" 2>/dev/null || true
 
 mkdir -p "$HOME/Library/LaunchAgents"
 
-# Substitute the three placeholders. `|` as sed delimiter avoids escaping slashes
-# in $PATH / $HOME / $REPO_ROOT. The interval is no longer baked into the plist —
-# run.sh reads POLL_INTERVAL_SECONDS from .env at loop time (ADR 0009).
 sed \
   -e "s|__REPO_ROOT__|${REPO_ROOT}|g" \
   -e "s|__PATH__|${PATH}|g" \

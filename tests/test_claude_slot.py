@@ -11,7 +11,10 @@ lens waits for a slot rather than skipping the PR on contention.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import select
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -51,7 +54,7 @@ def _acquire(state_dir: Path, *, timeout=10, **kwargs) -> tuple[str, int]:
         env=_env(state_dir, **kwargs),
         timeout=timeout,
     )
-    return result.stdout.strip(), result.returncode
+    return result.stdout.strip().partition(":")[2], result.returncode
 
 
 def _acquire_with_label(state_dir: Path, label: str, *, timeout=10, **kwargs):
@@ -148,9 +151,18 @@ def test_acquire_blocks_until_a_held_slot_is_released(tmp_path: Path):
 
 
 def test_release_removes_slot_and_allows_reacquire(tmp_path: Path):
-    out, rc = _acquire(tmp_path, pool_size=1)
-    assert rc == 0
-    assert _release(tmp_path, out) == 0
+    subprocess.run(
+        [
+            "bash",
+            "-euc",
+            'source "$1"; slot="$(acquire_claude_slot)"; release_claude_slot "$slot"',
+            "bash",
+            LIB,
+        ],
+        env=_env(tmp_path, pool_size=1),
+        check=True,
+        timeout=10,
+    )
     assert not _slot_file(tmp_path, 1).exists()
     _, rc2 = _acquire(tmp_path, pool_size=1)
     assert rc2 == 0
@@ -160,20 +172,108 @@ def test_release_is_noop_on_empty_path(tmp_path: Path):
     assert _release(tmp_path, "") == 0
 
 
+def test_release_preserves_a_slot_reclaimed_by_another_owner(tmp_path):
+    slot = _slot_file(tmp_path, 1)
+    slot.write_text(f"{os.getpid()} {int(time.time())} replacement\n")
+    assert _release(tmp_path, f"replacement:{slot}") == 0
+    assert slot.read_text().startswith(f"{os.getpid()} ")
+
+
+def test_sibling_workers_cannot_release_each_others_reclaimed_slot(tmp_path):
+    script = r"""
+set -euo pipefail
+source "$1"
+(
+  slot="$(acquire_claude_slot)"
+  trap 'release_claude_slot "$slot"' EXIT
+  printf '%s 1 %s\n' "$$" "${slot%%:*}" >"$2"
+  touch "$3/ready"
+  while [[ ! -e "$3/reclaimed" ]]; do sleep 0.02; done
+) &
+first=$!
+while [[ ! -e "$3/ready" ]]; do sleep 0.02; done
+second="$(acquire_claude_slot)"
+touch "$3/reclaimed"
+wait "$first"
+[[ -f "$2" ]]
+release_claude_slot "$second"
+[[ ! -e "$2" ]]
+"""
+    subprocess.run(
+        ["bash", "-c", script, "bash", LIB, _slot_file(tmp_path, 1), tmp_path],
+        env=_env(tmp_path, pool_size=1, poll=0.02),
+        timeout=5,
+        check=True,
+    )
+
+
+def test_interrupted_finder_does_not_release_reclaimed_slot(tmp_path):
+    env = _env(tmp_path, pool_size=1)
+    finish = tmp_path / "finish-old-finder"
+    slot = _slot_file(tmp_path, 1)
+    review = r"""
+set -euo pipefail
+source "$1"
+trap 'exit 130' INT
+run_agent() {
+  printf 'working\n'
+  while [[ ! -f "$3" ]]; do sleep 0.05; done
+}
+rc=0
+( run_role_agents 5 lens "$2" raw definition claude model ) || rc=$?
+exit "$rc"
+"""
+    with subprocess.Popen(
+        ["bash", "-c", review, "bash", str(LIB), str(finish)],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+    ) as original:
+        try:
+            assert select.select([original.stdout], [], [], 5)[0]
+            assert original.stdout.readline() == b"working\n"
+            os.killpg(original.pid, signal.SIGINT)
+            assert original.wait(timeout=5) == 130
+            with subprocess.Popen(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; acquire_claude_slot; read -r finish',
+                    "bash",
+                    str(LIB),
+                ],
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            ) as rerun:
+                try:
+                    assert select.select([rerun.stdout], [], [], 5)[0]
+                    assert rerun.stdout.readline().decode().strip().partition(":")[2] == str(slot)
+                    finish.touch()
+                    original.communicate(timeout=5)
+                    assert slot.read_text().startswith(f"{rerun.pid} ")
+                finally:
+                    rerun.communicate(b"done\n", timeout=5)
+        finally:
+            finish.touch()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(original.pid, signal.SIGTERM)
+
+
 def test_no_label_emits_no_log_line(tmp_path: Path):
     result = _acquire(tmp_path, pool_size=3)
     assert result[1] == 0
     assert result == (str(_slot_file(tmp_path, 1)), 0)
 
 
-def test_label_logs_the_claimed_slot_and_pool_size(tmp_path: Path):
+def test_label_logs_the_claim_and_pool_size(tmp_path: Path):
     # Dogfood follow-up: lens completion times varied 35-519s with no way to
     # tell whether a slow one was genuine complexity or slot contention. This
-    # is the split: which slot, and how long the wait was.
+    # is the split: the claim against the pool, and how long the wait was.
     result = _acquire_with_label(tmp_path, "perf lens", pool_size=3)
     assert result.returncode == 0
-    assert result.stdout.strip() == str(_slot_file(tmp_path, 1))
-    assert "perf lens: acquired slot 1/3" in result.stderr
+    assert result.stdout.strip().partition(":")[2] == str(_slot_file(tmp_path, 1))
+    assert "perf lens: acquired 1 of 3 slots" in result.stderr
 
 
 def test_label_omits_wait_suffix_on_immediate_acquire(tmp_path: Path):
@@ -210,7 +310,7 @@ def test_label_omits_wait_suffix_when_the_clock_ticks_over_mid_acquire(tmp_path:
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    assert "acquired slot 1/3" in result.stderr
+    assert "acquired 1 of 3 slots" in result.stderr
     assert "waited" not in result.stderr, result.stderr
 
 
@@ -229,7 +329,7 @@ def test_label_reports_wait_time_when_it_actually_waited(tmp_path: Path):
     result = _acquire_with_label(tmp_path, "tests lens", pool_size=1, poll=0.5, timeout=10)
     t.join()
     assert result.returncode == 0
-    assert "tests lens: acquired slot 1/1 (waited" in result.stderr
+    assert "tests lens: acquired 1 of 1 slots (waited" in result.stderr
 
 
 def test_pool_never_exceeds_its_size_under_real_concurrency(tmp_path: Path):
@@ -310,119 +410,3 @@ def test_acquire_with_zero_pool_size_still_acquires(tmp_path: Path):
     out, rc = _acquire(tmp_path, pool_size=0)
     assert rc == 0
     assert out.startswith(str(tmp_path))
-
-
-# --- acquire_claude_slots: all-or-nothing multi-slot acquire (#299) ---
-
-
-def _acquire_slots(state_dir: Path, count: int, *, timeout=10, **kwargs) -> tuple[str, int]:
-    result = subprocess.run(
-        ["bash", "-c", f"source {LIB}; acquire_claude_slots {count}"],
-        capture_output=True,
-        text=True,
-        env=_env(state_dir, **kwargs),
-        timeout=timeout,
-    )
-    return result.stdout.strip(), result.returncode
-
-
-def test_acquire_slots_claims_the_requested_count(tmp_path: Path):
-    out, rc = _acquire_slots(tmp_path, 2, pool_size=3)
-    assert rc == 0
-    paths = out.splitlines()
-    assert len(paths) == 2
-    for p in paths:
-        assert Path(p).exists()
-
-
-def test_acquire_slots_clamps_to_pool_size(tmp_path: Path):
-    # A request above the pool must not wait forever on slots that cannot
-    # exist; it charges the whole pool instead.
-    out, rc = _acquire_slots(tmp_path, 5, pool_size=2)
-    assert rc == 0
-    assert len(out.splitlines()) == 2
-
-
-def test_acquire_slots_releases_a_partial_claim_while_waiting(tmp_path: Path):
-    # The deadlock guard: blocked on a full claim, the acquirer must hold
-    # nothing, so another process can still make progress on the free slot.
-    # Hold slot 1 under a live pid, then start a 2-of-2 acquire with a long
-    # retry sleep; during that sleep a singular acquire must win slot 2.
-    hold = subprocess.run(
-        ["bash", "-c", f"source {LIB}; _try_claim_slot 1"],
-        capture_output=True,
-        text=True,
-        env=_env(tmp_path, pool_size=2),
-        timeout=10,
-    )
-    assert hold.returncode == 0
-    # Keep the holder "alive": rewrite the lock with this test process's pid.
-    Path(hold.stdout.strip()).write_text(f"{os.getpid()} {int(time.time())}\n")
-
-    blocked = subprocess.Popen(
-        ["bash", "-c", f"source {LIB}; acquire_claude_slots 2"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=_env(tmp_path, pool_size=2, poll=30),
-    )
-    try:
-        time.sleep(2)  # past the first failed claim round, into the retry sleep
-        out, rc = _acquire(tmp_path, pool_size=2, poll=1, timeout=8)
-        assert rc == 0, (
-            "singular acquire starved: the blocked multi-acquire is holding a partial claim"
-        )
-        assert out
-    finally:
-        blocked.kill()
-        blocked.wait(timeout=10)
-
-
-def test_acquire_slots_succeeds_once_contention_clears(tmp_path: Path):
-    held, rc = _try_claim(tmp_path, 1, pool_size=2)
-    assert rc == 0
-    Path(held).write_text(f"{os.getpid()} {int(time.time())}\n")
-
-    waiter = subprocess.Popen(
-        ["bash", "-c", f"source {LIB}; acquire_claude_slots 2"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=_env(tmp_path, pool_size=2, poll=1),
-    )
-    try:
-        time.sleep(1.5)
-        Path(held).unlink()  # release the contended slot
-        out, _ = waiter.communicate(timeout=15)
-        assert waiter.returncode == 0
-        assert len(out.strip().splitlines()) == 2
-    finally:
-        if waiter.poll() is None:
-            waiter.kill()
-            waiter.wait(timeout=10)
-
-
-def test_release_slots_removes_every_lock(tmp_path: Path):
-    out, rc = _acquire_slots(tmp_path, 2, pool_size=3)
-    assert rc == 0
-    release = subprocess.run(
-        ["bash", "-c", f'source {LIB}; release_claude_slots "$1"', "_", out],
-        capture_output=True,
-        text=True,
-        env=_env(tmp_path),
-        timeout=10,
-    )
-    assert release.returncode == 0
-    for p in out.splitlines():
-        assert not Path(p).exists()
-
-
-def test_release_slots_empty_argument_is_a_noop(tmp_path: Path):
-    release = subprocess.run(
-        ["bash", "-c", f"source {LIB}; release_claude_slots ''"],
-        capture_output=True,
-        text=True,
-        env=_env(tmp_path),
-        timeout=10,
-    )
-    assert release.returncode == 0

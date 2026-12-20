@@ -27,14 +27,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_paths import parse_diff_path  # noqa: E402
+from diff_paths import metadata_changed_paths, parse_diff_path  # noqa: E402
 
-HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+SVG_PATH_DATA_RE = re.compile(
+    r"(?P<prefix><path\b[^>]*?\s+d\s*=\s*)(?P<quote>['\"])(?P<data>.*?)(?P=quote)",
+    re.IGNORECASE,
+)
+SVG_PATH_DATA_CHARS_RE = re.compile(r"[MmZzLlHhVvCcSsQqTtAaEe0-9+.,\s-]+\Z")
+SVG_PATH_DATA_MIN_LENGTH = 120
 
-# Combos reserved for surfacing system issues out-of-band, never posted as
-# review comments. Per ADR 0002 + ADR 0005. `pre_existing` + `intent` joins
-# them because an intent finding compares this PR's description against this
-# PR's diff, so neither side of it can pre-date the change under review.
 FORBIDDEN_COMBOS: frozenset[tuple[str, str]] = frozenset(
     {("important", "polish"), ("pre_existing", "intent")}
 )
@@ -46,6 +48,9 @@ class _DiffLine:
     new_lineno: int | None = None  # new-file line number for an added/context line
     new_path: str | None = None  # new path, set on the `+++ b/` header
     hunk: tuple[int, int] | None = None  # (start, count), set on a `@@` header
+    omitted_prefix: bool = False
+    removed_lineno: int | None = None
+    old_path: str | None = None
 
 
 def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
@@ -56,12 +61,14 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
     line-numbered input). Added and context lines carry a `new_lineno`; deleted
     lines and all headers do not, so a `+++` header is never read as an added
     line."""
-    current_path: str | None = None
     new_lineno: int | None = None
+    old_lineno: int | None = None
+    has_header = False
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            current_path = None
             new_lineno = None
+            old_lineno = None
+            has_header = False
             yield _DiffLine(line)
             continue
         # The new path comes off the `+++ b/` header, which precedes the file's
@@ -69,11 +76,12 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
         # line can itself read `+++ b/…`; the header-zone gate tells them apart.
         if new_lineno is None:
             new_path = parse_diff_path(line, "b/")
-            if new_path is not None:
-                current_path = new_path
-                yield _DiffLine(line, new_path=current_path)
+            old_path = parse_diff_path(line, "a/")
+            if new_path is not None or old_path is not None:
+                has_header = True
+                yield _DiffLine(line, new_path=new_path, old_path=old_path)
                 continue
-        if current_path is None:
+        if not has_header:
             yield _DiffLine(line)
             continue
         m = HUNK_RE.match(line)
@@ -81,29 +89,62 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
             start = int(m.group("start"))
             count = int(m.group("count")) if m.group("count") else 1
             new_lineno = start
-            yield _DiffLine(line, hunk=(start, count))
+            old_lineno = int(m.group("old_start"))
+            yield _DiffLine(line, hunk=(start, count), omitted_prefix=start > 1 or old_lineno > 1)
             continue
         if new_lineno is not None and line.startswith(("+", " ")):
             yield _DiffLine(line, new_lineno=new_lineno)
             new_lineno += 1
+            if old_lineno is not None and line.startswith(" "):
+                old_lineno += 1
+        elif old_lineno is not None and line.startswith("-"):
+            yield _DiffLine(line, removed_lineno=old_lineno)
+            old_lineno += 1
         else:
             yield _DiffLine(line)
+
+
+def change_positions(text: str) -> Iterator[tuple[str, float]]:
+    """Yield added lines and gaps left by removals in the new file."""
+    path = None
+    for line in _iter_diff_lines(text):
+        if line.raw.startswith("diff --git "):
+            path = None
+        elif line.new_path is not None:
+            path = line.new_path
+        elif path is None:
+            continue
+        elif line.hunk is not None:
+            start, count = line.hunk
+            previous = start - 1 if count else start
+        elif line.new_lineno is not None:
+            previous = line.new_lineno
+            if line.raw.startswith("+"):
+                yield path, previous
+        elif line.removed_lineno is not None:
+            # Only a definition spanning both sides of a deletion owns that gap.
+            yield path, previous + 0.5
 
 
 @dataclass
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
-    # Per path, the new-side lines as (new_line_number, text) with the diff
-    # marker stripped. Added and context lines are indexed (both are anchorable
-    # new-file lines); deleted lines have no new-side number. Used by content
-    # anchoring (ADR 0018) to match a finding's `quote` to its true line.
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
+    changed_lines: set[tuple[str, str, int]] = field(default_factory=set)
+    metadata_paths: set[str] = field(default_factory=set)
 
     @classmethod
     def parse(cls, text: str) -> "Diff":
-        d = cls()
+        d = cls(metadata_paths=metadata_changed_paths(text))
         current_path: str | None = None
+        old_path: str | None = None
         for dl in _iter_diff_lines(text):
+            if dl.raw.startswith("diff --git "):
+                current_path = old_path = None
+            if dl.old_path is not None:
+                old_path = dl.old_path
+            if dl.removed_lineno is not None and old_path is not None:
+                d.changed_lines.add((old_path, "old", dl.removed_lineno))
             if dl.new_path is not None:
                 current_path = dl.new_path
                 d.hunks.setdefault(current_path, [])
@@ -116,6 +157,8 @@ class Diff:
                     d.hunks[current_path].append((start, start + count - 1))
             elif dl.new_lineno is not None:
                 d.lines[current_path].append((dl.new_lineno, dl.raw[1:]))
+                if dl.raw.startswith("+"):
+                    d.changed_lines.add((current_path, "new", dl.new_lineno))
         return d
 
     def match_quote(self, path: str, quote: str) -> list[int]:
@@ -144,19 +187,48 @@ class Diff:
 LINE_NUM_SEP = "│"  # U+2502, distinct from a `|` inside code
 
 
-def numbered_diff(text: str) -> str:
+def _elide_svg_path_data(line: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        data = match.group("data")
+        if len(data) < SVG_PATH_DATA_MIN_LENGTH or not SVG_PATH_DATA_CHARS_RE.fullmatch(data):
+            return match.group(0)
+        prefix = match.group("prefix")
+        quote = match.group("quote")
+        return f"{prefix}{quote}[… {len(data)} chars …]{quote}"
+
+    return SVG_PATH_DATA_RE.sub(replace, line)
+
+
+def numbered_diff(text: str, *, include_removed: bool = False) -> str:
     """Prefix each new-side line with its new-file line number (ADR 0018, layer A).
 
     The agent reads `line` off the leading number instead of counting hunk lines.
-    Only new-side lines (added and context) are numbered; deleted lines and all
-    headers have no number, so the `+++` header is never read as an added line.
-    The number is right-aligned to the widest in the diff."""
-    lines = list(_iter_diff_lines(text))
-    width = max((len(str(dl.new_lineno)) for dl in lines if dl.new_lineno is not None), default=1)
+    Added and context lines always use new-file numbers. With include_removed,
+    removed lines use old-file numbers. Headers are never numbered."""
+    lines = []
+    compact_svg = False
+    for dl in _iter_diff_lines(text):
+        if dl.raw.startswith("diff --git "):
+            compact_svg = False
+        if path := dl.new_path or dl.old_path:
+            compact_svg = path.lower().endswith(".svg")
+        # A gap in the diff can hide the opening tag of a script.
+        if compact_svg and (
+            dl.omitted_prefix
+            or re.search(r"<(?:[\w.-]+:)?script\b|<!\[CDATA\[", dl.raw, re.IGNORECASE)
+        ):
+            compact_svg = False
+        number = (
+            dl.removed_lineno
+            if include_removed and dl.removed_lineno is not None
+            else dl.new_lineno
+        )
+        raw = _elide_svg_path_data(dl.raw) if compact_svg else dl.raw
+        lines.append((number, raw))
+    width = max((len(str(number)) for number, _ in lines if number is not None), default=1)
     return "".join(
-        f"{('' if dl.new_lineno is None else str(dl.new_lineno)).rjust(width)}"
-        f"{LINE_NUM_SEP}{dl.raw}\n"
-        for dl in lines
+        f"{('' if number is None else str(number)).rjust(width)}{LINE_NUM_SEP}{line}\n"
+        for number, line in lines
     )
 
 
@@ -172,10 +244,7 @@ def drop_forbidden_combos(findings: list[dict]) -> tuple[list[dict], int]:
     return kept, dropped
 
 
-# The three surfaces a finding can land on, in descending order of what the
-# anchor evidence justifies (ADR 0040): an inline comment on a verified line, a
-# file-level comment when the PR touches the file but no line verified, and the
-# review body when the PR never touched the file, where GitHub accepts no comment.
+# GitHub accepts no file comment on an untouched file; use the review body.
 INLINE = "inline"
 FILE_LEVEL = "file"
 BODY = "body"
@@ -207,9 +276,15 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
 
     Returns `(surface, finding)`. On INLINE the finding comes back with its
     `line`/`end_line` corrected to the quoted location; on FILE_LEVEL and BODY it
-    comes back untouched, since neither surface reads a line. Never anchors inline
+    comes back untouched, since neither surface needs a verified anchor. Never anchors inline
     on a guess, and never invents a line for the file-level comment either.
     """
+    if (
+        finding.get("finder") == "intent"
+        and finding.get("type") == "intent"
+        and finding.get("description_only") is True
+    ):
+        return BODY, finding
     path = finding.get("path", "")
     line = finding.get("line", 0)
     end_line = finding.get("end_line")
@@ -226,9 +301,6 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
         if len(matches) > 1 and line in matches:
             return _anchor_at(finding, diff, path, line, line, end_line)
         return _demote(finding, diff, path)
-    # No quote: a region-level finding (file-level, an absence, a block) with no
-    # single line to verify. The emitted line was read off the leading number,
-    # not counted, so fall back to the range check on it (ADR 0018).
     if diff.is_anchored(path, line, end_line):
         return INLINE, finding
     return _demote(finding, diff, path)

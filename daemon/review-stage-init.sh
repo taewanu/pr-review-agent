@@ -1,0 +1,356 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154
+
+KEEP_SCRATCH=0
+DRY_RUN=0
+LAST_SHA=""
+AT_SHA=""
+APP_ID=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --keep-scratch)
+      KEEP_SCRATCH=1
+      shift
+      ;;
+    --app-id)
+      if [[ $# -lt 2 ]]; then
+        log_err "--app-id requires a value"
+        exit 1
+      fi
+      APP_ID="$2"
+      shift 2
+      ;;
+    --at-sha)
+      # Pin code, not the live PR description, which can bias recall measurement.
+      # Force dry-run: old commit findings can mis-anchor on the live PR.
+      if [[ $# -lt 2 ]]; then
+        log_err "--at-sha requires a value"
+        exit 1
+      fi
+      # GitHub's SHA fetch needs a full object ID.
+      if [[ ! "$2" =~ ^[0-9a-f]{40}$ ]]; then
+        log_err "--at-sha needs a full 40-character sha, got '$2'"
+        exit 1
+      fi
+      AT_SHA="$2"
+      DRY_RUN=1
+      KEEP_SCRATCH=1
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      if [[ "${PR_REVIEW_FROM_POLL:-0}" != 1 ]]; then
+        KEEP_SCRATCH=1
+      fi
+      shift
+      ;;
+    --last-sha)
+      if [[ $# -lt 2 ]]; then
+        log_err "--last-sha requires a value"
+        exit 1
+      fi
+      LAST_SHA="$2"
+      shift 2
+      ;;
+    -*)
+      log_err "unknown flag: $1"
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [[ $# -ne 1 ]]; then
+  if (($# == 0)); then
+    log_err 'missing PR URL'
+  else
+    printf -v extra_args ' %q' "${@:2}"
+    log_err "$(($# - 1)) extra argument(s) after the PR URL:$extra_args"
+  fi
+  log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--at-sha <sha>] [--last-sha <sha>] <pr-url>"
+  printf 'Example: bash daemon/review-pr.sh https://github.com/taewanu/pr-review-agent/pull/374\n' >&2
+  exit 1
+fi
+
+PR_URL="$1"
+
+if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
+  log_err "invalid PR URL: $PR_URL"
+  exit 1
+fi
+BASE_OWNER="${BASH_REMATCH[1]}"
+BASE_REPO="${BASH_REMATCH[2]}"
+PR_NUMBER="${BASH_REMATCH[3]}"
+_LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
+_LOG_UI_RUN="$$"
+ui_event review-start --message "$PR_URL"
+trap 'ui_event review-end --code "$?"' EXIT
+ui_event phase-start --name preflight --message "Checking review CLI and GitHub App access"
+
+ask_to_setup_review_model() {
+  local answer
+  if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 ]] ||
+    [[ ! -t 0 || ! -t 1 || ! -t 2 ]]; then
+    return 1
+  fi
+  printf '%s [y/N] ' "$1" >&2
+  IFS= read -r -t "${PR_REVIEW_ANSWER_TIMEOUT_SECONDS:-120}" answer || return 1
+  [[ "$answer" == [Yy] || "$answer" == [Yy][Ee][Ss] ]]
+}
+
+run_review_model_setup() {
+  local key overrides=()
+  for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
+    [[ -z "$(printenv "$key" || true)" ]] || overrides+=("$key")
+  done
+  unset REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS
+  bash "$SCRIPT_DIR/../bin/setup-model.sh" || return $?
+  if [[ -n "${overrides[*]:-}" ]]; then
+    printf 'This review uses the saved settings. For future reviews, run unset %s in your shell; exported settings override .env.\n' \
+      "${overrides[*]}" >&2
+  fi
+}
+
+offer_initial_review_setup() {
+  [[ -z "$(resolve_tunable REVIEW_HARNESS "$SCRIPT_DIR/../.env")" ]] || return 0
+  ask_to_setup_review_model 'No review CLI configured. Pick a review CLI and model now instead of using Claude?' ||
+    return 0
+  run_review_model_setup
+}
+
+offer_initial_review_setup
+REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
+REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
+REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
+log_info "harness: ${REVIEW_HARNESS}"
+
+require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
+require_review_harness "$REVIEW_HARNESS" || exit 1
+# The App key substitutes for gh auth login; the App ID is resolved for the base repo.
+require_app_key || exit 1
+
+log_set_pr_context "$BASE_REPO" "$PR_NUMBER"
+
+HEAD_OID=""
+
+STATUS_COMMENT_ID=""
+
+STATUS_TRAIL_PRIOR=""
+
+STATUS_DONE=0
+
+LAST_FAILURE_CATEGORY=""
+
+STATUS_PAUSE_UNTIL=""
+
+CHECK_RUN_ID=""
+CHECK_RUN_CONCLUDED=0
+
+LOCK_FILE=""
+CODE_DIR=""
+INTENT_DIR=""
+INTENT_FILE=""
+
+# Read only reserved cost files before cleanup deletes scratch.
+log_total_review_cost() {
+  [[ -n "${SCRATCH:-}" ]] || return 0
+  # Without a cost sidecar the ledger records unknown, not $0.
+  local total_cost="" cost_file
+  while IFS= read -r cost_file; do
+    total_cost="$(awk -v a="${total_cost:-0}" -v b="$(cat "$cost_file")" 'BEGIN { printf "%.3f", a + b }')"
+  done < <(find "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} -maxdepth 1 -name ".pr-review-*.cost" -type f)
+  if [[ -n "$total_cost" ]]; then
+    log_info "total review cost: \$${total_cost}"
+  fi
+  # Exclude dry-run attempts so eval repetitions don't skew production routing metrics.
+  if [[ -n "${ROUTE_VERDICT:-}" && $DRY_RUN -eq 0 ]]; then
+    record_route_observation "$PR_URL" "$HEAD_OID" "$ROUTE_VERDICT" "$total_cost"
+  fi
+}
+
+cleanup() {
+  release_pr_lock "${LOCK_FILE:-}"
+  if [[ -n "${CODE_DIR:-}" ]]; then
+    if [[ $KEEP_SCRATCH -eq 1 && -d "$SCRATCH" ]]; then
+      local artifact
+      for artifact in "$CODE_DIR"/.pr-review-*; do
+        [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
+      done
+    fi
+    rm -rf "$CODE_DIR"
+  fi
+  if [[ -n "$INTENT_DIR" ]]; then
+    rm -rf "$INTENT_DIR"
+  fi
+  if [[ $KEEP_SCRATCH -eq 0 && -n "${SCRATCH:-}" ]]; then
+    rm -rf "$(dirname "$SCRATCH")"
+  fi
+}
+
+# An in-progress check can block merging; daemon failure isn't a PR verdict.
+conclude_check_incomplete() {
+  [[ -n "${CHECK_RUN_ID:-}" ]] || return 0
+  [[ "${CHECK_RUN_CONCLUDED:-0}" -eq 0 ]] || return 0
+  log_info "review did not complete; concluding check run ${CHECK_RUN_ID} as neutral"
+  complete_check_run "$BASE_OWNER" "$BASE_REPO" "$CHECK_RUN_ID" neutral \
+    "Review did not complete" \
+    "No verdict was reached, so this run does not gate the merge. The daemon reviews this commit again on a later polling cycle; the status comment carries why this one stopped."
+  CHECK_RUN_CONCLUDED=1
+  return 0
+}
+
+flip_status_failed() {
+  local rc="$1"
+  [[ "$rc" -ne 0 ]] || return 0
+  log_total_review_cost
+  [[ "${STATUS_DONE:-0}" -eq 0 ]] || return 0
+  [[ -n "${STATUS_COMMENT_ID:-}" ]] || return 0
+  local reason failed_head failed_block failed_body
+  reason="$(status_failure_reason "${LAST_FAILURE_CATEGORY:-unknown}" || true)"
+  if [[ -n "${STATUS_PAUSE_UNTIL:-}" ]]; then
+    failed_head="⚠️ Review paused for $(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID"), retrying after $(format_clock_time "$STATUS_PAUSE_UNTIL")"
+  else
+    failed_head="⚠️ Review failed for $(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID"), will retry next cycle"
+  fi
+  failed_block=""
+  [[ -n "$reason" ]] && failed_block="> ${reason}"
+  failed_body="$(render_status_comment \
+    "$failed_head" "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "$failed_block" "$STATUS_TRAIL_PRIOR" "" \
+    "${PRA_BOT_LOGIN_GQL:-}")"
+  edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$failed_body"
+  log_info "status comment flipped to failed (${LAST_FAILURE_CATEGORY:-unknown})"
+  return 0
+}
+
+# Close the check before watchdog escalation; release the lock only after cleanup.
+on_exit() {
+  conclude_check_incomplete
+  flip_status_failed "$1"
+  if [[ "$1" -ne 0 && -n "${FAILED_FINDER_RAWS[0]:-}" && $DRY_RUN -eq 1 && $KEEP_SCRATCH -eq 0 ]]; then
+    save_dry_run_result --failed-run || log_info "could not save failed dry-run diagnostics"
+  fi
+  ui_event review-end --code "$1"
+  cleanup
+  if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 ]]; then
+    offer_review_model_retry
+  fi
+}
+
+# Parse the `file_level_failed=<n>` count; a missing count means none failed.
+extract_file_level_failed() {
+  local stderr_path="$1"
+  local n
+  n="$(grep -m1 '^file_level_failed=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n" || printf '0'
+}
+
+extract_truncated_count() {
+  local stderr_path="$1"
+  local n
+  n="$(grep -m1 '^truncated_count=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  [[ -n "$n" ]] && printf '%s' "$n" || printf '0'
+}
+
+# resolution: best-effort because the review has already landed.
+resolution() {
+  local threads_file candidates_file retry_file notes_file notes_jsonl finding_file judge_raw
+  threads_file="$SCRATCH/.pr-review-threads.json"
+  candidates_file="$SCRATCH/.pr-review-candidates.json"
+  retry_file="$SCRATCH/.pr-review-retry.json"
+  notes_file="$SCRATCH/.pr-review-stamps.json"
+  notes_jsonl="$SCRATCH/.pr-review-stamps.jsonl"
+
+  if ! fetch_open_review_threads "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" >"$threads_file"; then
+    log_info "reviewThreads query failed; skipping resolution"
+    return 0
+  fi
+
+  if ! python3 "$SCRIPT_DIR/resolve_threads.py" select-retry \
+    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" >"$retry_file"; then
+    printf '[]' >"$retry_file"
+  fi
+
+  # A fix may land off the flagged line; use the base diff if a rebase invalidates incremental coordinates.
+  local untouched_cap="${RESOLVE_UNTOUCHED_CAP:-5}"
+  local touched_cap="${RESOLVE_TOUCHED_CAP:-10}"
+  local select_args=(--threads "$threads_file" --diff "$DIFF_FILE" --operator "$PRA_BOT_LOGIN_GQL"
+    --untouched-cap "$untouched_cap" --touched-cap "$touched_cap")
+  if [[ $diff_scoped -eq 0 ]]; then
+    select_args+=(--all-open)
+  fi
+  if ! python3 "$SCRIPT_DIR/resolve_threads.py" select "${select_args[@]}" >"$candidates_file"; then
+    log_info "candidate selection failed; skipping judgment"
+    printf '[]' >"$candidates_file"
+  fi
+
+  : >"$notes_jsonl"
+  local n
+  n="$(jq 'length' "$candidates_file")"
+  if [[ "$n" -gt 0 ]]; then
+    log_info "judging ${n} candidate thread(s) for commit-driven resolution"
+    local fix_check_timeout="${FIX_CHECK_AGENT_TIMEOUT:-180}"
+    local i tid loc verdict fixed rationale rc judge_prompt
+    for ((i = 0; i < n; i++)); do
+      tid="$(jq -r ".[$i].thread_id" "$candidates_file")"
+      loc="$(jq -r ".[$i] | .path + (if .line == null then \"\" else \":\" + (.line | tostring) end)" \
+        "$candidates_file")"
+      finding_file="$SCRATCH/.pr-review-finding-${i}.json"
+      jq ".[$i] | {path, line, finding_body}" "$candidates_file" >"$finding_file"
+
+      judge_raw="$SCRATCH/.pr-review-judge-${i}.txt"
+      judge_prompt="$SCRATCH/.pr-review-judge-prompt-${i}.txt"
+      {
+        printf 'Judge this Finding per your instructions and emit the verdict JSON.\n'
+        printf 'The PR under review: %s\n' "$PR_URL"
+        printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
+      } >"$judge_prompt"
+      rc=0
+      (
+        slot="$(acquire_claude_slot judge-fix)"
+        cd "$SCRATCH"
+        inner_rc=0
+        run_agent read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
+          judge-fix review-agent-fix-check ||
+          inner_rc=$?
+        release_claude_slot "$slot"
+        exit "$inner_rc"
+      ) || rc=$?
+      if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
+      if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
+        log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"
+        continue
+      fi
+
+      verdict="$(python3 "$SCRIPT_DIR/resolve_threads.py" parse-verdict "$judge_raw")"
+      fixed="$(jq -r '.fixed' <<<"$verdict")"
+      rationale="$(jq -r '.rationale' <<<"$verdict")"
+      if [[ "$fixed" == "true" ]]; then
+        log_info "fix detected ${loc} (${tid}): ${rationale}"
+        jq -c --argjson i "$i" --arg rationale "$rationale" \
+          '.[$i] | {thread_id, comment_id, path, line, head_line, head_start_line, finding_body, rationale: $rationale}' \
+          "$candidates_file" >>"$notes_jsonl"
+      else
+        log_info "left open ${loc} (${tid}): ${rationale}"
+      fi
+    done
+  fi
+  jq -sc '.' "$notes_jsonl" >"$notes_file" 2>/dev/null || printf '[]' >"$notes_file"
+
+  local notes_n retry_n
+  notes_n="$(jq 'length' "$notes_file")"
+  retry_n="$(jq 'length' "$retry_file")"
+  if [[ "$notes_n" -eq 0 && "$retry_n" -eq 0 ]]; then
+    log_info "nothing to resolve (no fixed findings, no retries)"
+    return 0
+  fi
+
+  log_info "stamping ${notes_n} resolved finding(s), retrying ${retry_n} resolve(s)"
+  run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
+    python3 "$SCRIPT_DIR/resolve_threads.py" act \
+    --notes "$notes_file" --retry "$retry_file" \
+    --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID" ||
+    log_info "resolution stamping failed (non-fatal)"
+  return 0
+}

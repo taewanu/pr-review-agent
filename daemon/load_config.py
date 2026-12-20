@@ -25,8 +25,6 @@ MAX_PARALLEL_CEILING = 16
 
 
 class ConfigError(Exception):
-    """Categorised config-load failure for ADR 0005 routing."""
-
     def __init__(self, category: str, message: str) -> None:
         self.category = category
         super().__init__(message)
@@ -80,8 +78,6 @@ class DaemonConfig(BaseModel):
     @field_validator("github_app_id")
     @classmethod
     def _check_app_id(cls, v: str) -> str:
-        # Numeric because GitHub App ids are integers; a non-digit value is a
-        # typo the boot check catches instead of a failed JWT mint later.
         if not v.strip().isdigit():
             raise ValueError(f"GITHUB_APP_ID must be a numeric App id (got {v!r})")
         return v.strip()
@@ -126,9 +122,6 @@ def load(checkout_root: Path) -> DaemonConfig:
         )
     env = parse_env(env_path.read_text())
 
-    # The .pr-review.yaml layer was parsed but never read, and #199 removed it.
-    # A leftover file must not fail the load, but ignoring it silently would
-    # recreate the original defect (editing it looks like it works), so say so.
     if (checkout_root / ".pr-review.yaml").exists():
         print(
             "load_config: ignoring .pr-review.yaml — its keys were never read "

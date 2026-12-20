@@ -6,6 +6,20 @@
 repos:
   - repo: local
     hooks:
+      - id: ui-check
+        name: UI lint and strict types
+        entry: npm run lint
+        language: system
+        files: ^(ui/|eslint\.config\.js|\.prettierrc\.json|tsconfig\.json|package(-lock)?\.json)
+        pass_filenames: false
+
+      - id: ui-types
+        name: UI typecheck
+        entry: npm run typecheck
+        language: system
+        files: ^(ui/.*\.[jt]sx?|tsconfig\.json|package(-lock)?\.json)$
+        pass_filenames: false
+
       - id: ruff-check
         name: ruff check
         entry: ruff check --force-exclude

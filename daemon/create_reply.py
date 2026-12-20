@@ -48,8 +48,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# daemon/ is not a package and this script is run by path, so add its own dir to
-# the import path before importing the shared voice rules (ADR 0010).
+# This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import links  # noqa: E402
 import resolution  # noqa: E402
@@ -57,47 +56,27 @@ import voice  # noqa: E402
 
 REQUIRED = ("in_reply_to_id", "addressed_comment_id", "bucket")
 
-# Classification buckets. fix_claim and question carry a text reply (mode +
-# body, #74); acknowledgment is a reaction-only ack. The per-bucket mode
-# value-set lives in BUCKET_MODES; its first value is the "holds" default the
-# agent gets when it omits `mode` (fix_claim → confirmed #37, question → stands
-# #74). acknowledgment has no mode.
+# An acknowledgment has no text body, so its dedup marker goes on the parent.
 VALID_BUCKETS = ("fix_claim", "question", "acknowledgment")
 BUCKET_MODES = {
     "fix_claim": ("confirmed", "pushback"),
     "question": ("stands", "withdrawn"),
 }
 
-# Verdicts that leave nothing actionable on the thread, so the daemon resolves
-# the GitHub review thread after the reply lands (#75): `confirmed` (the fix
-# landed) and `withdrawn` (the Finding was retracted as a false positive).
-# `pushback` and `stands` keep the Finding live; `acknowledgment` carries no
-# verdict — all three leave the thread open. Resolution is a user-facing GitHub
-# state change, orthogonal to the Reply sentinel (CONTEXT.md "Thread resolution").
 RESOLVE_MODES = ("confirmed", "withdrawn")
 
-# Resolution-stamp rationale per resolving Verdict (ADR 0019). A reply-driven
-# resolution names no commit (unlike the commit-driven stamp), so the rationale
-# records who and why: a confirmed fix vs a retracted false positive. Hard-coded and
-# clean, so unlike the agent's commit-driven rationale it needs no voice gate.
 STAMP_RATIONALE = {
     "confirmed": "confirmed fixed by the author",
     "withdrawn": "withdrawn by the author as a false positive",
 }
 
-# Ack reaction per bucket. GitHub's reaction set is fixed to
-# +1/-1/laugh/confused/heart/hooray/rocket/eyes, so the design note's 🙏 is not
-# postable; +1 is the "noted" marker. fix_claim/question read as "seen".
+# GitHub's fixed reaction set makes +1 the acknowledgment marker.
 BUCKET_REACTION = {
     "fix_claim": "eyes",
     "question": "eyes",
     "acknowledgment": "+1",
 }
 
-# Reply sentinel. `{id}` is the operator reply's comment id, so the next polling
-# cycle's detection (#39) skips that reply. Carried in a body-bearing reply
-# (fix_claim or answered question) or, for an acknowledgment, in the parent
-# Finding's comment body (#79).
 SENTINEL = "<!-- pr-review-agent:reply:{id} -->"
 
 
@@ -130,10 +109,8 @@ def extract_payload(raw: str) -> dict:
     if "replies" not in data or not isinstance(data["replies"], list):
         raise PayloadError("schema-invalid", "reply agent: missing or non-list 'replies' key")
 
-    # Voice violations are collected across all body-bearing replies and raised
-    # once after the loop, so the whole batch fails before any POST (ADR 0010),
-    # symmetric with extract_json.py. Schema errors above still abort eagerly and
-    # take precedence: a malformed payload never reaches the voice gate.
+    # Collect voice errors across the batch before any POST. Invalid schema still
+    # fails before voice validation.
     style_violations: list[str] = []
     for i, r in enumerate(data["replies"]):
         missing = [k for k in REQUIRED if k not in r]
@@ -161,8 +138,6 @@ def extract_payload(raw: str) -> dict:
                     "schema-invalid",
                     f"reply agent: replies[{i}] {bucket} mode {mode!r} not in {valid}",
                 )
-            # Validate under the reply-body artifact rule set (voice._ARTIFACT_RULES,
-            # ADR 0010 §4); its italic lead is why it stays a distinct artifact.
             style_violations += voice.check_artifact(
                 voice.REPLY_BODY, body, label=f"replies[{i}].body"
             )
@@ -308,13 +283,8 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 1
 
-    # Parent Finding bodies keyed by comment id (== a reply's in_reply_to_id),
-    # so a non-claim PATCH appends the sentinel to the captured body with no GET.
-    # thread_ids carries the GraphQL review-thread node id reply-pr.sh joined in
-    # (#75) and finding_node_ids the Finding comment's own node id (#163), both
-    # keyed the same way: a settled verdict resolves its thread and stamps its
-    # Finding via GraphQL. A thread whose ids could not be mapped (degraded
-    # reviewThreads query) is absent here and skips resolution.
+    # Reuse captured bodies for sentinel PATCHes without another GET. If GraphQL
+    # node IDs are missing, acknowledge the reply without resolving the thread.
     finding_bodies: dict[str, str] = {}
     thread_ids: dict[str, str] = {}
     finding_node_ids: dict[str, str] = {}
@@ -378,9 +348,7 @@ def main() -> int:
     patch_ok = 0
     resolve_ok = 0
     stamp_ok = 0
-    # A running copy of each Finding body, so accumulating edits (the resolution
-    # stamp here, the acknowledgment Reply sentinel later) build on each other
-    # instead of clobbering.
+    # Carry forward stamp edits so the later acknowledgment PATCH doesn't clobber them.
     finding_work = dict(finding_bodies)
 
     def do_resolve(reply: dict) -> None:
@@ -426,16 +394,10 @@ def main() -> int:
         else:
             print(f"no thread id for finding {fid}; skipping resolve", file=sys.stderr)
 
-    # --- Post each body-bearing reply detached: one /replies POST per ack, no
-    # review wrapper (#159, ADR 0019). acknowledgments carry no body and post no
-    # text reply, so they sit this loop out and are handled by the reaction +
-    # sentinel loop below.
     for r in replies:
         if not r.get("body"):
             continue
-        # Resolve only after the POST lands (rc == 0): a thread must not collapse
-        # off an ack that never posted. A failed POST logs and the loop continues,
-        # so one bad reply never skips the rest of the burst.
+        # Don't collapse a thread whose acknowledgment POST failed.
         full_body = build_body(r["body"], str(r["addressed_comment_id"]), link_for(args, r))
         rc, err = create_reply(
             args.owner, args.repo, args.number, str(r["in_reply_to_id"]), full_body
@@ -450,11 +412,7 @@ def main() -> int:
                 file=sys.stderr,
             )
 
-    # --- Reactions + bodiless sentinel PATCH: every reply, independent of the
-    # text-reply path above. The reaction is idempotent; an acknowledgment then
-    # embeds the Reply sentinel in its parent Finding once the reaction lands (its
-    # only dedup carrier). finding_work (above) carries any stamp already written, so
-    # a sentinel PATCH builds on it instead of clobbering.
+    # A bodiless acknowledgment relies on its reaction and a dedup sentinel on the parent.
     for r in replies:
         bucket = r["bucket"]
         addressed_id = str(r["addressed_comment_id"])

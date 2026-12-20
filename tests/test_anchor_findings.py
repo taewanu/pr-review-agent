@@ -296,6 +296,92 @@ def test_numbered_diff_numbers_new_side_lines():
     assert "  │@@ -10,5 +10,5 @@ def foo():" in out
 
 
+def test_numbered_diff_elides_only_long_svg_path_geometry():
+    geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
+    diff = (
+        "diff --git a/icon.svg b/icon.svg\n"
+        "--- a/icon.svg\n"
+        "+++ b/icon.svg\n"
+        "@@ -1 +1 @@\n"
+        f'+<path id="outline" d="{geometry}" fill="red"/>\n'
+    )
+
+    rendered = anchor_findings.numbered_diff(diff)
+
+    assert '1│+<path id="outline" d="[… ' in rendered
+    assert ' chars …]" fill="red"/>' in rendered
+    assert geometry not in rendered
+    original = f'<path id="outline" d="{geometry}" fill="red"/>'
+    finding = {"path": "icon.svg", "line": 1, "quote": original, "body": "Wrong fill."}
+    parsed = anchor_findings.Diff.parse(diff)
+    assert _surface(finding, parsed) == anchor_findings.INLINE
+    shortened = rendered.split("1│+")[1].strip()
+    assert _surface(finding | {"quote": shortened}, parsed) == anchor_findings.FILE_LEVEL
+
+
+def test_numbered_diff_preserves_non_geometry_and_non_svg_content():
+    geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
+    svg = (
+        "diff --git a/icon.svg b/icon.svg\n"
+        "--- a/icon.svg\n"
+        "+++ b/icon.svg\n"
+        "@@ -1,2 +1,2 @@\n"
+        f'+<script>const template = `<path d="{geometry}">`;</script>\n'
+        '+<path d="url(#shape)"/>\n'
+    )
+    text = (
+        "diff --git a/path.txt b/path.txt\n"
+        "--- a/path.txt\n"
+        "+++ b/path.txt\n"
+        "@@ -1 +1 @@\n"
+        f'+<path d="{geometry}"/>\n'
+    )
+
+    rendered = anchor_findings.numbered_diff(svg + text)
+
+    assert f'<script>const template = `<path d="{geometry}">`;</script>' in rendered
+    assert '<path d="url(#shape)"/>' in rendered
+    assert f'1│+<path d="{geometry}"/>' in rendered
+
+
+def test_numbered_diff_keeps_svg_templates_in_scripts_and_partial_hunks():
+    geometry = "M0 0" + "L1 2" * 35
+    template = f'+const template = `<path d="{geometry}"/>`;\n'
+    header = "diff --git a/icon.svg b/icon.svg\n--- a/icon.svg\n+++ b/icon.svg\n"
+    diff = (
+        header
+        + "@@ -0,0 +1,3 @@\n+<script>\n"
+        + template
+        + "+</script>\n"
+        + header
+        + "@@ -9,0 +10 @@\n"
+        + template
+        + header
+        + "@@ -0,0 +1 @@\n"
+        + f'+<path d="{geometry}"/>\n'
+    )
+    rendered = anchor_findings.numbered_diff(diff)
+    assert rendered.count(template) == 2
+    assert rendered.count(" chars …]") == 1
+
+
+def test_numbered_diff_preserves_similar_attribute_names_and_single_quotes():
+    geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
+    diff = (
+        "diff --git a/icon.svg b/icon.svg\n"
+        "--- a/icon.svg\n"
+        "+++ b/icon.svg\n"
+        "@@ -1 +1 @@\n"
+        f'+<path data-d="{geometry}" id="d=value" d=\'{geometry}\'/>\n'
+    )
+
+    rendered = anchor_findings.numbered_diff(diff)
+
+    assert f'data-d="{geometry}"' in rendered
+    assert 'id="d=value"' in rendered
+    assert "d='[… " in rendered
+
+
 # ---------- Diff.is_anchored ----------
 
 
@@ -341,7 +427,7 @@ def test_anchored_range_within_single_hunk():
 
 def test_anchored_range_spanning_two_hunks():
     d = _hunks_fixture()
-    # 12 in first hunk, 51 in second hunk — different hunks
+    # A range must stay within one hunk.
     assert not d.is_anchored("src/foo.py", 12, end_line=51)
 
 

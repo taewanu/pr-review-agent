@@ -45,8 +45,13 @@ def _setup(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     state = tmp_path / "state"
     for d in (daemon, bindir, state):
         d.mkdir(parents=True)
-    for name in ("poll.sh", "lib.sh", "load_config.py"):
-        (daemon / name).write_bytes((DAEMON / name).read_bytes())
+    for script in (
+        DAEMON / "poll.sh",
+        DAEMON / "lib.sh",
+        DAEMON / "load_config.py",
+        *DAEMON.glob("lib-*.sh"),
+    ):
+        (daemon / script.name).write_bytes(script.read_bytes())
     (tmp_path / ".env").write_text(
         f"REPOS={OWNER_REPO}\nGITHUB_APP_ID=4361858\nOPT_OUT_LABEL=no-ai-review\nMAX_PARALLEL=1\n"
     )

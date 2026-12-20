@@ -79,6 +79,44 @@ def _run_create_review(
     return json.loads(result.stdout)
 
 
+def test_stale_description_findings_share_one_note_instead_of_threads(tmp_path):
+    findings = json.loads((FIXTURE / "anchored.json").read_text())
+    for line, body in [(10, "**Hold only arms on landing.**"), (11, "**Pointer owners differ.**")]:
+        findings.append(
+            {
+                "finder": "intent",
+                "type": "intent",
+                "severity": "nit",
+                "description_only": True,
+                "path": "changed.py",
+                "line": line,
+                "body": body,
+            }
+        )
+    findings.append(
+        {**findings[-1], "description_only": False, "body": "**Code violates intent.**"}
+    )
+    diff = tmp_path / "diff"
+    diff.write_text("--- a/changed.py\n+++ b/changed.py\n@@ -10,2 +10,2 @@\n-old\n+new\n same\n")
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps({"comments": findings}))
+    anchored, file_level, unanchored = [
+        str(tmp_path / name) for name in ("inline.json", "file.json", "body.json")
+    ]
+    split = ["--anchored", anchored, "--file-level", file_level, "--unanchored", unanchored]
+    subprocess.run(
+        ["python3", str(DAEMON / "anchor_findings.py"), "split", str(payload), str(diff), *split],
+        check=True,
+        capture_output=True,
+    )
+    review = _run_create_review(*split)
+    assert review["body"].count("## PR description corrections") == 1
+    for finding in findings[-3:-1]:
+        assert review["body"].count(finding["body"]) == 1
+        assert all(finding["body"] not in comment["body"] for comment in review["comments"])
+    assert any("Code violates intent." in comment["body"] for comment in review["comments"])
+
+
 def test_dry_run_payload_matches_snapshot():
     actual = _run_create_review()
     expected = json.loads((FIXTURE / "expected_payload.json").read_text())
@@ -190,6 +228,8 @@ TOKEN_CACHE_ENV = {"_GH_TOKEN_CACHE_2": "test-token 9999999999"}
 
 def _run_posting(
     gh_fail_match: str = "",
+    *,
+    extra_args: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess, list[str], list[str]]:
     """Run create-review.sh for real against a stubbed `gh`, returning the process,
     one recorded argv line per gh call, and the request body of each.
@@ -247,6 +287,7 @@ def _run_posting(
             "1",
             "--installation-id",
             "2",
+            *extra_args,
         ]
         result = subprocess.run(args, capture_output=True, text=True, env=env)
         calls = log.read_text().splitlines() if log.exists() else []
@@ -282,6 +323,45 @@ def test_file_level_finding_stays_out_of_the_review_body_when_its_comment_lands(
     _, _, payloads = _run_posting()
     review = json.loads(payloads[-1])
     assert "src/api/session.py" not in review["body"]
+
+
+def test_token_usage_posts_only_in_the_review_footer():
+    usage = "Token usage: 1,200 tokens (code: 1,000 · intent: 200)"
+    result, _, payloads = _run_posting(extra_args=("--token-usage", usage))
+    assert result.returncode == 0, result.stderr
+    file_comment, review = map(json.loads, payloads)
+    assert usage not in file_comment["body"]
+    assert all(usage not in comment["body"] for comment in review["comments"])
+    body = review["body"]
+    assert body.index("github.com/apps/") < body.index(usage)
+    assert body.endswith(f"\n\n_{usage}_\n<!-- pr-review-agent:sha:{FIXTURE_HEAD_SHA} -->")
+
+
+def test_token_usage_sums_verifier_batches_and_ignores_unusable_sidecars(tmp_path):
+    for filename, value in {
+        ".pr-review-raw-intent.txt.tokens": "125\n",
+        ".pr-review-raw-risk-check.txt.tokens": "50",
+        ".pr-review-edit-raw-0.txt.tokens": "150",
+        ".pr-review-edit-raw-1.txt.tokens": "100",
+        ".pr-review-edit-raw-2.txt.tokens": "",
+        ".pr-review-raw-security.txt.tokens": "garbage",
+        ".pr-review-raw.txt.tokens": "-1",
+        ".pr-review-judge-0.txt.tokens": "1000",
+    }.items():
+        (tmp_path / filename).write_text(value)
+    (tmp_path / ".pr-review-edit-raw-3.txt.tokens").symlink_to(
+        tmp_path / ".pr-review-judge-0.txt.tokens"
+    )
+
+    result = subprocess.run(
+        ["python3", str(DAEMON / "review_tokens.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == (
+        "Token usage: 425 tokens (intent: 125 · risk-check: 50 · verifier: 250)"
+    )
 
 
 def test_failed_file_level_comment_falls_back_into_the_review_body():

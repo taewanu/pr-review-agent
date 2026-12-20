@@ -13,18 +13,24 @@ other's raw file.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
 from pathlib import Path
 
+import pytest
+from review_script_fixture import review_script_text
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_PR = REPO_ROOT / "daemon" / "review-pr.sh"
+LIB = REPO_ROOT / "daemon" / "lib.sh"
 AGENTS = REPO_ROOT / ".claude" / "agents"
 
 
 def _array(name: str) -> list[str]:
     """The first `NAME=(...)` literal in review-pr.sh, split into elements."""
-    body = REVIEW_PR.read_text()
+    body = review_script_text(REVIEW_PR)
     m = re.search(rf"(?ms)^{name}=\((.*?)\)$", body)
     assert m, f"{name} array not found in review-pr.sh"
     return m.group(1).split()
@@ -36,8 +42,6 @@ def test_role_arrays_stay_index_aligned():
     assert len(labels) == len(raws), (
         f"role arrays diverged: {len(labels)} labels, {len(raws)} raw files"
     )
-    # ADR 0038: the set is fixed. A third entry here is a design change that
-    # belongs in an ADR before it belongs in this array.
     assert labels == ["code", "intent"]
 
 
@@ -48,45 +52,275 @@ def test_every_role_label_has_an_agent():
         )
 
 
-def test_intent_is_the_only_role_given_the_intent_file():
-    body = REVIEW_PR.read_text()
-    for match in re.finditer(r'INTENT_BASENAME"?\s*$', body, re.M):
-        window = body[: match.start()].rsplit("\n", 6)[-6:]
-        assert any("intent" in line for line in window), (
-            "the intent file is passed outside an intent-only branch"
+def _routing_source() -> str:
+    routing = review_script_text(REVIEW_PR).split("# Line-numbered diff for the agents", 1)[1]
+    return routing.split("\n", 1)[1].split("GUIDANCE_BASENAME=", 1)[0]
+
+
+def _intent_setup_source(source: str) -> str:
+    return source[source.index("build_intent_file()") : source.index("PAYLOAD_FILE=")] + (
+        _routing_source()
+    )
+
+
+def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
+    source = review_script_text(REVIEW_PR)
+    intent = _intent_setup_source(source)
+    dispatch = source[
+        source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
+            "# Confidence gate threshold"
         )
+    ]
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRIPT_DIR="{LIB.parent}"
+    SCRATCH="$(make_clone_dir pr-review-test)"
+    CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "$CODE_DIR" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
+    NUMBERED_BASENAME=diff.txt
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    DIFF_FILE="$SCRATCH/diff"
+    printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' '+source-only-text' >"$DIFF_FILE"
+    INTENT_DIR=""
+    INTENT_FILE=""
+    GUIDANCE_BASENAME=""
+    REVIEW_AGENT_TIMEOUT=10
+    REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
+    PRA_APP_ID=1
+    PRA_INSTALLATION_ID=2
+    meta='{{"body":"private-pr-description","closingIssuesReferences":[
+      {{"number":123,"repository":{{"name":"repo","owner":{{"login":"owner"}}}}}}
+    ]}}'
+    run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
+    run_agent() {{
+      grep -q 'copy the exact quote from diff without its diff marker' "$3" || return 1
+      grep -q '1 a/src/auth.py b/src/auth.py' "$3" || return 1
+      grep -q 'hunks in diff.txt' "$3" || return 1
+      if grep -q 'source-only-text' "$3"; then return 1; fi
+      grep -q 'Do not run tests or builds' "$3" || return 1
+      case "$6" in
+        review-agent-code)
+          [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
+          [[ "$5:$REVIEW_MODEL" == code:first || "$5:$REVIEW_MODEL" == code-2:second ]] || return 1
+          if grep -rqE 'private-pr-description|private-linked-issue' .; then
+            return 1
+          fi
+          printf '%s' "$5" >"$4"
+          ;;
+        review-agent-security)
+          [[ "$5:$REVIEW_MODEL" == security:test && "$4" == "$CODE_DIR/"* ]] || return 1
+          if grep -rqE 'private-pr-description|private-linked-issue' .; then
+            return 1
+          fi
+          printf '%s' "$5" >"$4"
+          ;;
+        review-agent-intent)
+          if [[ "$3" == "$PWD/"* ]]; then
+            return 1
+          fi
+          grep -q private-pr-description "$3" && grep -q private-linked-issue "$3" || return 1
+          printf '%s' intent >"$4"
+          ;;
+      esac
+    }}
+    {intent}
+    SELECTED_CALLERS=caller-location
+    {dispatch}
+    [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
+    grep -q caller-location "$SCRATCH/.pr-review-role-prompt-code.txt"
+    ! grep -q caller-location "$SCRATCH/.pr-review-role-prompt-security.txt" || exit 1
+    ! grep -q caller-location "$INTENT_DIR/.pr-review-role-prompt-intent.txt" || exit 1
+    [[ "$(<"$CODE_DIR/.pr-review-raw-security.txt")" == security ]]
+    [[ "$(<"$CODE_DIR/.pr-review-raw-code-2.txt")" == code-2 ]]
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
+    source = review_script_text(REVIEW_PR)
+    intent = _intent_setup_source(source)
+    dispatch = source[
+        source.index('role_count="${#LENS_LABELS[@]}"') : source.index(
+            "# Confidence gate threshold"
+        )
+    ]
+    editor = source[source.index("EDIT_ARGS=(") : source.index('log_step "applying edits"')]
+    script = f"""
+    set -euo pipefail
+    source "{LIB}"
+    SCRIPT_DIR="{LIB.parent}"
+    SCRATCH="$(make_clone_dir pr-review-test)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
+    RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    NUMBERED_BASENAME=diff.txt
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    DIFF_FILE="$SCRATCH/diff"
+    touch "$DIFF_FILE"
+    GUIDANCE_BASENAME=""
+    REVIEW_AGENT_TIMEOUT=10
+    REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
+    TRUNCATED_COUNT=0
+    meta='{{"body":"private-pr-description"}}'
+    INTENT_DIR=""
+    INTENT_FILE=""
+    run_agent() {{
+      case "$6" in
+        review-agent-code) printf '%s' code >"$4" ;;
+        review-agent-intent)
+          printf '%s' private-pr-description >"$4"
+          printf '%s' private-pr-description >"$4.events"
+          printf '%s' 0.25 >"$4.cost"
+          ;;
+        review-agent-editor)
+          [[ "$3" != "$PWD/"* && "$3" == /tmp/* ]] || return 1
+          [[ "$4" != "$PWD/"* && "$4" == /tmp/* ]] || return 1
+          if grep -rF private-pr-description .; then
+            return 1
+          elif [[ "$?" -ne 1 ]]; then
+            return 1
+          fi
+          case "$finding_type" in
+            intent)
+              grep -qF 'WHAT THE CHANGE SAYS IT DOES' "$3" || return 1
+              grep -qF private-pr-description "$3" || return 1
+              ;;
+            *)
+              if grep -qF private-pr-description "$3"; then return 1; fi
+              ;;
+          esac
+          printf '%s' decisions >"$4"
+          ;;
+      esac
+    }}
+    {intent}
+    {dispatch}
+    [[ -f "$SCRATCH/.pr-review-raw-intent.txt.cost" ]]
+    for finding_type in bug intent; do
+      jq -n --arg type "$finding_type" \
+        '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
+      {editor}
+      [[ "$(<"$INTENT_DIR/.pr-review-edit-raw-0.txt")" == decisions ]]
+    done
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "PR_REVIEW_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def _run_routing(
+    tmp_path: Path,
+    body: str,
+    issue_count: int,
+    *,
+    path: str = "main.py",
+    extra_path: str | None = None,
+    risk_response: str = '{"risky":false}',
+    added: str = "new",
+    risk_model: str = "",
+) -> list[str]:
+    """Run the actual dispatch block with the metadata and diff of a single PR."""
+    scripts = tmp_path / "daemon"
+    scripts.mkdir(parents=True)
+    for name in ("route_diff.py", "anchor_findings.py", "ui_events.py"):
+        (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
+    diff_file = tmp_path / "pr.diff"
+    diff_file.write_text(
+        "".join(
+            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+{added}\n"
+            for p in (path, extra_path)
+            if p
+        )
+    )
+    script = (
+        r"""
+    set -euo pipefail
+    SCRIPT_DIR="$1"
+    SCRATCH="$2"
+    DIFF_FILE="$3"
+    NUMBERED_BASENAME=numbered
+    NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
+    CODE_DIR="$SCRATCH/code-output"
+    RAW_FILE="$CODE_DIR/.pr-review-raw.txt"
+    mkdir "$CODE_DIR"
+    INTENT_DIR=""
+    INTENT_FILE=""
+    trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
+    meta="$4"
+    export PR_REVIEW_STATE_DIR="$SCRATCH/state"
+    export PRA_UI_EVENTS="$SCRATCH/events"
+    touch "$PRA_UI_EVENTS"
+    source "$5"
+    REVIEW_HARNESS=claude REVIEW_MODEL=default REVIEW_EFFORT=high
+    RISK_CHECK_MODEL="$7"
+    require_review_harness() { touch "$CODE_DIR/cli-checked"; return 1; }
+    risk_response="$6"
+    run_agent() {
+      [[ "$1:$5:$6:$REVIEW_MODEL" == read-only:risk-check:review-agent-risk-check:haiku &&
+         "$PWD" != "$SCRATCH" && -z "$(ls -A)" ]] || return 99
+      cmp "$NUMBERED_FILE" "$3" || return 99
+      touch "$CODE_DIR/risk-check-called"
+      if [[ "$risk_response" == exit-error ]]; then
+        return 1
+      fi
+      printf '%s\n' "$risk_response" >"$4"
+    }
+    build_intent_file() { echo run; }
+    log_info() { printf '%s\n' "$*"; }
+    """
+        + _routing_source()
+        + r"""
+    printf 'roles=%s\n' "${LENS_LABELS[*]}"
+    printf 'payloads=%s\n' "${LENS_RAW_FILES[*]##*/}"
+    printf 'verdict=%s\n' "$ROUTE_VERDICT"
+    STATIC_HINTS=static-signal
+    print_role_task code "$NUMBERED_BASENAME" "" >"$SCRATCH/finder-prompt"
+    """
+    )
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            script,
+            "routing-test",
+            str(scripts),
+            str(tmp_path),
+            str(diff_file),
+            json.dumps(
+                {
+                    "title": "private-pr-title",
+                    "body": body,
+                    "closingIssuesReferences": [{"body": "private-issue"}] * issue_count,
+                    "commits": [{"messageHeadline": "private-commit-message"}],
+                }
+            ),
+            str(LIB),
+            risk_response,
+            risk_model,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return result.stdout.splitlines()
 
 
 def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
-    """Run review-pr.sh's substantive-intent test against a PR body.
-
-    The condition is inline in the script rather than in a function, so it is
-    lifted here by the same shape it has there. A drift between the two shows up
-    as this test passing while the daemon behaves differently, which is why the
-    assertions below pin the observable consequence (skip or run) rather than the
-    expression itself.
-
-    The body goes through a file, not through the script text. Interpolating it
-    would put Python's escapes inside bash single quotes, where a `\\n` stays two
-    literal characters and a whitespace-only body measures as non-empty.
-    """
-    body_file = tmp_path / "pr-body.txt"
-    body_file.write_text(body)
-    strip_comments = (
-        'import re,sys; print(len(re.sub(r"<!--.*?-->", "", sys.stdin.read(), flags=re.S).strip()))'
-    )
-    script = f"""
-    intent_body_len="$(python3 -c '{strip_comments}' <{body_file})"
-    intent_issue_count={issue_count}
-    if [[ "$intent_body_len" -gt 0 || "$intent_issue_count" -gt 0 ]]; then
-      echo run
-    else
-      echo skip
-    fi
-    """
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+    return "run" if "run" in _run_routing(tmp_path, body, issue_count) else "skip"
 
 
 def test_a_described_pr_runs_the_role(tmp_path):
@@ -95,7 +329,7 @@ def test_a_described_pr_runs_the_role(tmp_path):
 
 def test_an_undescribed_pr_skips_the_role(tmp_path):
     assert _skip_decision(tmp_path, "", 0) == "skip"
-    assert _skip_decision(tmp_path, "   \n\n  ", 0) == "skip"
+    assert _skip_decision(tmp_path / "whitespace", "   \n\n  ", 0) == "skip"
 
 
 def test_template_boilerplate_alone_skips_the_role(tmp_path):
@@ -112,28 +346,126 @@ def test_a_linked_issue_alone_runs_the_role(tmp_path):
     assert _skip_decision(tmp_path, "", 1) == "run"
 
 
-def test_the_skip_leaves_the_code_role():
-    # The skip branch collapses the arrays to the code role alone, never to an
-    # empty set: the merge step downstream always has at least one payload.
-    body = REVIEW_PR.read_text()
-    m = re.search(r"(?ms)^else\n\s*LENS_LABELS=\((.*?)\)\n\s*LENS_RAW_FILES=", body)
-    assert m, "the intent-skip branch no longer resets the role arrays"
-    assert m.group(1).split() == ["code"]
+def test_the_skip_leaves_the_code_role(tmp_path):
+    output = _run_routing(tmp_path, "", 0, path="README.md")
+    assert "intent role skipped: no description and no linked issue" in output
+    assert output[-3:] == ["roles=code", "payloads=.pr-review-raw.txt", "verdict=prose-only"]
 
 
-def test_intent_agent_forbids_the_other_types():
-    agent = (AGENTS / "review-agent-intent.md").read_text()
-    assert 'type="intent"' in agent, "the intent agent does not pin its type"
-    assert 'severity="pre_existing"' in agent, (
-        "the intent agent does not forbid pre_existing, which the pipeline drops"
+@pytest.mark.parametrize(
+    ("path", "extra_path", "kind", "risky", "count"),
+    [
+        ("README.md", None, "tidying", False, 1),
+        ("main.py", None, "behavior_change", False, 1),
+        ("src/auth.py", None, "behavior_change", True, 2),
+        ("main.py", "README.md", "mixed", False, 1),
+    ],
+)
+def test_routing_selects_council_size_by_risk(tmp_path, path, extra_path, kind, risky, count):
+    output = _run_routing(tmp_path, "", 0, path=path, extra_path=extra_path)
+    assert any(
+        f"kind={kind} risky={str(risky).lower()} code_models={count} " in line for line in output
     )
+
+
+@pytest.mark.parametrize("body", ["", "Test the login change."])
+def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, body):
+    risky = _run_routing(tmp_path / "risky", body, 0, path="src/auth.py")
+    ordinary = _run_routing(tmp_path / "ordinary", body, 0, path="src/main.py")
+    roles = "roles=code intent" if body else "roles=code"
+    payloads = "payloads=.pr-review-raw.txt"
+    if body:
+        payloads += " .pr-review-raw-intent.txt"
+    assert risky[-3:] == [
+        roles + " security",
+        payloads + " .pr-review-raw-security.txt",
+        "verdict=behaviour",
+    ]
+    assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
+    assert "code_models=2" in risky[0] and "code_models=1" in ordinary[0]
+
+
+def test_only_risk_check_receives_the_full_diff_up_to_the_byte_limit(tmp_path):
+    baseline = tmp_path / "baseline"
+    _run_routing(baseline, "", 0, added="")
+    overhead = (baseline / "numbered").stat().st_size
+    last_line = "x" * (64 * 1024 - overhead - 3) + "끝"
+    exact = tmp_path / "exact"
+    output = _run_routing(exact, "", 0, added=last_line)
+    numbered = (exact / "numbered").read_bytes()
+    assert len(numbered) == 64 * 1024
+    assert "model_risky=false" in output[0]
+    prompt = (exact / "finder-prompt").read_text()
+    assert "static-signal" in prompt and "1 a/main.py b/main.py" in prompt
+    assert last_line not in prompt
+
+    large = tmp_path / "large"
+    output = _run_routing(large, "", 0, added=last_line + "!", risk_model="codex:unavailable")
+    assert not (large / "code-output" / "cli-checked").exists()
+    assert not (large / "code-output" / "risk-check-called").exists()
+    assert "model_risky=oversized" in output[0]
+    assert "code_models=1" in output[0]
+    assert output[-3] == "roles=code security"
+    assert (large / "finder-prompt").read_text() == prompt
+    assert (large / "numbered").read_text().endswith("끝!\n")
+
+
+def test_finder_index_uses_diff_rows_and_omits_over_budget_lists_entirely(tmp_path):
+    _run_routing(tmp_path, "", 0, extra_path="src/새 파일.py", added="diff --git fake header")
+    prompt = (tmp_path / "finder-prompt").read_text()
+    assert "1 a/main.py b/main.py\n7 a/src/새 파일.py b/src/새 파일.py" in prompt
+    assert "fake header" not in prompt
+
+    large = tmp_path / "large"
+    _run_routing(large, "", 0, extra_path="가" * 180 + ".py")
+    prompt = (large / "finder-prompt").read_text()
+    assert "hunks in numbered" in prompt and "searching for the diff --git headers" in prompt
+    assert "main.py" not in prompt
+
+
+def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):
+    output = _run_routing(
+        tmp_path,
+        "private-pr-description",
+        1,
+        risk_response='{"risky":true,"reason":"trust boundary"}',
+    )
+    assert (tmp_path / "code-output" / "risk-check-called").exists()
+    assert "risky_paths=0 semgrep_rules=0 model_risky=true" in output[0]
+    assert "code_models=2" in output[0]
+    assert output[-3] == "roles=code intent security"
+    events = [json.loads(line) for line in (tmp_path / "events").read_text().splitlines()]
+    route = next(event["route"] for event in events if event["event"] == "route")
+    assert route["risky"] and route["run_security_finder"]
+    assert route["code_finder_models"] == 2
+
+
+@pytest.mark.parametrize("response", ["", '{"risky":"true"}', "invalid JSON", "exit-error"])
+def test_invalid_or_failed_risk_check_does_not_abort_review(tmp_path, response):
+    output = _run_routing(tmp_path, "", 0, risk_response=response)
+    assert (tmp_path / "code-output" / "risk-check-called").exists()
+    assert "warning: diff-only risk check failed" in output[0]
+    assert "model_risky=unavailable" in output[1]
+    assert output[-3] == "roles=code"
+
+
+@pytest.mark.parametrize("path", ["", "README.md", "src/auth.py"])
+def test_risk_check_skips_empty_prose_and_already_risky_diffs(tmp_path, path):
+    output = _run_routing(tmp_path, "", 0, path=path, risk_response='{"risky":true}')
+    assert not (tmp_path / "code-output" / "risk-check-called").exists()
+    assert "model_risky=skipped" in output[0]
+
+
+def test_shared_contract_restricts_intent_type_and_severity():
+    contract = (REPO_ROOT / "docs" / "finder-output.md").read_text()
+    assert "| Intent | `intent` | `important`, `nit` |" in contract
 
 
 def test_intent_file_carries_the_commit_messages_rung():
     # ADR 0038: commit messages joined the intent ladder for the refactor-claim
     # check. The builder must emit the section even when the fetch came back
     # empty, so the role reads a named gap instead of guessing.
-    body = REVIEW_PR.read_text()
+    body = review_script_text(REVIEW_PR)
     assert "## Commit messages" in body, (
         "build_intent_file no longer writes the commit-messages section"
     )
@@ -141,6 +473,6 @@ def test_intent_file_carries_the_commit_messages_rung():
 
 def test_editor_verifies_intent_findings_against_the_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
-    assert "intent" in editor and ".pr-review-intent.md" in editor, (
-        "the editor's drop rule would delete every intent finding (ADR 0035)"
+    assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
+        "the Verifier's drop rule would delete every intent finding (ADR 0035)"
     )
