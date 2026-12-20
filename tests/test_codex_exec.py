@@ -45,6 +45,26 @@ def test_transient_errors_and_untrusted_content_do_not_pause_reviews(tmp_path, e
     assert not quota.exists()
 
 
+@pytest.mark.parametrize(
+    "kind,code,output,expected",
+    [
+        ("command_execution", 71, codex_exec.SANDBOX_DENIED, 1),
+        ("command_execution", 0, codex_exec.SANDBOX_DENIED, 0),
+        ("command_execution", 1, "file not found", 0),
+        ("agent_message", 71, codex_exec.SANDBOX_DENIED, 0),
+    ],
+)
+def test_sandbox_launch_failure_survives_a_completed_turn(tmp_path, kind, code, output, expected):
+    item = {"type": kind, "exit_code": code, "aggregated_output": output + "\n"}
+    events = [
+        {"type": "item.completed", "item": item},
+        {"type": "turn.completed", "usage": {"input_tokens": 123}},
+    ]
+    tokens = tmp_path / "tokens"
+    assert codex_exec.format_stream(map(json.dumps, events), "", tokens) == expected
+    assert tokens.read_text() == "123"
+
+
 def test_format_subcommand_accepts_quota_output(tmp_path):
     events = tmp_path / "events"
     events.write_text(

@@ -7,9 +7,7 @@ prints for claude.
 survives the trip into a bash array. `format` follows the events file codex
 writes until codex's process is gone; codex itself writes the final message to
 the `-o` file, so the formatter only narrates and records the token count.
-`check` resolves codex on PATH the way `argv` does, for a startup check, checks
-that it accepts that argv, and prints which binary it chose when a shim came
-first.
+`check` verifies the CLI options and a sandboxed file read before review starts.
 """
 
 import argparse
@@ -22,6 +20,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from agent_isolation import github_cli_paths
 from stream_format import (
     ToolUsage,
     clone_roots,
@@ -39,6 +38,12 @@ NO_PROMPT = "No prompt provided via stdin."
 # /var/tmp are symlinks into /private.
 TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
 ERROR_EVENTS = ("turn.failed", "error")
+SANDBOX_DENIED = "sandbox-exec: sandbox_apply: Operation not permitted"
+SANDBOX_FAILURE = (
+    "Codex cannot start a read-only review command. Run "
+    "'python3 daemon/codex_exec.py check' in the terminal that starts the daemon. "
+    "On macOS, use a regular terminal outside an existing sandbox."
+)
 
 
 def _toml_string(text: str) -> str:
@@ -164,34 +169,58 @@ def build_argv(
 
 
 def check_accepts_argv(codex_bin: str) -> None:
-    """Runs the argv every agent call sends, minus the prompt, or SystemExit with
-    what codex said. Codex parses every flag and, under --strict-config, every
-    config key before it reads the prompt, and stops at the missing prompt; with
-    no credentials it could not reach the model even if it went on. Every agent
-    call carries a role definition, so the check carries one too."""
+    """An empty prompt checks CLI options but never starts a sandboxed command."""
     with tempfile.TemporaryDirectory() as work:
         Path(system := os.path.join(work, "system.md")).write_text("startup check\n")
+        denies = tuple(github_cli_paths(os.environ.get("PATH", os.defpath)))
         argv = build_argv(
-            codex_bin, work, os.path.join(work, "raw"), "startup-check", "high", system
+            codex_bin, work, os.path.join(work, "raw"), "startup-check", "high", system, denies
         )
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "CODEX_API_KEY")}
         os.mkdir(home := os.path.join(work, "home"))
-        try:
-            proc = subprocess.run(
-                argv,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                cwd=work,
-                env={**env, "CODEX_HOME": home},
-                timeout=60,
+
+        def run(args: list[str]) -> subprocess.CompletedProcess:
+            try:
+                return subprocess.run(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    cwd=work,
+                    env={**env, "CODEX_HOME": home},
+                    timeout=60,
+                )
+            except subprocess.TimeoutExpired:
+                raise SystemExit(
+                    f"{codex_bin} did not answer the startup check within 60s"
+                ) from None
+
+        proc = run(argv)
+        output = proc.stderr + proc.stdout
+        if NO_PROMPT not in output:
+            said = next((line for line in output.splitlines() if line.strip()), "no output")
+            raise SystemExit(
+                f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'"
             )
-        except subprocess.TimeoutExpired:
-            raise SystemExit(f"{codex_bin} did not answer the startup check within 60s") from None
-    output = proc.stderr + proc.stdout
-    if NO_PROMPT not in output:
-        said = next((line for line in output.splitlines() if line.strip()), "no output")
-        raise SystemExit(f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'")
+
+        profile = sandbox_config(str(Path(codex_bin).parent.parent), denies)
+        probe = run(
+            [
+                codex_bin,
+                "sandbox",
+                *profile,
+                "-P",
+                PROFILE,
+                "-C",
+                work,
+                "--",
+                "/bin/cat",
+                "system.md",
+            ]
+        )
+        if probe.returncode or probe.stdout != "startup check\n":
+            reason = probe.stderr.strip() or "could not read the startup file"
+            raise SystemExit(f"{SANDBOX_FAILURE} ({reason})")
 
 
 def sandbox_config(install_root: str, gh_denies: tuple[str, ...] = ()) -> list[str]:
@@ -347,6 +376,13 @@ def format_stream(
             item = event.get("item") or {}
             tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
             if item.get("type") == "command_execution":
+                if (
+                    item.get("exit_code") == 71
+                    and str(item.get("aggregated_output")).strip() == SANDBOX_DENIED
+                ):
+                    failed = True
+                    failure = SANDBOX_FAILURE
+                    emit(failure, prefix, None)
                 command = item.get("command")
                 tools.record("command_execution", {"command": command} if command else None)
         failed = failed or event_type == "turn.failed"

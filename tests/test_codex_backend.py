@@ -53,6 +53,11 @@ with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
                         "github_credentials": [k for k in os.environ if "TOKEN" in k
                                                and k.startswith(("GH_", "GITHUB_", "_GH_"))],
                         "api_key": "OPENAI_API_KEY" in os.environ}) + "\\n")
+if argv[0] == "sandbox":
+    if os.environ.get("FAKE_SANDBOX_DENIED"):
+        sys.exit("sandbox-exec: sandbox_apply: Operation not permitted")
+    sys.stdout.write(open(argv[-1]).read())
+    sys.exit(0)
 # Like codex, a flag or config key it does not know fails before the prompt is read.
 rejects = os.environ.get("FAKE_CODEX_REJECTS")
 if rejects:
@@ -1038,7 +1043,10 @@ def _stub(stubs: Path, *cmds: str) -> None:
 def _stub_codex(stubs: Path) -> None:
     """A codex that accepts any argv: with no prompt it answers as codex does."""
     _stub(stubs, "codex")
-    (stubs / "codex").write_text(f"#!/bin/sh\necho '{codex_exec.NO_PROMPT}' >&2\nexit 1\n")
+    (stubs / "codex").write_text(
+        '#!/bin/sh\nif [ "$1" = sandbox ]; then exec /bin/cat system.md; fi\n'
+        f"echo '{codex_exec.NO_PROMPT}' >&2\nexit 1\n"
+    )
 
 
 @pytest.mark.parametrize("script", [REVIEW_PR, REPLY_PR])
@@ -1124,7 +1132,11 @@ def _flags_and_keys(argv: list[str]) -> list[str]:
 def test_startup_check_sends_every_flag_and_key_an_agent_call_sends(base):
     result = _check(base)
     assert result.returncode == 0, result.stderr
-    [call] = _calls(base)
+    call, probe = _calls(base)
+    assert probe["argv"][0] == "sandbox"
+    profile = "permissions." + codex_exec.PROFILE
+    assert _config(probe["argv"])[profile] == _config(call["argv"])[profile]
+    assert probe["argv"][-3:] == ["--", "/bin/cat", "system.md"]
     system = base / "sys.md"
     system.write_text(SYSTEM)
     agent_argv = codex_exec.build_argv(
@@ -1137,12 +1149,20 @@ def test_startup_check_sends_every_flag_and_key_an_agent_call_sends(base):
 def test_startup_check_runs_strictly_with_no_prompt_and_no_credentials(base):
     result = _check(base)
     assert result.returncode == 0, result.stderr
-    [call] = _calls(base)
-    assert "--strict-config" in call["argv"]
-    assert call["stdin"] == ""
-    # Nothing it does can reach the model on the operator's account.
-    assert not call["api_key"]
-    assert call["codex_home"] != os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
+    calls = _calls(base)
+    assert "--strict-config" in calls[0]["argv"]
+    for call in calls:
+        assert call["stdin"] == ""
+        assert not call["api_key"]
+        assert call["codex_home"] != os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
+
+
+def test_sandbox_startup_failure_stops_before_any_model_prompt(base):
+    result = _check(base, env={"FAKE_SANDBOX_DENIED": "1"})
+    assert result.returncode != 0
+    assert codex_exec.SANDBOX_DENIED in result.stderr
+    assert "read-only review command" in result.stderr
+    assert all(not call["stdin"] for call in _calls(base))
 
 
 def test_startup_check_fails_with_what_codex_said_when_it_rejects_the_argv(base):

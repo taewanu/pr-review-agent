@@ -108,7 +108,8 @@ Codex reports shell commands and counts MCP calls under `other`. Only commands c
 
 With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI.
 
-- **Requirements:** `codex` on your `PATH`, signed in, and `REVIEW_MODEL` set to a model Codex accepts. An unset or `claude-` model fails at startup. Before each review or reply run, the daemon runs `codex exec` once with no prompt and no credentials, so a `codex` that rejects one of the daemon's flags or config keys fails there.
+- **Requirements:** `codex` on your `PATH`, signed in, and `REVIEW_MODEL` set to a model Codex accepts. An unset or `claude-` model fails at startup. The daemon checks the CLI flags and reads a temporary file with the review sandbox profile before starting Codex. Neither check sends a model prompt.
+- **Check sandbox access** with `python3 daemon/codex_exec.py check` from the repository root in the terminal that starts reviews. Exit code zero means both checks passed. On macOS, if `sandbox_apply: Operation not permitted` appears, rerun the check in a regular terminal outside the enclosing sandbox before starting reviews there. Keep the review sandbox enabled.
 - **Cost:** Codex reports no dollar cost. The routing ledger and `eval/run_eval.py` show it as unknown, and `eval/run_eval.py --max-cost` refuses to run.
 - **Roles:** each role runs as its own `codex exec` process, holding one slot of `CLAUDE_SLOT_POOL_SIZE`, instead of as a subagent of one session. Codex's own subagent tools are off.
 - **Sandbox:** each role's shell commands can read the per-PR clone, the Codex install, and system paths, write nothing, and reach no network. The clone's skills, rules, and hooks do not load. The sandbox is tested with Codex 0.154.0 on macOS and on Ubuntu 26.04, where Codex runs the system's bubblewrap 0.11.1.
