@@ -170,7 +170,11 @@ def build_argv(
 
 def check_accepts_argv(codex_bin: str) -> None:
     """An empty prompt checks CLI options but never starts a sandboxed command."""
-    with tempfile.TemporaryDirectory() as work:
+    # Match make_temp_dir even when macOS ignores TMPDIR or Python falls back to /tmp.
+    probe_path = subprocess.check_output(
+        ["mktemp", "-u", "-t", "pr-review-probe.XXXXXX"], text=True
+    )
+    with tempfile.TemporaryDirectory(dir=Path(probe_path).parent) as work:
         Path(system := os.path.join(work, "system.md")).write_text("startup check\n")
         denies = tuple(github_cli_paths(os.environ.get("PATH", os.defpath)))
         argv = build_argv(

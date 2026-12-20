@@ -1157,6 +1157,19 @@ def test_startup_check_runs_strictly_with_no_prompt_and_no_credentials(base):
         assert call["codex_home"] != os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
 
 
+def test_sandbox_probe_uses_the_clone_temp_root_even_when_python_chooses_another(base):
+    root = base / "clone root"
+    root.mkdir()
+    probe = base / "mktemp"
+    probe.write_text('#!/bin/sh\necho "$CLONE_ROOT/probe"\n')
+    probe.chmod(0o755)
+    result = _check(
+        base, {"PATH": f"{base}/bin:{base}:{os.environ['PATH']}", "CLONE_ROOT": str(root)}
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(_calls(base)[1]["cwd"]).parent == root.resolve()
+
+
 def test_sandbox_startup_failure_stops_before_any_model_prompt(base):
     result = _check(base, env={"FAKE_SANDBOX_DENIED": "1"})
     assert result.returncode != 0

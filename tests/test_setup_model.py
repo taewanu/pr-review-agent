@@ -39,6 +39,11 @@ env = os.environ.get
 # Like codex, an exec with no prompt stops before any model call, so it is not logged as one.
 if name == "codex" and args[:1] == ["exec"] and not sys.stdin.read():
     sys.exit("No prompt provided via stdin.")
+if name == "codex" and args[:1] == ["sandbox"]:
+    if env("FAKE_SANDBOX_DENIED"):
+        sys.exit("sandbox-exec: sandbox_apply: Operation not permitted")
+    sys.stdout.write(open(args[-1]).read())
+    sys.exit(0)
 if env("FAKE_CALLS"):
     with open(env("FAKE_CALLS"), "a") as f:
         f.write(" ".join([name] + args) + "\n")
@@ -2387,7 +2392,7 @@ def test_check_with_test_call_leaves_no_temp_directory_behind(base):
 
 def test_list_models_prints_codex_models_in_menu_order_with_their_usable_levels(base):
     dotenv = _dotenv(base)
-    env = _env(base, FAKE_CATALOG=_catalog(base))
+    env = _env(base, FAKE_CATALOG=_catalog(base), FAKE_SANDBOX_DENIED="1")
     result = _run(base, ["--list-models", "--harness", "codex"], dotenv, env)
     assert result.returncode == 0, result.stderr
     assert result.stdout == "example-first\tmedium,high\nexample-second\tlow,high\n"
