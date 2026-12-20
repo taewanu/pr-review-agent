@@ -25,7 +25,15 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -68,6 +76,17 @@ class EditDecision(BaseModel):
     changed_path: ChangedPath | None = None
     missing_requirement: str | None = None
     description_only: StrictBool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_decision_reason(cls, value: object) -> object:
+        if not isinstance(value, dict) or value.get("action") != "keep":
+            return value
+        path = value.get("changed_path")
+        reason = value.get("reason")
+        if isinstance(path, dict) and "reason" not in path and isinstance(reason, str):
+            return {**value, "changed_path": {**path, "reason": reason}}
+        return value
 
     @field_validator("body", "missing_requirement", mode="before")
     @classmethod
