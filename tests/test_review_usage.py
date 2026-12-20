@@ -9,9 +9,9 @@ SCRIPT = ROOT / "eval" / "review_usage.py"
 PR = "https://github.com/example/repo/pull/7"
 
 
-def run_report(tmp_path, *args):
+def run_report(tmp_path, *args, url=PR):
     return subprocess.run(
-        [sys.executable, SCRIPT, PR, *args],
+        [sys.executable, SCRIPT, url, *args],
         capture_output=True,
         check=True,
         text=True,
@@ -94,6 +94,20 @@ def test_sha_filter_keeps_attempts_separate_and_unknown_values_unavailable(tmp_p
     assert "sha=abc" in output and "sha=def" not in output
     assert "tool_calls=unavailable input=4 output=unavailable" in output
     assert "read=unavailable search=unavailable" in output
+
+
+def test_equivalent_pull_request_links_match_without_accepting_number_prefixes(tmp_path):
+    write_records(
+        tmp_path,
+        {"pr": PR, "role": "code"},
+        {"pr": PR.upper() + "/files#diff-1", "role": "intent"},
+        {"pr": PR + "0", "role": "security"},
+        {"pr": PR + "suffix", "role": "security"},
+        {"pr": None},
+    )
+    lines = run_report(tmp_path, url=PR + "?ref=notification#review").splitlines()
+    assert len(lines) == 2
+    assert "role=code" in lines[0] and "role=intent" in lines[1]
 
 
 def test_missing_or_malformed_ledger_has_no_output(tmp_path):

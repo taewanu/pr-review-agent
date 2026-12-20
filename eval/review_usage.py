@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -57,7 +58,17 @@ def render(record: dict[str, object]) -> str:
     return " ".join(f"{name}={value}" for name, value in fields.items())
 
 
-def matching_records(ledger: Path, pr: str, sha: str | None):
+def pr_key(url: object) -> tuple[str, str] | None:
+    if not isinstance(url, str):
+        return None
+    match = re.match(
+        r"https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]*)(?=[/?#]|$)",
+        url.lower(),
+    )
+    return match.groups() if match else None
+
+
+def matching_records(ledger: Path, pr: tuple[str, str], sha: str | None):
     if not ledger.is_file():
         return
     with ledger.open("rb") as stream:
@@ -66,7 +77,7 @@ def matching_records(ledger: Path, pr: str, sha: str | None):
                 record = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(record, dict) or record.get("pr") != pr:
+            if not isinstance(record, dict) or pr_key(record.get("pr")) != pr:
                 continue
             if sha is not None and record.get("sha") != sha:
                 continue
@@ -78,9 +89,12 @@ def main() -> None:
     parser.add_argument("pr_url")
     parser.add_argument("--sha")
     args = parser.parse_args()
+    pr = pr_key(args.pr_url)
+    if pr is None:
+        parser.error("expected a GitHub pull request URL")
     state_dir = Path(os.environ.get("PR_REVIEW_STATE_DIR") or "~/.pr-review-agent").expanduser()
     found = False
-    for record in matching_records(state_dir / "usage-observations.jsonl", args.pr_url, args.sha):
+    for record in matching_records(state_dir / "usage-observations.jsonl", pr, args.sha):
         print(render(record))
         found = True
     if not found:
