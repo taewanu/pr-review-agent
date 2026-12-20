@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 from agent_fixture import GITHUB_ENV
+from sandbox_fixture import sandbox_checks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DAEMON = REPO_ROOT / "daemon"
@@ -939,9 +940,11 @@ def test_the_profile_confines_real_commands(base):
     assert sh("gh --version").returncode != 0, gh_denies
     for entry in gh_denies:
         assert sh(f'"{entry}" --version').returncode != 0, entry
-    assert sh("cat in.txt").stdout == "workspace\n"
-    assert sh("touch written.txt").returncode != 0
-    assert not (clone / "written.txt").exists()
+    with sandbox_checks(clone, [base / "state" / "record", base / "home" / "app-key"]) as command:
+        result = sh(command)
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert result.stdout == "confined\n"
+        assert "xcrun" not in result.stderr
     assert "PRA_ENV_MARKER" not in sh("env").stdout
     # git reads files under the home directory by default, which the profile denies.
     status = sh("git status")

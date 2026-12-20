@@ -1,6 +1,51 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+# Post (or reuse) status before the review so the author can see its scope.
+STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
+STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
+if [[ $diff_scoped -eq 1 ]]; then
+  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "$LAST_SHA" "$HEAD_OID" "$BASE_REF")"
+else
+  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "" "$HEAD_OID" "$BASE_REF")"
+fi
+if [[ $DRY_RUN -eq 0 ]]; then
+  STATUS_COMMENT_ID="$(find_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")"
+  if [[ -n "$STATUS_COMMENT_ID" ]]; then
+    STATUS_TRAIL_PRIOR="$(status_comment_body "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" |
+      python3 "$SCRIPT_DIR/status_trail.py" 2>/dev/null || true)"
+  fi
+
+  # Do not add this SHA to the trail until the review is complete.
+  reviewing_body="$(render_status_comment \
+    "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
+      "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
+    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR" "" \
+    "$PRA_BOT_LOGIN_GQL" reviewing)"
+  if [[ -n "$STATUS_COMMENT_ID" ]]; then
+    edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewing_body"
+    log_info "status comment reused (${STATUS_COMMENT_ID})"
+  else
+    STATUS_COMMENT_ID="$(post_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$reviewing_body")"
+    if [[ -n "$STATUS_COMMENT_ID" ]]; then
+      log_info "status comment posted (${STATUS_COMMENT_ID})"
+    else
+      log_info "status comment unavailable (non-fatal)"
+    fi
+  fi
+
+  check_details_url=""
+  [[ -n "$STATUS_COMMENT_ID" ]] && check_details_url="${PR_URL}#issuecomment-${STATUS_COMMENT_ID}"
+  CHECK_RUN_ID="$(start_check_run "$BASE_OWNER" "$BASE_REPO" "$HEAD_OID" "$check_details_url")"
+  if [[ -n "$CHECK_RUN_ID" ]]; then
+    log_info "check run started (${CHECK_RUN_ID})"
+  else
+    log_info "check run unavailable (non-fatal)"
+  fi
+fi
+
+require_review_harness "$REVIEW_HARNESS" || exit 1
+
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 DIFF_SECTIONS="$(LC_ALL=C awk '
@@ -28,6 +73,17 @@ semgrep_rule_count="$(jq '.semgrep_findings | length' <<<"$route")"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
 [[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
+# Check mandatory Finders before Risk Check can spend quota. Risk selects the others.
+first_finder="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" 1 "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+if [[ "${first_finder%%:*}" != "$REVIEW_HARNESS" ]]; then
+  require_review_harness "${first_finder%%:*}" || exit 1
+fi
+if [[ "$RUN_INTENT_FINDER" == true ]]; then
+  intent_target="$(resolve_step_settings intent "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
+  if [[ "${intent_target%%:*}" != "$REVIEW_HARNESS" ]]; then
+    require_review_harness "${intent_target%%:*}" || exit 1
+  fi
+fi
 model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
   if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
@@ -85,49 +141,6 @@ if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API
 elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
   rm -f "$SCRATCH/$GUIDANCE_BASENAME"
   GUIDANCE_BASENAME=""
-fi
-
-# Post (or reuse) status before the review so the author can see its scope.
-STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
-STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
-if [[ $diff_scoped -eq 1 ]]; then
-  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "$LAST_SHA" "$HEAD_OID" "$BASE_REF")"
-else
-  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "" "$HEAD_OID" "$BASE_REF")"
-fi
-if [[ $DRY_RUN -eq 0 ]]; then
-  STATUS_COMMENT_ID="$(find_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")"
-  if [[ -n "$STATUS_COMMENT_ID" ]]; then
-    STATUS_TRAIL_PRIOR="$(status_comment_body "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" |
-      python3 "$SCRIPT_DIR/status_trail.py" 2>/dev/null || true)"
-  fi
-
-  # Do not add this SHA to the trail until the review is complete.
-  reviewing_body="$(render_status_comment \
-    "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
-      "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
-    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR" "" \
-    "$PRA_BOT_LOGIN_GQL" reviewing)"
-  if [[ -n "$STATUS_COMMENT_ID" ]]; then
-    edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewing_body"
-    log_info "status comment reused (${STATUS_COMMENT_ID})"
-  else
-    STATUS_COMMENT_ID="$(post_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$reviewing_body")"
-    if [[ -n "$STATUS_COMMENT_ID" ]]; then
-      log_info "status comment posted (${STATUS_COMMENT_ID})"
-    else
-      log_info "status comment unavailable (non-fatal)"
-    fi
-  fi
-
-  check_details_url=""
-  [[ -n "$STATUS_COMMENT_ID" ]] && check_details_url="${PR_URL}#issuecomment-${STATUS_COMMENT_ID}"
-  CHECK_RUN_ID="$(start_check_run "$BASE_OWNER" "$BASE_REPO" "$HEAD_OID" "$check_details_url")"
-  if [[ -n "$CHECK_RUN_ID" ]]; then
-    log_info "check run started (${CHECK_RUN_ID})"
-  else
-    log_info "check run unavailable (non-fatal)"
-  fi
 fi
 
 # Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
@@ -191,16 +204,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
       LENS_RAW_FILES+=("$member_raw")
     fi
     if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
-      case "$member_harness" in
-        claude) require_claude_version ;;
-        codex) require_real_codex ;;
-        agy)
-          command -v agy >/dev/null 2>&1 || {
-            log_err "Code Finder council requires 'agy' on PATH"
-            exit 1
-          }
-          ;;
-      esac
+      require_review_harness "$member_harness" || exit 1
     fi
     [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
     log_info "Code Finder ($phase): $member_harness:$member_model"

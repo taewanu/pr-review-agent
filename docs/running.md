@@ -27,6 +27,13 @@ If you use mise, `mise install` provides the Python 3.13 pinned in `mise.toml` i
 
 ## Choosing the agent CLI and model
 
+Before a Claude review or a reply that needs a model, the daemon tests a file read in
+an isolated workspace. A temporary server on `127.0.0.1` supplies one fixed Bash
+command to the installed Claude CLI. The check uses a temporary home and a dummy key.
+It sends no repository data and makes no paid request. Run `bash bin/setup-model.sh --check`
+to test the configured workflow. If macOS refuses to start the sandbox, run the check
+from a regular terminal outside the enclosing sandbox.
+
 `bin/setup-model.sh` sets `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` in `.env`. It checks that the CLI is installed and signed in. For Claude Code it also checks the version; for Codex it checks that the `codex` it runs is the real binary, not a version-manager shim, and that it accepts every flag and config key the daemon sends; for the Antigravity CLI it checks the effort against the models `agy models` lists. Before asking whether to send test calls, the wizard lists every distinct provider and model that would receive "Reply with OK" and shows a data-use notice for each provider. The calls contain no repository code. It writes nothing unless every required check passes. `bash bin/setup-model.sh --help` lists every flag and exit status.
 
 `run.sh` offers setup in a terminal when `REVIEW_HARNESS=` is empty in `.env` and no harness or model overrides are set. A manual `review-pr.sh` run in a terminal also offers setup when no review CLI is configured. Decline either offer to use Claude Code. Noninteractive runs skip the setup prompts. To open them yourself:

@@ -36,6 +36,13 @@ _FAKE = r"""#!/usr/bin/env python3
 import json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 env = os.environ.get
+if name == "claude" and "--max-turns" in args:
+    if os.path.exists(sys.argv[0] + ".blocked"):
+        sys.exit("sandbox unavailable")
+    block = {"type": "tool_result", "tool_use_id": "toolu_probe"}
+    block["content"] = open("check.txt").read()
+    print(json.dumps({"type": "user", "message": {"content": [block]}}))
+    sys.exit(0)
 # Like codex, an exec with no prompt stops before any model call, so it is not logged as one.
 if name == "codex" and args[:1] == ["exec"] and not sys.stdin.read():
     sys.exit("No prompt provided via stdin.")
@@ -2218,6 +2225,7 @@ PASSING_CHECKS = {
             "code effort: low",
             "claude on PATH: ok",
             "claude version: ok",
+            "claude sandbox: ok",
             "claude logged in: ok",
             "workflow efforts supported: ok",
         ],
@@ -2259,6 +2267,34 @@ def test_check_detects_a_blocked_secondary_sandbox_even_with_default_effort(base
     result = _run(base, ["--check"], dotenv, env)
     assert result.returncode == 1
     assert "sandbox_apply: Operation not permitted" in result.stderr
+
+
+@pytest.mark.parametrize("primary", ["claude", "codex"])
+def test_blocked_claude_stops_setup_before_a_paid_test_call(base, primary):
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls), FAKE_CATALOG=_catalog_with_defaults(base))
+    (base / "fakebin" / "claude.blocked").touch()
+    body = PASSING_CHECKS[primary][0] + "CODE_FINDER_COUNCIL_MODELS=claude:sonnet\n"
+    result, _ = _check(base, body, env, "--test-call")
+    assert result.returncode == 1
+    assert "sandbox unavailable" in result.stderr
+    assert _model_calls(calls) == []
+
+
+@pytest.mark.parametrize("diagnose", [True, False])
+def test_secondary_sandbox_check_is_independent_of_effort_catalogs(base, diagnose):
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls))
+    (base / "fakebin" / "claude.blocked").touch()
+    dotenv = _dotenv(base)
+    body = PASSING_CHECKS["codex"][0] + "CODE_FINDER_COUNCIL_MODELS=claude:sonnet\n"
+    dotenv.write_text(body)
+    args = ["--check", "--test-call"] if diagnose else ["--model", "example-first"]
+    result = _run(base, args, dotenv, env)
+    assert result.returncode == 1
+    assert "sandbox unavailable" in result.stderr
+    assert _model_calls(calls) == []
+    assert dotenv.read_text() == body
 
 
 @pytest.mark.parametrize("case", PASSING_CHECKS)

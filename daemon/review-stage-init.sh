@@ -127,7 +127,10 @@ REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || e
 log_info "harness: ${REVIEW_HARNESS}"
 
 require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
-require_review_harness "$REVIEW_HARNESS" || exit 1
+# Resolve Codex shims before authentication. Claude's sandbox probe needs an open review check.
+if [[ "$REVIEW_HARNESS" == codex ]]; then
+  require_review_harness "$REVIEW_HARNESS" || exit 1
+fi
 # The App key substitutes for gh auth login; the App ID is resolved for the base repo.
 require_app_key || exit 1
 
