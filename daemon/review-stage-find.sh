@@ -191,15 +191,11 @@ for role_i in "${!LENS_LABELS[@]}"; do
       LENS_RAW_FILES+=("$member_raw")
     fi
     if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
-      case "$member_harness" in
-        claude | codex) require_review_harness "$member_harness" ;;
-        agy)
-          command -v agy >/dev/null 2>&1 || {
-            log_err "Code Finder council requires 'agy' on PATH"
-            exit 1
-          }
-          ;;
-      esac
+      if [[ "$member_harness" == agy ]] && ! command -v agy >/dev/null 2>&1; then
+        log_err "Code Finder council requires 'agy' on PATH"
+        exit 1
+      fi
+      require_review_harness "$member_harness" || exit 1
     fi
     [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
     log_info "Code Finder ($phase): $member_harness:$member_model"
