@@ -658,7 +658,7 @@ check_effort_rows() (
   local harness="$1" i slug level ready=0
   for i in "${!probe_step_names[@]}"; do
     [[ "${probe_step_targets[$i]%%:*}" == "$harness" ]] || continue
-    [[ "$mode" == --check || -n "${probe_step_overrides[$i]}" ]] || continue
+    [[ "$mode" == --check || "${probe_validate_effort[$i]}" == 1 ]] || continue
     level="${probe_step_efforts[$i]}"
     [[ -n "$level" ]] || continue
     if ((ready == 0)); then
@@ -693,23 +693,26 @@ check_probe_efforts() {
 }
 
 add_step_probe() {
-  local step="$1" spec="$2" target="$3" key i level override=""
-  if key="$(step_effort_key "$step")"; then
-    override="$(resolve_tunable "$key" "$DOTENV")"
-    for i in "${!step_effort_keys[@]}"; do
-      [[ "${step_effort_keys[$i]}" != "$key" ]] || override="${step_effort_values[$i]}"
-    done
-  fi
+  local step="$1" spec="$2" target="$3" key i level override validate=0
+  key="$(step_effort_key "$step")" || return 1
+  override="$(resolve_tunable "$key" "$DOTENV")"
+  [[ -z "$override" ]] || validate=1
+  for i in "${!step_effort_keys[@]}"; do
+    if [[ "${step_effort_keys[$i]}" == "$key" ]]; then
+      override="${step_effort_values[$i]}"
+      validate=1
+    fi
+  done
   level="$(step_effort "$step" "$spec" "$target" "$model" "$effort" "$override")" || return 1
   probe_step_names+=("$step")
   probe_step_targets+=("$target")
   probe_step_efforts+=("$level")
-  probe_step_overrides+=("$override")
+  probe_validate_effort+=("$validate")
 }
 
 build_step_probe_plan() {
-  local step key spec target i member=0
-  probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_step_overrides=()
+  local step key spec target i
+  probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_validate_effort=()
   for step in risk-check intent security verifier-code verifier-intent verifier-security; do
     key="$(step_model_key "$step")"
     spec="$(resolve_tunable "$key" "$DOTENV")"
@@ -719,11 +722,8 @@ build_step_probe_plan() {
     target="$(parse_step_target "$step" "$spec" "$cli" "$model")" || return 1
     add_step_probe "$step" "$spec" "$target" || return 1
   done
-  while IFS= read -r target; do
-    [[ -n "$target" ]] || continue
-    member=$((member + 1))
-    step=code
-    ((member == 1)) || step="code-$member"
+  for step in code code-2; do
+    IFS= read -r target || break
     add_step_probe "$step" "$target" "$target" || return 1
   done <<<"${council:-$cli:$model}"
 }
@@ -1069,7 +1069,7 @@ if [[ "$mode" == --check ]]; then
     done
   else
     failed=1
-    probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_step_overrides=()
+    probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_validate_effort=()
     printf 'workflow efforts: failed\n'
   fi
   make_work_dirs
@@ -1426,21 +1426,17 @@ if [[ "$mode" == wizard && ("$setup_action" == risk-check || "$setup_action" == 
   step_keys+=("$step_key")
   step_values+=("${saved_step#:default}")
 fi
-step_targets=""
 for step_i in "${!step_keys[@]}"; do
   step_value="${step_values[$step_i]}"
   [[ "$step_value" != *,* ]] || fail 'a workflow step takes one model'
   if [[ -n "$step_value" ]]; then
-    step_target="$(parse_code_finder_models "$step_value" "$cli")" || exit 1
-    step_targets+="${step_targets:+$'\n'}$step_target"
+    parse_code_finder_models "$step_value" "$cli" >/dev/null || exit 1
   fi
 done
 build_step_probe_plan || exit 1
 check_probe_efforts || exit 1
-step_targets="$(printf '%s\n' "${probe_step_targets[@]}")"
-probe_targets="$council${step_targets:+$'\n'$step_targets}"
 if [[ "$mode" == wizard ]] || ((test_call)); then
-  print_probe_notice "$probe_targets"
+  print_probe_notice "$(printf '%s\n' "${probe_step_targets[@]}")"
 fi
 if [[ "$mode" == wizard ]]; then
   test_call=0

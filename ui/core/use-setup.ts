@@ -130,7 +130,9 @@ export function useSetup() {
   const probeTargets = [
     ...new Set([
       `${settings.harness}:${workflowModelName(settings, configuration.defaultModel)} [${settings.effort}]`,
-      ...steps.map((step) => `${step.model} [${stepEffort(settings, step)}]`),
+      ...steps
+        .filter((step) => step.origin !== 'unused')
+        .map((step) => `${step.model} [${stepEffort(settings, step)}]`),
     ]),
   ];
   const catalogs = useModelCatalogs();
