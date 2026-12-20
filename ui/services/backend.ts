@@ -133,7 +133,11 @@ export function startBackend(
     try {
       if (child.pid) process.kill(-child.pid, name);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') return;
+      // On macOS, a short-lived group can report EPERM before Node observes the child's exit.
+      if (process.platform === 'darwin' && code === 'EPERM') child.kill(name);
+      else throw error;
     }
   };
   const backend = {

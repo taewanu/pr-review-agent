@@ -49,6 +49,7 @@ assert.equal(readReviewView(), 'diagram');
 writeReviewView('diagram');
 
 saveConfig('claude', 'initial');
+writeFileSync(join(root, 'bin/setup-model.sh'), '#!/usr/bin/env bash\nexit 0\n');
 await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
 await unmount();
@@ -290,8 +291,16 @@ assert.match(app.lastFrame() ?? '', /Esc returns home/);
 assert.match(app.lastFrame() ?? '', /Workflow & models · Saved/);
 assert.match(app.lastFrame() ?? '', /Selected:.*Risk Check/);
 await act(async () => app.stdin.write('\r'));
-assert.match(app.lastFrame() ?? '', /Use workflow default/);
-assert.match(app.lastFrame() ?? '', /✓ current/);
+const frame = app.lastFrame() ?? '';
+assert.match(frame, /› claude:haiku\s+✓ current\s+\[step default/);
+assert.match(frame, /claude:rendered.*\[workflow default/);
+assert.match(frame, /finder-one.*in use/);
+assert.doesNotMatch(frame, /Use workflow default/);
+assert.equal(frame.match(/claude:haiku/g)?.length, 1);
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Risk Check/);
+assert.doesNotMatch(app.lastFrame() ?? '', /Draft change/);
+await act(async () => app.stdin.write('\r'));
 await act(async () => app.stdin.write('\x1b[A'));
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /model for claude/);
@@ -468,7 +477,8 @@ const queries = () =>
     ? readFileSync(join(root, 'catalog-queries'), 'utf8').trim().split('\n')
     : [];
 await mount();
-await waitFor(() => queries().includes('codex'));
+await waitFor(() => queries().length >= 2);
+assert.deepEqual(new Set(queries().slice(0, 2)), new Set(['codex', 'agy']));
 assert.equal(current.screen, 'summary');
 assert.equal(current.busy, false, 'background discovery must keep controls available');
 assert.equal(current.notice, 'Changes stay in a draft until you save.');
@@ -477,7 +487,6 @@ assert.match(current.notice, /discovering CLI models in the background/);
 assert.equal(drafts().length, 0);
 await act(async () => current.pickStep('code'));
 await act(async () => current.selectPickerHarness('agy'));
-await waitFor(() => queries().includes('agy'));
 await act(async () => current.selectPickerHarness('codex'));
 await act(async () => current.selectPickerHarness('agy'));
 writeFileSync(join(root, 'codex-ready'), '');
@@ -515,7 +524,7 @@ assert.ok(current.catalogModels.every(({ value }) => value.startsWith('codex:'))
 await act(async () => current.selectHarness('agy'));
 await act(async () => current.selectHarness('codex'));
 assert.equal(current.catalogLoading, false, 'returning to a tried CLI must not re-query it');
-assert.deepEqual(queries(), ['codex', 'agy']);
+assert.deepEqual(queries().sort(), ['agy', 'codex']);
 await unmount();
 clearDraft();
 
@@ -539,13 +548,24 @@ await act(async () => {
 await waitFor(() => queries().length === 4);
 assert.deepEqual(queries().slice(2).sort(), ['agy', 'codex']);
 await act(async () => app.stdin.write('\r'));
-await waitFor(() => app.lastFrame()?.includes('codex:new-model') ?? false);
-assert.match(app.lastFrame() ?? '', /CLI models/);
-assert.match(app.lastFrame() ?? '', /codex:new-model/);
-assert.match(app.lastFrame() ?? '', /codex:new-model · Supported efforts: low, high/);
-await act(async () => app.stdin.write('\x1b[A'));
-assert.match(app.lastFrame() ?? '', /› codex:third-model · Supported efforts: medium/);
-assert.doesNotMatch(app.lastFrame() ?? '', /^\s*medium\s*$/m);
+await waitFor(() => app.lastFrame()?.includes('Catalogs · codex 3 · agy unavailable') ?? false);
+const catalogFrame = app.lastFrame() ?? '';
+assert.match(catalogFrame, /Catalogs · codex 3 · agy unavailable/);
+assert.match(catalogFrame, /codex:new-model/);
+assert.ok(
+  catalogFrame.indexOf('codex:new-model') < catalogFrame.indexOf('Actions'),
+  'catalog models must appear before picker actions',
+);
+for (let i = 0; i < 12 && !/^\s*› codex:new-model\s*$/m.test(app.lastFrame() ?? ''); i++)
+  await act(async () => app.stdin.write('\x1b[B'));
+assert.match(app.lastFrame() ?? '', /^\s*› codex:new-model\s*$/m);
+assert.match(app.lastFrame() ?? '', /Supported efforts: low, high/);
+assert.doesNotMatch(app.lastFrame() ?? '', /codex:new-model · Supported efforts/);
+for (let i = 0; i < 12 && !/^\s*› codex:third-model\s*$/m.test(app.lastFrame() ?? ''); i++)
+  await act(async () => app.stdin.write('\x1b[B'));
+assert.match(app.lastFrame() ?? '', /^\s*› codex:third-model\s*$/m);
+assert.match(app.lastFrame() ?? '', /Supported efforts: medium/);
+assert.doesNotMatch(app.lastFrame() ?? '', /codex:third-model · Supported efforts/);
 await act(async () => app.stdin.write('\r'));
 assert.match(app.lastFrame() ?? '', /Draft change:.*→.*codex:third-model/);
 await unmount();
@@ -556,7 +576,7 @@ await mount();
 await act(async () => current.selectHarness('agy'));
 await waitFor(() => !current.catalogLoading);
 assert.equal(current.settings.harness, 'agy');
-assert.ok(queries().slice(4).includes('agy'), 'changing the default CLI triggers discovery');
+assert.deepEqual(queries().slice(4).sort(), ['agy', 'codex']);
 await unmount();
 clearDraft();
 
@@ -593,6 +613,15 @@ await act(async () => {
   app.stdout.emit('resize');
 });
 assert.doesNotMatch(app.lastFrame() ?? '', /codex:gpt-6\.2-sol/);
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /› agy:claude-opus-5-5\s+✓ current/);
+assert.doesNotMatch(app.lastFrame() ?? '', /agy:gemini-4-neon/);
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Code Finder 2.*agy:claude-opus-5-5/);
+await act(async () => app.stdin.write('\x1b[A'));
+await act(async () => app.stdin.write('\x1b[A'));
 await act(async () => app.stdin.write(']'));
 assert.match(app.lastFrame() ?? '', /Risk Check.*agy:claude-opus-5-5/);
 await act(async () => app.stdin.write('['));

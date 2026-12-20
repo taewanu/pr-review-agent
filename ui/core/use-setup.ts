@@ -62,9 +62,9 @@ export type SetupScreen =
 export type BusyOperation =
   { kind: 'saving'; probe: boolean; models: string[] } | { kind: 'discover'; harness: string };
 
-const noAlternative = 'No other model to cycle to — press Enter to pick or enter a model.';
+const noAlternative = 'No other model available. Press Enter to pick or enter a model.';
 const waitingForCatalog =
-  'Still discovering CLI models in the background. Try ←→ again shortly, or press Enter to edit.';
+  'Still discovering CLI models in the background. Press Enter to pick a model.';
 
 export function useSetup() {
   const [configuration] = useState(() => {
@@ -113,11 +113,7 @@ export function useSetup() {
   const busy = busyOperation !== undefined;
   const changes = draftChanges(savedSettings, settings, configuration.defaultModel);
   const steps = workflowModelSettings(settings, configuration.defaultModel);
-  const catalogs = useModelCatalogs([
-    settings.harness,
-    pickerHarness,
-    ...uniqueEditableModels(steps).map((model) => model.split(':')[0]),
-  ]);
+  const catalogs = useModelCatalogs();
 
   useEffect(() => {
     if (!busyOperation) return;
@@ -409,8 +405,8 @@ export function useSetup() {
       return;
     }
     const { options } = catalog;
-    setModels(options);
-    setScreen(options.length ? 'models' : step ? 'stepModel' : 'model');
+    if (!step) setModels(options);
+    setScreen(options.length ? (step ? 'picker' : 'models') : step ? 'stepModel' : 'model');
     setNotice('Choose a model, or Esc to go back.');
   };
   const save = async (probe: boolean) => {
@@ -491,6 +487,7 @@ export function useSetup() {
     setNotice,
     models,
     catalogModels: catalogs.models,
+    catalogStatus: catalogs.status,
     catalogLoading: catalogs.loading,
     busy,
     busyOperation,
@@ -521,8 +518,7 @@ export function useSetup() {
       setScreen('picker');
     },
     submitStepModel: (model: string) => chooseModel(model ? modelTarget(model, pickerHarness) : ''),
-    selectCatalogModel: (model: string) =>
-      editingStep ? chooseModel(modelTarget(model, pickerHarness)) : update('model', model),
+    selectCatalogModel: (model: string) => update('model', model),
     editDefault: () => {
       setEditingStep('');
       setLastMenuId('model');

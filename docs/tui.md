@@ -85,9 +85,15 @@ are returned. Exported settings still override `.env`; the TUI names them.
 
 The diagram pairs each Finder with its Verifier. Use ↑/↓ to move from Risk Check
 through a branch and ←/→ to switch branches. Press Enter to pick a model or
-`[` and `]` to cycle through configured models. An asterisk marks a draft change.
-The selected step shows its model name and when it runs, or the pending change.
-Router and Publish use no model.
+`[` and `]` to cycle through choices. A check mark shows an assigned model, an
+asterisk marks a draft change and the arrow shows keyboard focus. Router and
+Publish use no model.
+
+The picker opens on **✓ current**. Pressing Enter there keeps the assignment
+and its inheritance unchanged. **Workflow default** is the shared model.
+**Step default** marks a different model inherited by that step. **In use ×N**
+counts configured roles, including conditional roles, and excludes unused
+council entries. A Code Finder cannot reuse another council member's model.
 
 Press `d` for defaults, `c` for the Code Finder council, or `s` to review changes
 before saving. Press `v` to switch between the diagram and list. Terminals smaller
@@ -127,8 +133,11 @@ Returning to setup resumes accepted edits. The `.env` file changes only after
 The existing `bin/setup-model.sh` flag API validates combinations and writes settings.
 An invalid model/effort or failed probe leaves `.env` unchanged and keeps the draft.
 An empty Claude model uses the daemon default; Codex and Antigravity need a model.
-An empty council means use only the review model. For Codex/Antigravity, an explicit
-**Discover available models** action asks the selected CLI for its catalog.
+An empty council means use only the review model. Setup lists both Codex and
+Antigravity models in the background, even when the workflow uses just one CLI.
+Listing models sends no review prompt. If a catalog is unavailable, choose the
+CLI and refresh its list or enter a model name. Claude CLI models require manual
+entry unless already configured.
 
 New reviews read the saved settings. Active calls keep their original model;
 clear exported overrides in your shell to use the saved values. Restart a TUI

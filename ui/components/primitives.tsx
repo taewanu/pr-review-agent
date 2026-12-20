@@ -68,8 +68,11 @@ export function Menu<Value extends string>({
   reservedRows?: number;
   renderFooter?: (item: MenuItem<Value>) => ReactNode;
 }) {
-  const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
-  const clamped = Math.max(0, Math.min(selected, Math.max(0, items.length - 1)));
+  const [selected, setSelected] = useState(() => items[initial]?.value);
+  const clamped = Math.max(
+    0,
+    items.findIndex((item) => item.value === selected),
+  );
   const { rows } = useTerminalSize();
   const visibleCount = Math.max(3, rows - reservedRows);
   let start = Math.max(
@@ -94,7 +97,7 @@ export function Menu<Value extends string>({
   useInput((input, key) => {
     if ((key.upArrow || key.downArrow) && items.length) {
       const next = (clamped + (key.upArrow ? -1 : 1) + items.length) % items.length;
-      setSelected(next);
+      setSelected(items[next].value);
       onHighlight?.(items[next].value);
     }
     if (key.leftArrow && onCycle && items[clamped]) onCycle(items[clamped].value, -1);
