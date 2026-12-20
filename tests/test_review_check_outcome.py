@@ -123,9 +123,7 @@ def _run_review(
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
     ]
     helpers = review[review.index("extract_file_level_failed()") : review.index("# resolution:")]
-    routing = review[
-        review.index("# Line-numbered diff for the agents") : review.index("GUIDANCE_BASENAME=")
-    ]
+    routing = review[review.index("# Post (or reuse)") : review.index("GUIDANCE_BASENAME=")]
     stages = review[review.index("# Wall-clock backstop (#76)") :]
     if not scenario.startswith("description-note"):
         stages = stages.replace('bash "$SCRIPT_DIR/create-review.sh"', "submit_review")
@@ -331,8 +329,15 @@ elif [[ "$scenario" == council* ]]; then
   fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
-elif [[ "$scenario" == security-healthy ]]; then
+elif [[ "$scenario" == security-healthy || "$scenario" == blocked-finder ]]; then
+  CHECK_RUN_ID="" BASE_REF=main diff_scoped=0 PRA_BOT_LOGIN_REST=app
+  find_status_comment() { printf 21; }
+  status_comment_body() { :; }
+  start_check_run() { printf 42; }
   CODE_FINDER_COUNCIL_MODELS=model-one,model-two,model-three
+  if [[ "$scenario" == blocked-finder ]]; then
+    CODE_FINDER_COUNCIL_MODELS=claude:unavailable
+  fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   meta='{"body":"PR claims"}'
   build_intent_file() { printf 'PR claims\n' >"$INTENT_FILE"; }
@@ -378,7 +383,8 @@ resolve_tunable() {
 }
 require_real_codex() { :; }
 require_claude_version() { :; }
-check_claude_sandbox() { :; }
+check_claude_sandbox() { [[ "$scenario" != blocked-finder ]]; }
+require_commands() { :; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
 edit_status_comment() { printf '%s\n' "$4" >"$SCRATCH/status.txt"; }
@@ -509,7 +515,7 @@ run_agent() {
                     handlers,
                     helpers,
                     trap,
-                    routing if scenario == "security-healthy" else "",
+                    routing if scenario in ("security-healthy", "blocked-finder") else "",
                     stages,
                 )
             ),
@@ -525,6 +531,15 @@ run_agent() {
         text=True,
         timeout=20,
     )
+
+
+@pytest.mark.parametrize("harness", ["codex", "claude"])
+def test_blocked_finder_concludes_the_live_check_before_any_prompt(tmp_path, harness):
+    result = _run_review(tmp_path, harness, "blocked-finder")
+    assert result.returncode != 0
+    assert not (tmp_path / "calls").exists()
+    assert json.loads((tmp_path / "check.json").read_text())["conclusion"] == "neutral"
+    assert "Review failed" in (tmp_path / "status.txt").read_text()
 
 
 def test_dry_run_renders_verified_intent_corrections_in_one_body_note(tmp_path):

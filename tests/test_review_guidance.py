@@ -66,7 +66,7 @@ def test_only_applicable_base_guidance_reaches_each_finder(base_repo, tmp_path, 
     )
     dispatch = (DAEMON / "review-stage-find.sh").read_text()
     load_start = dispatch.index("GUIDANCE_BASENAME=")
-    load_end = dispatch.index("# Post (or reuse)", load_start)
+    load_end = dispatch.index("# Wall-clock backstop", load_start)
     dispatch_start = dispatch.index('role_count="${#LENS_LABELS[@]}"')
     dispatch_end = dispatch.index("# Preserve only accounting sidecars", dispatch_start)
     intent_dir = tmp_path / "private-intent"

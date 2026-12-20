@@ -1,6 +1,51 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+# Post (or reuse) status before the review so the author can see its scope.
+STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
+STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
+if [[ $diff_scoped -eq 1 ]]; then
+  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "$LAST_SHA" "$HEAD_OID" "$BASE_REF")"
+else
+  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "" "$HEAD_OID" "$BASE_REF")"
+fi
+if [[ $DRY_RUN -eq 0 ]]; then
+  STATUS_COMMENT_ID="$(find_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")"
+  if [[ -n "$STATUS_COMMENT_ID" ]]; then
+    STATUS_TRAIL_PRIOR="$(status_comment_body "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" |
+      python3 "$SCRIPT_DIR/status_trail.py" 2>/dev/null || true)"
+  fi
+
+  # Do not add this SHA to the trail until the review is complete.
+  reviewing_body="$(render_status_comment \
+    "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
+      "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
+    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR" "" \
+    "$PRA_BOT_LOGIN_GQL" reviewing)"
+  if [[ -n "$STATUS_COMMENT_ID" ]]; then
+    edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewing_body"
+    log_info "status comment reused (${STATUS_COMMENT_ID})"
+  else
+    STATUS_COMMENT_ID="$(post_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$reviewing_body")"
+    if [[ -n "$STATUS_COMMENT_ID" ]]; then
+      log_info "status comment posted (${STATUS_COMMENT_ID})"
+    else
+      log_info "status comment unavailable (non-fatal)"
+    fi
+  fi
+
+  check_details_url=""
+  [[ -n "$STATUS_COMMENT_ID" ]] && check_details_url="${PR_URL}#issuecomment-${STATUS_COMMENT_ID}"
+  CHECK_RUN_ID="$(start_check_run "$BASE_OWNER" "$BASE_REPO" "$HEAD_OID" "$check_details_url")"
+  if [[ -n "$CHECK_RUN_ID" ]]; then
+    log_info "check run started (${CHECK_RUN_ID})"
+  else
+    log_info "check run unavailable (non-fatal)"
+  fi
+fi
+
+require_review_harness "$REVIEW_HARNESS" || exit 1
+
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 DIFF_SECTIONS="$(LC_ALL=C awk '
@@ -96,49 +141,6 @@ if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API
 elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
   rm -f "$SCRATCH/$GUIDANCE_BASENAME"
   GUIDANCE_BASENAME=""
-fi
-
-# Post (or reuse) status before the review so the author can see its scope.
-STATUS_FILES="$(python3 "$SCRIPT_DIR/diff_paths.py" "$DIFF_FILE")"
-STATUS_FILE_COUNT="$(printf '%s' "$STATUS_FILES" | grep -c . || true)"
-if [[ $diff_scoped -eq 1 ]]; then
-  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "$LAST_SHA" "$HEAD_OID" "$BASE_REF")"
-else
-  STATUS_SCOPE="$(status_scope_link "$HEAD_REPO_URL" "" "$HEAD_OID" "$BASE_REF")"
-fi
-if [[ $DRY_RUN -eq 0 ]]; then
-  STATUS_COMMENT_ID="$(find_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$PRA_BOT_LOGIN_REST")"
-  if [[ -n "$STATUS_COMMENT_ID" ]]; then
-    STATUS_TRAIL_PRIOR="$(status_comment_body "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" |
-      python3 "$SCRIPT_DIR/status_trail.py" 2>/dev/null || true)"
-  fi
-
-  # Do not add this SHA to the trail until the review is complete.
-  reviewing_body="$(render_status_comment \
-    "$(render_status_headline "$PRA_BOT_LOGIN_GQL" reviewing \
-      "$(status_sha_link "$HEAD_REPO_URL" "$HEAD_OID")" "$HEAD_OID")" \
-    "$STATUS_SCOPE" "$STATUS_FILE_COUNT" "$STATUS_FILES" "" "$STATUS_TRAIL_PRIOR" "" \
-    "$PRA_BOT_LOGIN_GQL" reviewing)"
-  if [[ -n "$STATUS_COMMENT_ID" ]]; then
-    edit_status_comment "$BASE_OWNER" "$BASE_REPO" "$STATUS_COMMENT_ID" "$reviewing_body"
-    log_info "status comment reused (${STATUS_COMMENT_ID})"
-  else
-    STATUS_COMMENT_ID="$(post_status_comment "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$reviewing_body")"
-    if [[ -n "$STATUS_COMMENT_ID" ]]; then
-      log_info "status comment posted (${STATUS_COMMENT_ID})"
-    else
-      log_info "status comment unavailable (non-fatal)"
-    fi
-  fi
-
-  check_details_url=""
-  [[ -n "$STATUS_COMMENT_ID" ]] && check_details_url="${PR_URL}#issuecomment-${STATUS_COMMENT_ID}"
-  CHECK_RUN_ID="$(start_check_run "$BASE_OWNER" "$BASE_REPO" "$HEAD_OID" "$check_details_url")"
-  if [[ -n "$CHECK_RUN_ID" ]]; then
-    log_info "check run started (${CHECK_RUN_ID})"
-  else
-    log_info "check run unavailable (non-fatal)"
-  fi
 fi
 
 # Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
