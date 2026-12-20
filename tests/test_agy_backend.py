@@ -141,7 +141,7 @@ def test_agy_risk_check_uses_low_by_default_and_respects_overrides(base, risk_mo
             "-c",
             'set -euo pipefail; source "$1"; uname() { printf Darwin; }; '
             'REVIEW_HARNESS=agy REVIEW_MODEL="$2" REVIEW_EFFORT=high; '
-            'RISK_CHECK_MODEL="$5" run_risk_check "$3" "$4"',
+            'RISK_CHECK_MODEL="$5" run_risk_check "$3" "$4" "$REVIEW_MODEL"',
             "_",
             str(LIB),
             MODEL,

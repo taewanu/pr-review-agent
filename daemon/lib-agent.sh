@@ -644,7 +644,7 @@ run_role_agents() {
 }
 
 run_risk_check() (
-  local diff="$1" outputs="$2" model="${3:-$REVIEW_MODEL}"
+  local diff="$1" outputs="$2" model="$3"
   local workdir target harness slot="" effort="${REVIEW_EFFORT:-}" raw="$outputs/.pr-review-raw-risk-check.txt"
   target="$(resolve_step_settings risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model" "$effort")" || return 1
   [[ "${target%%:*}" == "$REVIEW_HARNESS" ]] || require_review_harness "${target%%:*}" || return 1
