@@ -126,11 +126,18 @@ write_run_file() {
 # Older Claude versions ignore the network allowlist and wait for approval nobody can give.
 CLAUDE_MIN_VERSION=2.1.281
 
+_checked_harnesses=" "
 require_review_harness() {
+  [[ "$_checked_harnesses" != *" $1 "* ]] || return 0
   case "$1" in
-    claude) require_claude_version && check_claude_sandbox ;;
+    claude)
+      require_claude_version || return 1
+      check_claude_sandbox || return 1
+      ;;
     codex) require_real_codex || return 1 ;;
+    agy) require_commands agy || return 1 ;;
   esac
+  _checked_harnesses+="$1 "
 }
 
 require_claude_version() {

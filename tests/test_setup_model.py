@@ -2281,6 +2281,22 @@ def test_blocked_claude_stops_setup_before_a_paid_test_call(base, primary):
     assert _model_calls(calls) == []
 
 
+@pytest.mark.parametrize("diagnose", [True, False])
+def test_secondary_sandbox_check_is_independent_of_effort_catalogs(base, diagnose):
+    calls = base / "calls.log"
+    env = _env(base, FAKE_CALLS=str(calls))
+    (base / "fakebin" / "claude.blocked").touch()
+    dotenv = _dotenv(base)
+    body = PASSING_CHECKS["codex"][0] + "CODE_FINDER_COUNCIL_MODELS=claude:sonnet\n"
+    dotenv.write_text(body)
+    args = ["--check", "--test-call"] if diagnose else ["--model", "example-first"]
+    result = _run(base, args, dotenv, env)
+    assert result.returncode == 1
+    assert "sandbox unavailable" in result.stderr
+    assert _model_calls(calls) == []
+    assert dotenv.read_text() == body
+
+
 @pytest.mark.parametrize("case", PASSING_CHECKS)
 def test_check_passing_reports_each_check_and_makes_no_model_call(base, case):
     body, lines = PASSING_CHECKS[case]

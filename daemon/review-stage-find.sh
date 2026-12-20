@@ -28,6 +28,17 @@ semgrep_rule_count="$(jq '.semgrep_findings | length' <<<"$route")"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 CLAUDE_SLOT_POOL_SIZE="$(resolve_tunable CLAUDE_SLOT_POOL_SIZE "$SCRIPT_DIR/../.env")"
 [[ -n "$CLAUDE_SLOT_POOL_SIZE" ]] && export CLAUDE_SLOT_POOL_SIZE
+# Check mandatory Finders before Risk Check can spend quota. Risk selects the others.
+first_finder="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" 1 "$REVIEW_HARNESS" "$REVIEW_MODEL")"
+if [[ "${first_finder%%:*}" != "$REVIEW_HARNESS" ]]; then
+  require_review_harness "${first_finder%%:*}" || exit 1
+fi
+if [[ "$RUN_INTENT_FINDER" == true ]]; then
+  intent_target="$(resolve_step_settings intent "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
+  if [[ "${intent_target%%:*}" != "$REVIEW_HARNESS" ]]; then
+    require_review_harness "${intent_target%%:*}" || exit 1
+  fi
+fi
 model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
   if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
@@ -191,10 +202,6 @@ for role_i in "${!LENS_LABELS[@]}"; do
       LENS_RAW_FILES+=("$member_raw")
     fi
     if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
-      if [[ "$member_harness" == agy ]] && ! command -v agy >/dev/null 2>&1; then
-        log_err "Code Finder council requires 'agy' on PATH"
-        exit 1
-      fi
       require_review_harness "$member_harness" || exit 1
     fi
     [[ "$member_harness" == claude ]] || merge_harness="$member_harness"

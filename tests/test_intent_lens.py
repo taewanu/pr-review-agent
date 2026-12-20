@@ -319,6 +319,22 @@ def _run_routing(
     return result.stdout.splitlines()
 
 
+@pytest.mark.parametrize("key", ["CODE_FINDER_COUNCIL_MODELS", "INTENT_FINDER_MODEL"])
+def test_blocked_mandatory_finder_stops_before_risk_check(tmp_path, monkeypatch, key):
+    monkeypatch.setenv(key, "codex:unavailable")
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_routing(tmp_path, "a claim", 0)
+    assert (tmp_path / "code-output/cli-checked").exists()
+    assert not (tmp_path / "code-output/risk-check-called").exists()
+
+
+def test_conditional_finder_does_not_block_a_standard_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODE_FINDER_COUNCIL_MODELS", "first,codex:unavailable")
+    _run_routing(tmp_path, "", 0)
+    assert (tmp_path / "code-output/risk-check-called").exists()
+    assert not (tmp_path / "code-output/cli-checked").exists()
+
+
 def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
     return "run" if "run" in _run_routing(tmp_path, body, issue_count) else "skip"
 

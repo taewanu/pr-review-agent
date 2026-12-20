@@ -608,9 +608,6 @@ check_effort() {
 }
 
 run_test_call() (
-  if [[ "$cli" == claude && "$mode" != --check ]]; then
-    check_claude_sandbox || return 1
-  fi
   # shellcheck disable=SC2034  # run_agent reads them
   REVIEW_HARNESS="$cli" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort"
   # The agent runs in an empty directory, so the call carries no code.
@@ -694,18 +691,19 @@ check_effort_rows() (
   done
 )
 
-check_probe_efforts() {
+check_secondary_harnesses() {
   local harness target
-  if [[ "$mode" == --check ]]; then
-    for harness in claude codex; do
-      [[ "$cli" != "$harness" ]] || continue
-      for target in "${probe_step_targets[@]}"; do
-        [[ "${target%%:*}" == "$harness" ]] || continue
-        require_review_harness "$harness" || return 1
-        break
-      done
+  for harness in claude codex; do
+    [[ "$cli" != "$harness" ]] || continue
+    for target in "${probe_step_targets[@]}"; do
+      [[ "${target%%:*}" == "$harness" ]] || continue
+      require_review_harness "$harness" || return 1
+      break
     done
-  fi
+  done
+}
+
+check_probe_efforts() {
   check_effort_rows codex && check_effort_rows agy
 }
 
@@ -1136,6 +1134,7 @@ if [[ "$mode" == --check ]]; then
     check "per-PR clones outside the system temp directories" check_temp_root || true
   fi
   if ((${#probe_step_targets[@]})); then
+    check_secondary_harnesses || failed=1
     if [[ "$failed" != 0 || ("$cli" != claude && -z "${catalog:-}") ]]; then
       skip "workflow efforts supported"
     else
@@ -1478,6 +1477,10 @@ if [[ "$mode" == wizard ]]; then
   fi
 fi
 if [[ "$test_call" == 1 ]]; then
+  if [[ "$cli" == claude ]]; then
+    check_claude_sandbox || exit 1
+  fi
+  check_secondary_harnesses || exit 1
   run_test_call || exit 1
   test_step_models || exit 1
 else
