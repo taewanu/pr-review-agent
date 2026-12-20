@@ -258,6 +258,17 @@ def usage_tokens(event: dict) -> int:
     )
 
 
+def native_usage_limit(event: dict) -> bool:
+    # Only the terminal CLI failure is authoritative. Agent text can quote the same message.
+    error = event.get("error")
+    if event.get("type") != "turn.failed" or not isinstance(error, dict):
+        return False
+    message = error.get("message")
+    return isinstance(message, str) and message.replace("’", "'").startswith(
+        ("You've hit your usage limit.", "You've hit your usage limit for ")
+    )
+
+
 def follow(events: Path, pid: int, poll: float = 0.2) -> Iterator[str]:
     """Yield the lines appended to `events` until process `pid` is gone. One read
     after it is gone drains what it wrote; a process that escaped the kill and
@@ -295,9 +306,12 @@ def format_stream(
     *,
     stderr_out: Path | None = None,
     usage_out: Path | None = None,
+    quota_out: Path | None = None,
 ) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
+    if quota_out is not None:
+        quota_out.unlink(missing_ok=True)
     start = clock()
     roots = clone_roots()
     failed = False
@@ -305,6 +319,7 @@ def format_stream(
     tokens = None
     usage = {}
     tool_calls = 0
+    quota_reached = False
     for line in lines:
         try:
             event = json.loads(line)
@@ -313,6 +328,7 @@ def format_stream(
         if not isinstance(event, dict):
             continue
         event_type = event.get("type")
+        quota_reached = quota_reached or native_usage_limit(event)
         if event_type == "turn.completed":
             tokens = (tokens or 0) + usage_tokens(event)
             event_usage = event.get("usage") or {}
@@ -342,6 +358,8 @@ def format_stream(
         tokens_out.write_text(str(tokens))
         write_usage(usage_out, [usage], tool_calls)
         emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
+    if quota_reached and quota_out is not None:
+        quota_out.write_text("0")
     return 1 if failed else 0
 
 
@@ -362,6 +380,7 @@ def main() -> int:
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
     fmt_p.add_argument("--stderr-out", type=Path)
     fmt_p.add_argument("--usage-out", type=Path)
+    fmt_p.add_argument("--quota-out", type=Path)
     sub.add_parser("check")
     args = parser.parse_args()
     if args.cmd == "format":
@@ -371,6 +390,7 @@ def main() -> int:
             args.tokens_out,
             stderr_out=args.stderr_out,
             usage_out=args.usage_out,
+            quota_out=args.quota_out,
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":

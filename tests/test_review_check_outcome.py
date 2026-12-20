@@ -744,11 +744,11 @@ def test_code_council_does_not_recover_from_an_account_failure(tmp_path):
     assert "could not authenticate" in result.stderr
 
 
-def test_code_council_does_not_recover_from_an_agy_quota_failure(tmp_path):
+def test_code_council_keeps_valid_peer_after_an_agy_quota_failure(tmp_path):
     result = _run_review(tmp_path, "agy", "council-agy-quota")
-    assert result.returncode != 0
-    assert "failure: session-limit " in result.stderr
-    assert "Review paused" in (tmp_path / "status.txt").read_text()
+    assert result.returncode == 0, result.stderr
+    assert "continuing with the remaining Code Finders" in result.stderr
+    assert "Review paused" not in (tmp_path / "status.txt").read_text()
 
 
 def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_path):

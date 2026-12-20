@@ -393,7 +393,7 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
     .map((agent) => ({
       id: known.has(agent.id) ? `${agent.name}:${agent.id}` : agent.id,
       label: agentLabel(agent.name),
-      model: agent.model,
+      model: agent.retry ? `${agent.model} · ${agent.retry}` : agent.model,
       condition: '',
       editable: false,
       agent,
@@ -427,7 +427,7 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
         return {
           ...normalized,
           agent,
-          model: agent.model,
+          model: agent.retry ? `${agent.model} · ${agent.retry}` : agent.model,
           status: agent.status,
           error: agent.error,
         };

@@ -31,6 +31,7 @@ export type Agent = {
   error?: string;
   tokens?: number;
   cost?: number;
+  retry?: string;
 };
 export type Phase = Omit<Agent, 'model' | 'tokens' | 'cost' | 'error'>;
 export type Review = {
@@ -206,6 +207,17 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
         started: e.time,
       };
       review.agents.push(agent);
+    }
+    if (e.event === 'agent-start') {
+      agent.name = clean(e.name ?? agent.name);
+      agent.model = clean(`${e.harness ?? ''}:${e.model ?? ''}`);
+      agent.status = 'running';
+      agent.started = e.time;
+      agent.ended = undefined;
+      agent.error = undefined;
+      agent.tokens = undefined;
+      agent.cost = undefined;
+      agent.retry = e.message ? clean(e.message) : undefined;
     }
     if (e.event === 'agent-end') {
       agent.status = e.code === 0 ? 'done' : 'failed';

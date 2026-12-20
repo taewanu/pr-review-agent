@@ -123,6 +123,7 @@ offer_initial_review_setup() {
 offer_initial_review_setup
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
+REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
 log_info "harness: ${REVIEW_HARNESS}"
 
 require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1

@@ -201,6 +201,38 @@ test('duplicate endings do not double-count and review end cannot leave running 
   assert.ok(state.reviews[0].agents.every((a) => a.status !== 'running'));
 });
 
+test('a fallback retry replaces the same agent and keeps cumulative ending usage', () => {
+  let state = reduceEvent(
+    emptyState(),
+    event({ event: 'agent-start', id: 'code', name: 'code', harness: 'agy', model: 'first' }),
+  );
+  state = reduceEvent(
+    state,
+    event({ event: 'agent-end', id: 'code', code: 1, error: 'quota', tokens: 20 }),
+  );
+  state = reduceEvent(
+    state,
+    event({
+      event: 'agent-start',
+      id: 'code',
+      name: 'code',
+      harness: 'codex',
+      model: 'fallback',
+      message: 'quota fallback from agy:first',
+    }),
+  );
+  const retry = state.reviews[0].agents[0];
+  assert.equal(state.reviews[0].agents.length, 1);
+  assert.equal(retry.status, 'running');
+  assert.equal(retry.model, 'codex:fallback');
+  assert.equal(retry.retry, 'quota fallback from agy:first');
+  assert.equal(retry.error, undefined);
+  assert.equal(retry.tokens, undefined);
+
+  state = reduceEvent(state, event({ event: 'agent-end', id: 'code', code: 0, tokens: 70 }));
+  assert.equal(state.reviews[0].agents[0].tokens, 70);
+});
+
 test('shutdown marks unfinished calls interrupted, never successful', () => {
   const state = reduceEvent(emptyState(), event({ event: 'agent-start', id: 'a' }));
   const closed = interruptReviews(state, 3);

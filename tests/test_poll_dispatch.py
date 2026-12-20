@@ -472,6 +472,21 @@ def test_dry_run_dispatches_read_only_without_advancing_review_state(tmp_path, r
     assert ("1 failed" in res.stderr) == bool(review_fail)
 
 
+def test_exhausted_role_defers_only_the_failed_head_and_mode(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / f"session-pause-review-1-example+example-1-{SHA_HEAD}.epoch").write_text(
+        "4102444800\n"
+    )
+    prs = [_pr(1), _pr(2)]
+    dry = _run_poll(tmp_path / "dry", prs, state_dir=state, dry_run=True)
+    assert not dry.reviewed(1) and dry.reviewed(2)
+    new = _run_poll(tmp_path / "new", [_pr(1, head=SHA_PRIOR)], state_dir=state, dry_run=True)
+    assert new.reviewed(1)
+    live = _run_poll(tmp_path / "live", prs, state_dir=state)
+    assert live.reviewed(1)
+
+
 def test_live_dry_run_skips_only_published_results_for_the_same_pr_and_head(tmp_path):
     state_dir = tmp_path / "state"
     prs = [_pr(1), _pr(2)]

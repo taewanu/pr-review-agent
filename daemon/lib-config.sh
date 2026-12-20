@@ -68,7 +68,8 @@ resolve_step_target() {
     printf '%s:%s\n' "$3" "$4"
   else
     [[ "$spec" != *,* ]] || {
-      log_err "$key takes one model"; return 1
+      log_err "$key takes one model"
+      return 1
     }
     parse_code_finder_models "$spec" "$3"
   fi
@@ -80,6 +81,23 @@ risk_check_effort() {
   elif [[ "$2" == "$3" ]]; then
     printf '%s' "$4"
   fi
+}
+
+resolve_review_fallbacks() {
+  local spec targets target
+  spec="$(resolve_tunable REVIEW_FALLBACK_MODELS "$1")"
+  [[ -n "$spec" ]] || return 0
+  targets="$(parse_code_finder_models "$spec" explicit REVIEW_FALLBACK_MODELS)" || return 1
+  while IFS= read -r target; do
+    case "$target" in
+      codex:* | agy:gemini-*) ;;
+      *)
+        log_err "REVIEW_FALLBACK_MODELS requires codex:model or agy:gemini-model"
+        return 1
+        ;;
+    esac
+  done <<<"$targets"
+  printf '%s\n' "$targets"
 }
 
 resolve_code_finder_council() {
@@ -98,8 +116,9 @@ resolve_code_finder_council() {
 
 parse_code_finder_models() {
   local spec selected_harness selected_model i entries=() selected=()
+  local setting="${3:-CODE_FINDER_COUNCIL_MODELS}"
   if [[ "$1" == *$'\n'* || "$1" == *, ]]; then
-    log_err "CODE_FINDER_COUNCIL_MODELS must be a comma-separated list of models"
+    log_err "$setting must be a comma-separated list of models"
     return 1
   fi
   IFS=, read -r -a entries <<<"$1"
@@ -116,11 +135,11 @@ parse_code_finder_models() {
     if [[ "$selected_harness" != claude && "$selected_harness" != codex && "$selected_harness" != agy ]] ||
       [[ -z "$selected_model" || "$selected_model" == -* || "$selected_model" == *:* || ! "$selected_model" =~ $DOTENV_VALUE_RE ]] ||
       [[ "$selected_harness" == codex && "$selected_model" == claude-* ]]; then
-      log_err "CODE_FINDER_COUNCIL_MODELS entry $((i + 1)) must be a model or harness:model"
+      log_err "$setting entry $((i + 1)) must be a model or harness:model"
       return 1
     fi
     if ((i > 0)) && [[ " ${selected[*]} " == *" $selected_harness:$selected_model "* ]]; then
-      log_err "CODE_FINDER_COUNCIL_MODELS must list distinct models"
+      log_err "$setting must list distinct models"
       return 1
     fi
     selected+=("$selected_harness:$selected_model")

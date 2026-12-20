@@ -244,45 +244,130 @@ run_agent() (
   if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]]; then
     rm -rf -- "$4.account"
   fi
-  rm -rf -- "$4.quota"
-  ui_event agent-start --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --model "$model" --harness "$harness"
-  case "$harness" in
-    claude) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_claude "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
-    codex) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_codex "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
-    agy) REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" run_agent_agy "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$? ;;
-    *)
-      log_err "run_agent: unknown harness '${REVIEW_HARNESS}'"
-      return 1
-      ;;
-  esac
-  record_usage_observation "$4.usage.json" "$harness" "$model" "$step"
-  ui_event agent-end --name "${PRA_UI_AGENT_NAME:-$5}" --raw "$4" --code "$rc" --harness "$harness"
-  local deadline pause_until
-  if [[ "$harness" == agy ]] && ((rc != 0)) &&
-    deadline="$(python3 "$here/stderr_diagnostics.py" "$4.stderr")" &&
-    pause_until="$(session_pause_write "$deadline")"; then
-    write_run_file "$4.quota" "$pause_until" || true
-    log_info "agy quota reached, pausing polling until $(format_clock_time "$pause_until")"
+  local primary="$harness:$model" pool deadline earliest="" attempted=" " prior="" fallback="" ran=0
+  local targets="$primary" note=() effort="${REVIEW_EFFORT:-}"
+  if [[ -n "${REVIEW_FALLBACK_TARGETS:-}" && "$harness" != claude ]]; then
+    case "$step" in
+      code | code-*)
+        if ((${code_member_count:-1} <= 1)) || [[ "${retry_council:-0}" == 1 ]]; then
+          targets+=$'\n'"$REVIEW_FALLBACK_TARGETS"
+        fi
+        ;;
+      risk-check | intent | security | verifier-code | verifier-intent | verifier-security)
+        targets+=$'\n'"$REVIEW_FALLBACK_TARGETS"
+        ;;
+    esac
   fi
-  if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]] && ((rc != 0 && rc != TIMEOUT_EXIT)) &&
-    reason="$(python3 "$here/harness_account.py" "$harness" "$4")" &&
-    [[ -n "$reason" ]]; then
-    write_run_file "$4.account" "$reason" || true
+  rm -rf -- "$4.quota" "$4.codex-quota"
+  while IFS=: read -r harness model; do
+    if [[ "$harness:$model" != "$primary" && " ${tried_council_targets:-} " == *" $harness:$model "* ]]; then
+      continue
+    fi
+    pool="$(review_quota_pool "$harness" "$model")" || return 1
+    [[ "$attempted" != *" $pool "* ]] || continue
+    attempted+="$pool "
+    if [[ "$harness" != claude ]] && deadline="$(session_pause_active --read-only "$pool")"; then
+      log_info "$step: skipping $harness:$model until $(format_clock_time "$deadline")"
+      rc=1
+    else
+      if [[ "$harness:$model" != "$primary" ]]; then
+        if ! command -v "$harness" >/dev/null 2>&1 || ! require_review_harness "$harness"; then
+          log_info "$step: fallback $harness unavailable"
+          continue
+        fi
+        effort=""
+        fallback="quota fallback from $primary"
+        note=(--message "$fallback")
+        log_info "$step: $fallback to $harness:$model"
+        if [[ -f "$4.tokens" && ! -L "$4.tokens" ]]; then
+          prior="$(cat "$4.tokens")"
+        fi
+      fi
+      ran=1
+      rc=0
+      ui_event agent-start --name "$step" --raw "$4" --model "$model" --harness "$harness" ${note[@]+"${note[@]}"}
+      REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" \
+        "run_agent_$harness" "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$?
+      record_usage_observation "$4.usage.json" "$harness" "$model" "$step"
+      if [[ "$prior" =~ ^[0-9]+$ ]]; then
+        local current=0
+        [[ ! -f "$4.tokens" ]] || current="$(cat "$4.tokens")"
+        [[ "$current" =~ ^[0-9]+$ ]] && write_run_file "$4.tokens" "$((prior + current))"
+      fi
+      ui_event agent-end --name "$step" --raw "$4" --code "$rc" --harness "$harness"
+      ((rc != 0)) || return 0
+      deadline=""
+      if ! deadline="$(review_quota_deadline "$harness" "$4")"; then
+        if [[ "${REVIEW_CHECK_ACCOUNT:-0}" == 1 ]] && ((rc != TIMEOUT_EXIT)) &&
+          reason="$(python3 "$here/harness_account.py" "$harness" "$4")" && [[ -n "$reason" ]]; then
+          write_run_file "$4.account" "$reason" || true
+        fi
+        return "$rc"
+      fi
+      deadline="$(session_pause_write "$deadline" "$pool")" || return "$rc"
+      log_info "$step: $pool quota reached until $(format_clock_time "$deadline")"
+    fi
+    if [[ -z "$earliest" || "$deadline" -lt "$earliest" ]]; then
+      earliest="$deadline"
+    fi
+  done <<<"$targets"
+  # The merge reads every path, even for a council member skipped before launch.
+  write_run_file "$4" "" || return 1
+  if ((ran == 0)) && [[ "${retry_council:-0}" != 1 ]]; then
+    write_run_file "$4.stderr" "quota pause until $(format_clock_time "$earliest")"
+    ui_event agent-start --name "$step" --raw "$4" --model "${primary#*:}" --harness "${primary%%:*}"
+    ui_event agent-end --name "$step" --raw "$4" --code "$rc" --harness "${primary%%:*}"
   fi
+  write_run_file "$4.quota" "$earliest"
   return "$rc"
 )
 
+review_quota_deadline() {
+  case "$1" in
+    agy) python3 "$(dirname "${BASH_SOURCE[0]}")/stderr_diagnostics.py" "$2.stderr" ;;
+    codex) [[ -s "$2.codex-quota" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+review_quota_pool() {
+  case "$1:$2" in
+    agy:gemini-*) printf agy-gemini ;;
+    agy:*) printf agy-third-party ;;
+    codex:* | claude:*) printf '%s' "$1" ;;
+    *)
+      log_err "run_agent: unknown harness '$1'"
+      return 1
+      ;;
+  esac
+}
+
 stop_on_review_quota_failure() {
-  local raw deadline
+  local raw deadline code_reset=0 required_reset=0 scope
   for raw in "$@"; do
     [[ -s "$raw.quota" ]] || continue
     IFS= read -r deadline <"$raw.quota" || continue
     [[ "$deadline" =~ ^[0-9]+$ ]] || continue
-    # shellcheck disable=SC2034
-    STATUS_PAUSE_UNTIL="$deadline"
-    log_failure session-limit "$PR_URL" "$HEAD_OID" "agy quota reached"
-    exit 1
+    # Any Code Finder can cover the code role. Every other required role must recover.
+    case "${raw##*/}" in
+      .pr-review-raw.txt | .pr-review-raw-code-*.txt)
+        if ((code_reset == 0 || deadline < code_reset)); then
+          code_reset=$deadline
+        fi
+        ;;
+      *) ((deadline <= required_reset)) || required_reset=$deadline ;;
+    esac
   done
+  ((code_reset <= required_reset)) || required_reset=$code_reset
+  ((required_reset > 0)) || return 0
+  # shellcheck disable=SC2034
+  STATUS_PAUSE_UNTIL="$required_reset"
+  if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 ]]; then
+    scope="$(review_pause_scope "$DRY_RUN" "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" "$HEAD_OID")"
+    session_pause_write "$required_reset" "$scope" >/dev/null || true
+  fi
+  log_failure session-limit "$PR_URL" "$HEAD_OID" "no available model for required role"
+  exit 1
 }
 
 stop_on_review_account_failure() {
@@ -393,7 +478,7 @@ run_agent_codex() {
   pid=$!
   python3 "$here/codex_exec.py" format --events "$raw.events" --while-pid "$pid" \
     --prefix "$(log_agent_prefix "$phase")" --tokens-out "$raw.tokens" \
-    --stderr-out "$raw.stderr" --usage-out "$raw.usage.json" || format_rc=$?
+    --stderr-out "$raw.stderr" --usage-out "$raw.usage.json" --quota-out "$raw.codex-quota" || format_rc=$?
   wait "$pid" || rc=$?
   ((format_rc == 0)) || return "$format_rc"
   return "$rc"
@@ -483,22 +568,26 @@ run_agent_agy() {
   return "$rc"
 }
 
+run_finder() (
+  local secs="$1" slot rc=0
+  shift
+  cd "${PRA_ROLE_WORKDIR:-.}" || exit 1
+  slot="$(acquire_claude_slot "$1 role")" || exit 1
+  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
+  release_claude_slot "$slot"
+  exit "$rc"
+)
+
 # Wait for all roles before scratch cleanup, even after one fails.
 run_role_agents() {
-  local secs="$1" i rc status=0 pids=() roles=() raws=()
+  local secs="$1" i rc status=0 pids=() roles=() raws=() results=()
+  local quota_index="" healthy=() quota_raws=() args=("${@:2}") tried_council_targets=""
   FAILED_FINDER_RAWS=()
   FAILED_FINDER_ROLES=()
   FAILED_FINDER_CODES=()
   shift
   while (($# >= 6)); do
-    (
-      cd "${PRA_ROLE_WORKDIR:-.}" || exit 1
-      slot="$(acquire_claude_slot "$1 role")"
-      rc=0
-      REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
-      release_claude_slot "$slot"
-      exit "$rc"
-    ) &
+    run_finder "$secs" "${@:1:6}" &
     pids+=("$!")
     roles+=("$1")
     raws+=("$3")
@@ -507,6 +596,37 @@ run_role_agents() {
   for ((i = 0; i < ${#pids[@]}; i++)); do
     rc=0
     wait "${pids[$i]}" || rc=$?
+    results+=("$rc")
+    case "${roles[$i]}" in
+      code | code-*)
+        tried_council_targets+=" ${args[i * 6 + 4]}:${args[i * 6 + 5]}"
+        if ((rc == 0)); then
+          healthy+=("${raws[$i]}")
+        elif [[ -s "${raws[$i]}.quota" ]]; then
+          quota_index="${quota_index:-$i}"
+          quota_raws+=("${raws[$i]}.quota")
+        fi
+        ;;
+    esac
+  done
+  if [[ -n "$quota_index" ]] && ((${code_member_count:-1} > 1)); then
+    # A successful exit alone does not mean the peer returned a usable review.
+    if [[ -n "${healthy[0]:-}" ]] &&
+      python3 "$(dirname "${BASH_SOURCE[0]}")/merge_findings.py" --no-style "${healthy[@]}" >/dev/null 2>&1; then
+      log_info "Code Finder quota reached, continuing with the remaining Code Finders"
+      rm -f -- "${quota_raws[@]}"
+    elif [[ -n "${REVIEW_FALLBACK_TARGETS:-}" ]]; then
+      i="$quota_index"
+      rc=0
+      retry_council=1 run_finder "$secs" "${args[@]:i*6:6}" || rc=$?
+      results[i]="$rc"
+      if ((rc == 0)); then
+        rm -f -- "${quota_raws[@]}"
+      fi
+    fi
+  fi
+  for ((i = 0; i < ${#pids[@]}; i++)); do
+    rc="${results[$i]}"
     if ((rc != 0)); then
       FAILED_FINDER_RAWS+=("${raws[$i]}")
       FAILED_FINDER_ROLES+=("${roles[$i]}")
