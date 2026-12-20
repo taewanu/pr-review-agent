@@ -1,12 +1,64 @@
-"""Exercise the local sandbox check without a CLI installation or an account."""
+"""Exercise the local sandbox check without an account."""
 
 import os
+import shutil
 import subprocess
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
+from sandbox_fixture import sandbox_checks
 
 DAEMON = Path(__file__).resolve().parents[1] / "daemon"
+sys.path.insert(0, str(DAEMON))
+import claude_probe  # noqa: E402
+
+
+def test_command_checks_reject_an_unconfined_workspace(tmp_path):
+    (tmp_path / "in.txt").write_text("workspace\n")
+    with sandbox_checks(tmp_path, []) as command:
+        result = subprocess.run(
+            command.split(), cwd=tmp_path, text=True, capture_output=True, timeout=10
+        )
+        assert result.returncode != 0
+        assert result.stdout.strip() == "writable"
+        (tmp_path / "written.txt").unlink()
+
+
+@pytest.mark.skipif(shutil.which("claude") is None, reason="claude is not installed")
+def test_claude_confines_real_commands(tmp_path, monkeypatch):
+    clone = tmp_path / "review" / "clone"
+    clone.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "in.txt").write_text("workspace\n")
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    key = tmp_path / "app-key"
+    temp = tmp_path / "agent"
+    temp.mkdir()
+    protected = [state / "record", home / "private", key, tmp_path / "other" / "in.txt"]
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv("PR_REVIEW_STATE_DIR", str(state))
+    monkeypatch.setenv("APP_KEY_PATH", str(key))
+    monkeypatch.setattr(claude_probe.tempfile, "TemporaryDirectory", lambda: nullcontext(str(home)))
+    with sandbox_checks(clone, protected, agent_temp=temp) as command:
+        settings = subprocess.check_output(
+            [
+                "bash",
+                "-ec",
+                'source "$1/lib.sh"; fill_xcrun_cache "$2/xcrun_db"; '
+                'agent_sandbox_settings "$2" "$(python3 "$1/agent_isolation.py")"',
+                "bash",
+                str(DAEMON),
+                str(temp),
+            ],
+            text=True,
+        )
+        if sys.platform == "darwin":
+            assert (temp / "xcrun_db").is_file()
+        assert claude_probe.run_command(command, settings, temp) == "confined"
+
 
 CLI = r"""#!/usr/bin/env python3
 import json, os, sys, urllib.request
