@@ -224,6 +224,7 @@ def _run_routing(
     extra_path: str | None = None,
     risk_response: str = '{"risky":false}',
     added: str = "new",
+    risk_model: str = "",
 ) -> list[str]:
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
@@ -258,7 +259,8 @@ def _run_routing(
     touch "$PRA_UI_EVENTS"
     source "$5"
     REVIEW_HARNESS=claude REVIEW_MODEL=default REVIEW_EFFORT=high
-    RISK_CHECK_MODEL=
+    RISK_CHECK_MODEL="$7"
+    require_review_harness() { touch "$CODE_DIR/cli-checked"; return 1; }
     risk_response="$6"
     run_agent() {
       [[ "$1:$5:$6:$REVIEW_MODEL" == read-only:risk-check:review-agent-risk-check:haiku &&
@@ -300,6 +302,7 @@ def _run_routing(
             ),
             str(LIB),
             risk_response,
+            risk_model,
         ],
         capture_output=True,
         text=True,
@@ -389,7 +392,8 @@ def test_numbered_diff_fits_exactly_or_falls_back_to_the_complete_file(tmp_path)
     assert b"static-signal" in prompt and prompt.endswith(numbered)
 
     large = tmp_path / "large"
-    output = _run_routing(large, "", 0, added=last_line + "!")
+    output = _run_routing(large, "", 0, added=last_line + "!", risk_model="codex:unavailable")
+    assert not (large / "code-output" / "cli-checked").exists()
     assert not (large / "code-output" / "risk-check-called").exists()
     assert "model_risky=oversized" in output[0]
     assert "code_models=1" in output[0]

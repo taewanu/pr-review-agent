@@ -651,6 +651,10 @@ diff_fits_prompt() {
 }
 
 run_risk_check() (
+  if ! diff_fits_prompt "$1"; then
+    printf 'oversized\n'
+    return 0
+  fi
   local diff="$1" outputs="$2" model="$3"
   local workdir target harness slot="" effort="${REVIEW_EFFORT}" raw="$outputs/.pr-review-raw-risk-check.txt"
   target="$(resolve_step_target risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model")" || return 1
@@ -661,10 +665,6 @@ run_risk_check() (
   trap 'release_claude_slot "$slot"; rm -rf -- "${workdir%/*}"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  if ! diff_fits_prompt "$diff"; then
-    printf 'oversized\n'
-    return 0
-  fi
   cd "$workdir" || return 1
   effort="$(risk_check_effort "$harness" "$model" "$REVIEW_MODEL" "$REVIEW_EFFORT")"
   slot="$(REVIEW_HARNESS="$harness" acquire_claude_slot "risk check")" || return 1
