@@ -54,6 +54,14 @@ export function ModelPicker({
     });
   }
   const count = items.length;
+  if (current && !items.some((item) => item.current)) {
+    items.unshift({
+      label: step?.origin === 'default' ? 'Follow workflow default (not set)' : current,
+      value: current,
+      current: true,
+      section: 'Workflow',
+    });
+  }
   if (member)
     items.push({ label: 'Remove this council member', value: 'remove', section: 'Actions' });
   else if (step?.origin === 'custom')

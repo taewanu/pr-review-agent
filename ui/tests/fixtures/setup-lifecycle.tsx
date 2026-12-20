@@ -383,6 +383,19 @@ assert.match(
 assert.match(readFileSync(join(root, 'save-argv.txt'), 'utf8'), /--max-parallel\n4/);
 await unmount();
 
+// A Finder must keep inheriting while the new CLI has no workflow model.
+saveConfig('codex', '');
+await act(async () => {
+  app = render(<Setup onBack={() => {}} />);
+});
+await act(async () => app.stdin.write('\x1b[B'));
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /› Follow workflow default \(not set\).*✓ current/);
+await act(async () => app.stdin.write('\r'));
+assert.match(app.lastFrame() ?? '', /Selected:.*Code Finder.*\(choose a model\).*default/);
+assert.equal(drafts().length, 0);
+await unmount();
+
 // Waiting state during save shows progress panel, models being tested, and cancels cleanly on Esc.
 saveConfig('claude', 'rendered');
 writeFileSync(join(root, 'bin/setup-model.sh'), '#!/usr/bin/env bash\nsleep 5\n');
