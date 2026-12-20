@@ -2251,6 +2251,16 @@ PASSING_CHECKS = {
 }
 
 
+@pytest.mark.parametrize("key", ["CODE_FINDER_COUNCIL_MODELS", "RISK_CHECK_MODEL"])
+def test_check_detects_a_blocked_secondary_sandbox_even_with_default_effort(base, key):
+    dotenv = _dotenv(base)
+    dotenv.write_text(f"REVIEW_HARNESS=claude\n{key}=codex:example-first\n")
+    env = _env(base, FAKE_CATALOG=_catalog_with_defaults(base), FAKE_SANDBOX_DENIED="1")
+    result = _run(base, ["--check"], dotenv, env)
+    assert result.returncode == 1
+    assert "sandbox_apply: Operation not permitted" in result.stderr
+
+
 @pytest.mark.parametrize("case", PASSING_CHECKS)
 def test_check_passing_reports_each_check_and_makes_no_model_call(base, case):
     body, lines = PASSING_CHECKS[case]

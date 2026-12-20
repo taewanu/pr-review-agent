@@ -692,6 +692,14 @@ check_effort_rows() (
 )
 
 check_probe_efforts() {
+  local target
+  if [[ "$mode" == --check && "$cli" != codex ]]; then
+    for target in "${probe_step_targets[@]}"; do
+      [[ "$target" == codex:* ]] || continue
+      require_real_codex || return 1
+      break
+    done
+  fi
   check_effort_rows codex && check_effort_rows agy
 }
 
