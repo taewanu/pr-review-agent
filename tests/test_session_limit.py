@@ -510,7 +510,7 @@ def test_poll_resumes_and_clears_the_file_once_the_pause_passes(tmp_path: Path):
         ("claude", 'AGY_ERROR: {"error_code":429,"short_error":"Resets in 45m."}', False),
     ],
 )
-def test_live_poll_honors_only_native_agy_quota(tmp_path, harness, stderr, paused):
+def test_native_agy_quota_only_pauses_the_affected_pool(tmp_path, harness, stderr, paused):
     daemon, bindir, state = _poll_setup(tmp_path)
     raw = tmp_path / "finder"
     before = int(time.time())
@@ -540,10 +540,12 @@ run_agent read-only 30 prompt "$4" code
     )
     assert result.returncode == 9, result.stderr
     assert raw.with_suffix(".quota").exists() == paused
-    assert _pause_file(state).exists() == paused
+    assert not _pause_file(state).exists()
+    pool = state / "session-pause-agy-third-party.epoch"
+    assert pool.exists() == paused
     if paused:
-        assert before + 2760 <= int(_pause_file(state).read_text()) <= int(time.time()) + 2760
+        assert before + 2760 <= int(pool.read_text()) <= int(time.time()) + 2760
     poll = _poll(daemon, bindir, state)
     assert poll.returncode == 0, poll.stderr
-    assert ("session limit pause active" in poll.stderr) == paused
-    assert (tmp_path / "gh.calls").exists() != paused
+    assert "session limit pause active" not in poll.stderr
+    assert (tmp_path / "gh.calls").exists()

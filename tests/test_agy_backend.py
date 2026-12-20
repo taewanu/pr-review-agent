@@ -380,7 +380,7 @@ def test_formatter_records_usage_even_when_the_call_fails(tmp_path, status, rc):
     ]
     assert agy_exec.format_stream(lines, "", raw, tokens, usage_out=usage) == rc
     assert raw.exists() == (rc == 0)
-    assert tokens.exists() == (rc == 0)
+    assert tokens.read_text() == "107"
     assert json.loads(usage.read_text()) == {
         "tool_calls": 1,
         "usage": [

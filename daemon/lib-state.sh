@@ -181,7 +181,7 @@ write_heartbeat() {
 }
 
 _session_pause_path() {
-  printf '%s/session-pause.epoch' "$(_state_dir)"
+  printf '%s/session-pause%s.epoch' "$(_state_dir)" "${1:+-$1}"
 }
 
 # Bound both retry storms and overshoot when the quota reset time is unreadable.
@@ -193,12 +193,12 @@ session_pause_write() {
     deadline="$(($(date +%s) + SESSION_PAUSE_FALLBACK_SECONDS))"
   fi
   mkdir -p "$(_state_dir)" || return 1
-  python3 "$(dirname "${BASH_SOURCE[0]}")/session_pause.py" "$(_session_pause_path)" "$deadline"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/session_pause.py" "$(_session_pause_path "${2:-}")" "$deadline"
 }
 
 session_pause_active() {
   local path deadline now
-  path="$(_session_pause_path)"
+  path="$(_session_pause_path "${2:-}")"
   [[ -r "$path" ]] || return 1
   read -r deadline <"$path" 2>/dev/null || deadline=""
   now="$(date +%s)"

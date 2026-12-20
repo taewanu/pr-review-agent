@@ -94,6 +94,13 @@ def format_stream(
         },
     )
     write_usage(usage_out, [counters], tool_calls)
+    tokens = counters.get("input_tokens", 0) + counters.get("output_tokens", 0)
+    if (
+        result.get("status") == "SUCCESS"
+        or "input_tokens" in counters
+        or "output_tokens" in counters
+    ):
+        tokens_out.write_text(str(tokens))
     if result.get("status") != "SUCCESS":
         status = " ".join(str(result.get("status")).split())
         diagnostic = f"{status}: {' '.join(str(result.get('error', '')).split())}"
@@ -103,8 +110,6 @@ def format_stream(
                 stream.write(f"\nagy result: {diagnostic}\n")
         return 1
     raw_out.write_text(str(result.get("response") or ""))
-    tokens = counters.get("input_tokens", 0) + counters.get("output_tokens", 0)
-    tokens_out.write_text(str(tokens))
     emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
     return 0
 

@@ -62,6 +62,12 @@ It prints the CLI, model, effort, and any configured council, then one line per 
 
 The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog; enter a name or alias when its default is not the one you want. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
 
+### Quota fallback
+
+Both live reviews and dry runs skip a quota-limited group until its reset, or for one hour if the reset is unknown. Codex, Gemini on agy, and other models on agy have separate timers. When a Code Finder hits its limit, a valid result from another Code Finder is enough to continue without another call.
+
+Set `REVIEW_FALLBACK_MODELS` to an ordered, comma-separated list such as `codex:my-model,agy:gemini-my-model` to allow retries on the listed providers. Each provider you enable can receive review data and charge for usage. Leave it unset to disable retries. A quota failure retries only the affected role, at most once per group. Other errors do not trigger a provider switch. If a required role exhausts its options, polling defers that PR revision in the current mode while other reviews continue.
+
 ## How it works
 
 Each polling cycle, the daemon lists open PRs on each watched repository. It skips drafts, PRs with the [opt-out label](configuration.md#skipping-a-single-pr), and commits it has already reviewed.
