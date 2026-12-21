@@ -401,6 +401,34 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
     assert "code_models=2" in risky[0] and "code_models=1" in ordinary[0]
 
 
+def test_small_change_inlines_the_numbered_diff_once_up_to_the_byte_limit(tmp_path):
+    baseline = tmp_path / "baseline"
+    _run_routing(baseline, "", 0, added="")
+    overhead = (baseline / "numbered").stat().st_size
+    line = "x" * (2048 - overhead - 3) + "끝"
+    exact = tmp_path / "exact"
+    output = _run_routing(exact, "", 0, added=line)
+    assert "small_review=1" in output[0]
+    numbered = (exact / "numbered").read_bytes()
+    assert len(numbered) == 2048
+    prompt = (exact / "finder-prompt").read_bytes()
+    assert prompt.count(numbered) == 1
+    assert b"static-signal" in prompt
+    assert b"File starts" not in prompt
+
+    larger = tmp_path / "larger"
+    output = _run_routing(larger, "", 0, added=line + "!")
+    assert "small_review=0" in output[0]
+    assert line not in (larger / "finder-prompt").read_text()
+
+
+@pytest.mark.parametrize("risk_response", ['{"risky":true}', "exit-error"])
+def test_unresolved_or_positive_risk_keeps_full_exploration(tmp_path, risk_response):
+    _run_routing(tmp_path, "", 0, added="changed_value", risk_response=risk_response)
+    prompt = (tmp_path / "finder-prompt").read_text()
+    assert "hunks in numbered" in prompt and "changed_value" not in prompt
+
+
 def test_only_risk_check_receives_the_full_diff_up_to_the_byte_limit(tmp_path):
     baseline = tmp_path / "baseline"
     _run_routing(baseline, "", 0, added="")

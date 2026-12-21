@@ -94,6 +94,8 @@ def build_argv(
     effort: str,
     system: str | None,
     gh_denies: tuple[str, ...] = (),
+    *,
+    small_review: bool = False,
 ) -> list[str]:
     codex_bin = real_codex(codex_on_path)
     # Codex re-execs in the sandbox, so grant the install root, not just its launcher.
@@ -120,6 +122,8 @@ def build_argv(
         "-c",
         f'default_permissions="{PROFILE}"',
     ]
+    if small_review:
+        argv += ["-c", "tool_output_token_limit=1024"]
     if effort:
         argv += ["-c", f"model_reasoning_effort={_toml_string(effort)}"]
     if system:
@@ -178,7 +182,14 @@ def check_accepts_argv(codex_bin: str) -> None:
         Path(system := os.path.join(work, "system.md")).write_text("startup check\n")
         denies = tuple(github_cli_paths(os.environ.get("PATH", os.defpath)))
         argv = build_argv(
-            codex_bin, work, os.path.join(work, "raw"), "startup-check", "high", system, denies
+            codex_bin,
+            work,
+            os.path.join(work, "raw"),
+            "startup-check",
+            "high",
+            system,
+            denies,
+            small_review=True,
         )
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "CODEX_API_KEY")}
         os.mkdir(home := os.path.join(work, "home"))
@@ -427,6 +438,7 @@ def main() -> int:
     argv_p.add_argument("--model", required=True)
     argv_p.add_argument("--effort", required=True)
     argv_p.add_argument("--system")
+    argv_p.add_argument("--small-review", action="store_true")
     argv_p.add_argument("--gh-denies", default="[]")
     fmt_p = sub.add_parser("format")
     fmt_p.add_argument("--events", type=Path, required=True)
@@ -461,6 +473,7 @@ def main() -> int:
         args.effort,
         args.system,
         tuple(json.loads(args.gh_denies)),
+        small_review=args.small_review,
     )
     sys.stdout.write("".join(f"{a}\0" for a in argv))
     return 0

@@ -98,8 +98,10 @@ def build_prompt(
     parts.append(f"=== DIFF (line-numbered) ===\n{numbered_diff}")
     if full_diff_path:
         parts.append(
-            "The inline diff focuses on candidate files. Check the full diff at "
-            f"`{full_diff_path}` for related changes or omitted SVG coordinates."
+            "The inline diff covers candidate files. Consult the full diff at "
+            f"`{full_diff_path}` for missing context or omitted SVG coordinates. "
+            "Use focused reads to check callers and guards. If a tool truncates a result, "
+            "narrow the query before concluding something is absent."
         )
     if finder == INTENT_FINDER and intent_text and intent_text.strip():
         parts.append(f"=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n{intent_text}")

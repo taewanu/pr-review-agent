@@ -320,6 +320,16 @@ def test_read_only_sends_the_sandboxed_argv_with_the_prompt_on_stdin(base):
     assert "--sandbox" not in argv and "-s" not in argv
 
 
+@pytest.mark.parametrize(
+    "agent", ["review-agent-code", "review-agent-intent", "review-agent-editor"]
+)
+def test_small_reviews_bound_each_codex_tool_result(base, agent):
+    result, _ = _run_agent(base, agent=agent, env={"SMALL_REVIEW": "1"})
+    assert result.returncode == 0, result.stderr
+    [call] = _calls(base)
+    assert _config(call["argv"])["tool_output_token_limit"] == 1024
+
+
 def test_system_prompt_is_the_daemon_definitions_body(base):
     # The clone is the PR head, so a definition it carries is the PR author's.
     planted = base / "clone" / ".claude" / "agents" / f"{AGENT}.md"
@@ -1143,7 +1153,7 @@ def test_startup_check_sends_every_flag_and_key_an_agent_call_sends(base):
     system = base / "sys.md"
     system.write_text(SYSTEM)
     agent_argv = codex_exec.build_argv(
-        str(base / "bin" / "codex"), "W", "R", "M", EFFORT, str(system)
+        str(base / "bin" / "codex"), "W", "R", "M", EFFORT, str(system), small_review=True
     )
     assert _flags_and_keys(call["argv"]) == _flags_and_keys(agent_argv[1:])
     assert "developer_instructions" in _config(call["argv"])

@@ -100,7 +100,13 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
 fi
 CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
 RUN_SECURITY_FINDER="$(jq -r '.run_security_finder' <<<"$route")"
-log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER risky_paths=$risky_path_count semgrep_rules=$semgrep_rule_count model_risky=$model_risky"
+SMALL_REVIEW=0
+if [[ "$model_risky" == false && "$RUN_SECURITY_FINDER" == false &&
+  "$DIFF_SECTIONS" == "1 "* && "$DIFF_SECTIONS" != *$'\n'* ]] &&
+  (($(wc -c <"$NUMBERED_FILE") <= 2048 && $(wc -c <"$DIFF_FILE") <= 2048)); then
+  SMALL_REVIEW=1
+fi
+log_info "pre-review router: kind=$PR_KIND risky=$PR_RISKY code_models=$CODE_FINDER_MODELS intent=$RUN_INTENT_FINDER security=$RUN_SECURITY_FINDER risky_paths=$risky_path_count semgrep_rules=$semgrep_rule_count model_risky=$model_risky small_review=$SMALL_REVIEW"
 ui_event route --detail "$route"
 if [[ "$PR_KIND" == tidying ]]; then
   ROUTE_VERDICT="prose-only"

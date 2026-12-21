@@ -4,7 +4,9 @@ The daemon adds the matching section to each Finder's prompt. The Security Finde
 
 Risk Check receives the full numbered diff up to 64 KiB. Above that limit, changes eligible for Risk Check go directly to the Security Finder. Size alone does not add a second Code Finder.
 
-Finders read relevant hunks from the numbered diff file. Their prompts list file locations only when the complete list fits in 1 KiB. These positions count rows in the diff file. Use the source line numbers printed beside the code for findings.
+For one file with both raw and numbered diffs at most 2 KiB, Finders receive the numbered diff inline if Risk Check reports no risk and the Security Finder is off. In that case Codex limits each tool result in Finder and Verifier history to 1,024 tokens. The original files remain available for focused reads. This limit applies per result and does not cap total review usage.
+
+Other reviews point Finders to the numbered diff file. Prompts list file locations only when the complete list fits in 1 KiB. These positions count rows in the diff file. Use the source line numbers printed beside the code for findings.
 
 ## Code
 
