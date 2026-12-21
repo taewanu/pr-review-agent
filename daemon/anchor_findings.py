@@ -137,6 +137,7 @@ class DiffHunk:
 class Diff:
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     lines: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
+    changed_lines: set[tuple[str, str, int]] = field(default_factory=set)
     metadata: dict[str, list[str]] = field(default_factory=dict)
     snippet_hunks: dict[str, list[DiffHunk]] = field(default_factory=dict)
 
@@ -152,6 +153,8 @@ class Diff:
                 hunk = None
             if dl.old_path is not None:
                 old_path = dl.old_path
+            if dl.removed_lineno is not None and old_path is not None:
+                d.changed_lines.add((old_path, "old", dl.removed_lineno))
             if dl.hunk is not None and (path := current_path or old_path) is not None:
                 hunk = DiffHunk(old_path, current_path)
                 d.snippet_hunks.setdefault(path, []).append(hunk)
@@ -169,6 +172,8 @@ class Diff:
                     d.hunks[current_path].append((start, start + count - 1))
             elif dl.new_lineno is not None:
                 d.lines[current_path].append((dl.new_lineno, dl.raw[1:]))
+                if dl.raw.startswith("+"):
+                    d.changed_lines.add((current_path, "new", dl.new_lineno))
         return d
 
     def match_quote(self, path: str, quote: str) -> list[int]:

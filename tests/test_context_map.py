@@ -432,7 +432,7 @@ def test_only_opted_in_reviews_share_locations_when_available(
     assert (tmp_path / name).exists() is expected
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
-        assert (name in text) is expected
+        assert (name in text) is (expected and prompt == "finder-input")
         show = flag == "select" and expected and prompt == "finder-input"
         assert ('"caller.py":{"2":["refresh","src/main.py:41"]}' in text) is show
         assert "private value" not in text
