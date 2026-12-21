@@ -180,6 +180,7 @@ def apply_edits(
     *,
     diff: Diff | None = None,
     intent_text: str = "",
+    repo: Path | None = None,
 ) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -251,10 +252,12 @@ def apply_edits(
                 print(f"editor-drop: finding {i} has no valid intent evidence", file=sys.stderr)
                 gate_dropped.add(i)
                 continue
-            if diff is not None and not verifier_prompt.intent_source_evidence(comment, diff):
+            if diff is not None and (resolved := _resolved_intent(comment, diff, repo)) is None:
                 print(f"editor-drop: finding {i} has no validated source location", file=sys.stderr)
                 gate_dropped.add(i)
                 continue
+            if diff is not None:
+                comment = resolved
         if diff is not None:
             evidence = decision.changed_path
             if evidence is None or not evidence.matches(diff):
@@ -305,12 +308,25 @@ def _matches_intent_claim(comment: dict, intent_claims: str) -> bool:
     return bool(claim) and claim in intent_claims
 
 
+def _resolved_intent(comment: dict, diff: Diff, repo: Path | None) -> dict | None:
+    evidence = verifier_prompt.intent_source_evidence(comment, diff, repo)
+    if not evidence:
+        return None
+    result = {**comment, "line": evidence["line"]}
+    if "end_line" in evidence:
+        result["end_line"] = evidence["end_line"]
+    # The later inline anchor checks hunks only. Do not let it relocate this quote again.
+    result.pop("quote", None)
+    return result
+
+
 def finalize(
     author: dict,
     edits_raw: str | list[str] | None,
     *,
     diff: Diff | None = None,
     intent_text: str = "",
+    repo: Path | None = None,
 ) -> dict:
     """Return the gated final payload.
 
@@ -322,13 +338,18 @@ def finalize(
     if edits_raw is None or edits_raw == []:
         comments = author.get("comments", [])
         intent_claims = " ".join(intent_text.split())
-        survivors = [
-            checked
-            for i, comment in enumerate(comments)
-            if verifier_prompt.finder_of(comment) != verifier_prompt.INTENT_FINDER
-            or _matches_intent_claim(comment, intent_claims)
-            if (checked := _voice_checked_comment(comment, i)) is not None
-        ]
+        survivors = []
+        for i, comment in enumerate(comments):
+            if verifier_prompt.finder_of(comment) == verifier_prompt.INTENT_FINDER:
+                if not _matches_intent_claim(comment, intent_claims):
+                    continue
+                if diff is not None:
+                    resolved = _resolved_intent(comment, diff, repo)
+                    if resolved is None:
+                        continue
+                    comment = resolved
+            if (checked := _voice_checked_comment(comment, i)) is not None:
+                survivors.append(checked)
         summary = author["summary"] if len(survivors) == len(comments) else ""
         _check_summary(summary, check_fidelity=False)
         return {**author, "summary": summary, "comments": survivors}
@@ -337,7 +358,7 @@ def finalize(
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
-    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text)
+    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text, repo=repo)
     _check_summary(final["summary"], check_fidelity=True)
     return final
 
@@ -382,6 +403,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, help="path to the author payload JSON")
     parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
+    parser.add_argument("--repo", type=Path, help="checked-out HEAD source")
     parser.add_argument("--intent", type=Path, help="private claims used to check Intent findings")
     parser.add_argument(
         "--edits",
@@ -414,7 +436,7 @@ def main() -> int:
         parser.error("--diff is required with --edits")
     author = json.loads(Path(args.author).read_text())
     edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
-    diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
+    diff = Diff.parse(args.diff.read_text()) if args.diff and (edits_raw or args.repo) else None
     intent_text = args.intent.read_text() if args.intent else ""
 
     def emit(payload: dict) -> int:
@@ -431,13 +453,20 @@ def main() -> int:
         return 0
 
     try:
-        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text))
+        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text, repo=args.repo))
     except ApplyError as exc:
         # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:
             print(f"warning=editor-bypassed category={exc.category}", file=sys.stderr)
             print(f"apply_edits: {exc}", file=sys.stderr)
-            return emit(append_editor_bypass_note(finalize(author, None, intent_text=intent_text)))
+            draft = finalize(
+                author,
+                None,
+                diff=diff if args.repo else None,
+                intent_text=intent_text,
+                repo=args.repo,
+            )
+            return emit(append_editor_bypass_note(draft))
         print(f"category={exc.category}", file=sys.stderr)
         print(f"apply_edits: {exc}", file=sys.stderr)
         return 1

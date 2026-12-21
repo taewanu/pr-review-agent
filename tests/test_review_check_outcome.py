@@ -208,6 +208,8 @@ def _run_review(
         )
     if scenario.startswith("description-note"):
         path = "src/main.py"
+        (tmp_path / "src").mkdir()
+        (tmp_path / path).write_text("\n" * 41 + "landing_hold()\npen_owner()\npick_last()\n")
         diff = (
             f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
             "@@ -42,3 +42,3 @@\n-old_hold()\n-old_owner()\n-old_pick()\n"

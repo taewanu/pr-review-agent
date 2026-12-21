@@ -285,10 +285,6 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
         and finding.get("description_only") is True
     ):
         return BODY, finding
-    return resolve_location(finding, diff)
-
-
-def resolve_location(finding: dict, diff: Diff) -> tuple[str, dict]:
     path = finding.get("path", "")
     line = finding.get("line", 0)
     end_line = finding.get("end_line")

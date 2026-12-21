@@ -969,6 +969,34 @@ def test_author_only_paths_still_check_private_intent_claims(tmp_path, bypass_ed
     ]
 
 
+def test_published_intent_evidence_is_not_relocated_again_to_a_diff_duplicate(tmp_path):
+    intent = tmp_path / "intent.txt"
+    intent.write_text("Users can export CSV.\n")
+    (tmp_path / "trigger.py").write_text("\n" * 2 + "added()\n" + "\n" * 4 + "added()\n")
+    author = _author("**CSV export is missing.**")
+    author["comments"][0].update(
+        finder="intent",
+        type="intent",
+        intent_claim="Users can export CSV.",
+        path="trigger.py",
+        line=3,
+        quote="added()",
+    )
+    edits = _fence(
+        {
+            "summary": "",
+            "decisions": [
+                {"index": 0, "action": "keep", "changed_path": _changed_path()},
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--intent", str(intent), "--repo", str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    [comment] = json.loads(result.stdout)["comments"]
+    assert comment["line"] == 3
+    assert "quote" not in comment
+
+
 def test_discard_is_the_default_and_still_fails(tmp_path):
     author = _author("**A.** one", "**B.** two")
     result = _run_main(tmp_path, author, _miscounting_edits(2))

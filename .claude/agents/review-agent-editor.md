@@ -19,7 +19,7 @@ The dispatch prompt names the shared review context pack. Start with its section
 
 Your cwd contains the PR's HEAD source. Open specific source files only when the pack leaves a material evidence gap. Do not read or fetch PR metadata, linked issues, commit messages, or author claims.
 
-Intent batches contain only candidate indices, validated new-side diff locations, and source evidence. Check what the code changed at the location; the daemon checks the Finder's quote against the private intent addendum. Drop a candidate without a validated location or a concrete causal change to cite. You cannot check whether a hidden requirement was omitted. Do not rewrite, merge, or classify hidden findings.
+Intent batches contain only candidate indices, validated HEAD locations, and source evidence. Trace the evidence to a concrete change; the daemon checks the Finder's claim against the private intent addendum. Drop a candidate without a validated location or a concrete causal change to cite. You cannot check whether a hidden requirement was omitted. Do not rewrite, merge, or classify hidden findings.
 
 ## What you may do, and what you may not
 

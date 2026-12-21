@@ -123,26 +123,40 @@ def test_intent_batch_never_forwards_a_copied_or_paraphrased_claim(paraphrase):
     )
 
 
-@pytest.mark.parametrize("description_only", [False, True])
-def test_intent_evidence_reanchors_a_miscounted_line_without_exposing_the_quote(description_only):
+@pytest.mark.parametrize(
+    ("cited", "other_matches", "expected"),
+    [(100, (), 10), (100, (4,), None), (20, (4, 20), 20), (10, (20,), 10)],
+)
+def test_intent_quote_resolution_uses_the_whole_file(tmp_path, cited, other_matches, expected):
+    text = "query = f'SELECT * FROM users WHERE id = {uid}'"
+    lines = [f"# line {i}" for i in range(1, 21)]
+    for line in (10, *other_matches):
+        lines[line - 1] = f"    {text}"
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/db.py").write_text("\n".join(lines) + "\n")
     comment = _finding(
         "intent",
-        line=100,
-        end_line=100,
-        quote="query = f'SELECT * FROM users WHERE id = {uid}'",
-        description_only=description_only,
+        line=cited,
+        end_line=cited,
+        quote=text,
     )
     finder, batch = verifier_prompt.partition_batches({"comments": [comment]})[0]
-    prompt = verifier_prompt.build_prompt(finder, batch, PACK, DIFF)
+    prompt = verifier_prompt.build_prompt(finder, batch, PACK, DIFF, repo=tmp_path)
     candidates = json.loads(prompt.split("=== CANDIDATE FINDINGS ===\n", 1)[1].split("\n\n", 1)[0])
     assert candidates["comments"] == [
         {
             "index": 0,
             "finder": "intent",
-            "path": "src/db.py",
-            "line": 10,
-            "end_line": 10,
-            "source": "    query = f'SELECT * FROM users WHERE id = {uid}'",
+            **(
+                {
+                    "path": "src/db.py",
+                    "line": expected,
+                    "end_line": expected,
+                    "source": f"    {text}",
+                }
+                if expected is not None
+                else {}
+            ),
         }
     ]
 
@@ -176,12 +190,12 @@ def test_mixed_pr_sends_only_code_evidence_to_verifier_batches(tmp_path):
             _finding(
                 "intent",
                 body=" ".join(private_markers),
-                quote="private-commit",
                 intent_claim="private-description",
                 code_assertion="Raw f-string query.",
             ),
         ],
     }
+    author["comments"].append(_finding("intent", quote="private-commit", line=99))
     written = verifier_prompt.write_batch_prompts(author, PACK, tmp_path, DIFF)
     by_finder = {finder: path.read_text() for finder, path in written}
     assert set(by_finder) == {"code", "security", "intent"}

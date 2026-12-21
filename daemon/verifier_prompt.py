@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
-from anchor_findings import INLINE, Diff, resolve_location  # noqa: E402
+from anchor_findings import Diff  # noqa: E402
 
 INTENT_FINDER = "intent"
 
@@ -44,29 +44,67 @@ def partition_batches(author: dict) -> list[tuple[str, dict]]:
     return [(finder, {"summary": "", "comments": group}) for finder, group in groups.items()]
 
 
-def intent_source_evidence(comment: dict, diff: Diff) -> dict:
+def _quoted_source(repo: Path, path: str, line: int, quote: str) -> tuple[int, str, int] | None:
+    parts = Path(path).parts
+    if not parts or ".git" in parts or parts[0].lower().startswith(".pr-review-"):
+        return None
+    root = repo.resolve()
+    file = root / path
+    try:
+        if not file.is_relative_to(root) or file.resolve() != file or not file.is_file():
+            return None
+        with file.open(encoding="utf-8", errors="replace") as stream:
+            cited = first = None
+            matches = count = 0
+            for count, raw in enumerate(stream, 1):
+                if raw.strip() != quote:
+                    continue
+                text = raw.rstrip("\n")
+                if count == line:
+                    cited = (count, text)
+                if matches == 0:
+                    first = (count, text)
+                matches += 1
+            match = cited or (first if matches == 1 else None)
+            return (*match, count) if match else None
+    except (OSError, ValueError):
+        return None
+
+
+def intent_source_evidence(comment: dict, diff: Diff, repo: Path | None = None) -> dict:
     path, line, end_line = (comment.get(key) for key in ("path", "line", "end_line"))
     if (
         not isinstance(path, str)
+        or path not in diff.hunks
         or type(line) is not int
+        or line < 1
         or (end_line is not None and type(end_line) is not int)
+        or (end_line is not None and end_line < line)
     ):
         return {}
-    if not diff.is_anchored(path, line, end_line):
-        quote = comment.get("quote")
-        if not isinstance(quote, str) or not quote.strip():
+    quote = comment.get("quote")
+    if quote:
+        if repo is None or not isinstance(quote, str) or not quote.strip():
             return {}
-        surface, resolved = resolve_location(comment, diff)
-        if surface != INLINE:
+        match = _quoted_source(repo, path, line, quote.strip())
+        if match is None:
             return {}
-        line, end_line = resolved["line"], resolved.get("end_line")
-    for number, source in diff.lines.get(path, []):
-        if number == line:
-            evidence = {"path": path, "line": line, "source": source}
-            if end_line is not None:
-                evidence["end_line"] = end_line
-            return evidence
-    return {}
+        target, source, length = match
+        if end_line is not None:
+            end_line += target - line
+            if end_line > length:
+                return {}
+        line = target
+    else:
+        if not diff.is_anchored(path, line, end_line):
+            return {}
+        source = next((text for number, text in diff.lines.get(path, []) if number == line), None)
+        if source is None:
+            return {}
+    evidence = {"path": path, "line": line, "source": source}
+    if end_line is not None:
+        evidence["end_line"] = end_line
+    return evidence
 
 
 def build_prompt(
@@ -74,6 +112,8 @@ def build_prompt(
     batch_payload: dict,
     context_pack: str,
     diff: Diff,
+    *,
+    repo: Path | None = None,
 ) -> str:
     """Render one Verifier batch without the Finder summary or private intent fields."""
     comments = batch_payload["comments"]
@@ -82,7 +122,7 @@ def build_prompt(
             {
                 "index": comment["index"],
                 "finder": INTENT_FINDER,
-                **intent_source_evidence(comment, diff),
+                **intent_source_evidence(comment, diff, repo),
             }
             for comment in comments
         ]
@@ -138,12 +178,13 @@ def write_batch_prompts(
     diff: Diff,
     *,
     prefix: str = ".pr-review-verifier-prompt",
+    repo: Path | None = None,
 ) -> list[tuple[str, Path]]:
     written: list[tuple[str, Path]] = []
     for i, (finder, batch_payload) in enumerate(partition_batches(author)):
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", finder).strip("-") or "batch"
         path = out_dir / f"{prefix}-{i}-{safe}.txt"
-        path.write_text(build_prompt(finder, batch_payload, context_pack, diff))
+        path.write_text(build_prompt(finder, batch_payload, context_pack, diff, repo=repo))
         written.append((finder, path))
     return written
 
@@ -156,6 +197,7 @@ def main() -> int:
         "--diff", required=True, type=Path, help="raw diff for validating locations"
     )
     parser.add_argument("--out-dir", required=True, type=Path, help="directory for prompt files")
+    parser.add_argument("--repo", type=Path, help="checked-out HEAD source")
     parser.add_argument(
         "--prefix",
         default=".pr-review-verifier-prompt",
@@ -170,6 +212,7 @@ def main() -> int:
         args.out_dir,
         Diff.parse(args.diff.read_text()),
         prefix=args.prefix,
+        repo=args.repo,
     ):
         print(f"{finder}\t{path}")
     return 0

@@ -499,6 +499,6 @@ def test_intent_file_carries_the_commit_messages_rung():
 
 def test_editor_verifies_source_evidence_without_access_to_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
-    assert "validated new-side diff locations" in editor
+    assert "validated HEAD locations" in editor
     assert "cannot check whether a hidden requirement was omitted" in editor
     assert "WHAT THE CHANGE SAYS IT DOES" not in editor

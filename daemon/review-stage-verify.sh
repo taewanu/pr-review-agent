@@ -46,7 +46,7 @@ fi
 log_degradation_warnings "$EXTRACT_ERR"
 TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 
-EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --truncated-count "$TRUNCATED_COUNT")
+EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --repo "$SCRATCH" --truncated-count "$TRUNCATED_COUNT")
 if [[ -s "$INTENT_FILE" ]]; then
   EDIT_ARGS+=(--intent "$INTENT_FILE")
 fi
@@ -62,6 +62,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     --author "$AUTHOR_FILE"
     --context-pack "$CONTEXT_BASENAME"
     --diff "$DIFF_FILE"
+    --repo "$SCRATCH"
     --out-dir "$INTENT_DIR"
     --prefix ".pr-review-verifier-prompt"
   )
