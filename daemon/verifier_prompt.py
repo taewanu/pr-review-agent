@@ -38,23 +38,27 @@ class Cite(NamedTuple):
     stop: int
 
 
-def cited_ranges(diff: Diff, comment: dict, head: HeadSource | None = None) -> list[Cite]:
+def citation_evidence(
+    diff: Diff, comment: dict, head: HeadSource | None = None
+) -> tuple[list[Cite], tuple[int, list[str]] | None]:
     path, line = comment.get("path"), comment.get("line")
     end = comment.get("end_line")
     end = line if end is None else end
     if type(line) is not int or type(end) is not int or not 0 < line <= end:
-        return []
+        return [], None
+    excerpt = None
     if quote := (comment.get("quote") or "").strip():
         matches = diff.match_quote(path, quote)
-        if len(matches) == 1:
-            if line != matches[0] and head is not None and head.excerpt(comment) is not None:
-                return []
-            end += matches[0] - line
-            line = matches[0]
-        elif line not in matches:
-            return []
+        if line not in matches:
+            excerpt = head.excerpt(comment) if head is not None else None
+            if excerpt is None:
+                if len(matches) != 1:
+                    return [], None
+                end += matches[0] - line
+                line = matches[0]
     cites = []
     endpoints = set()
+    covered = 0
     for i, hunk in enumerate(diff.snippet_hunks.get(path, ())):
         positions = [
             (j, number)
@@ -65,6 +69,7 @@ def cited_ranges(diff: Diff, comment: dict, head: HeadSource | None = None) -> l
         if positions:
             first, last = positions[0], positions[-1]
             endpoints.update((first[1], last[1]))
+            covered += len(positions)
             cites.append(
                 Cite(
                     i,
@@ -72,7 +77,13 @@ def cited_ranges(diff: Diff, comment: dict, head: HeadSource | None = None) -> l
                     min(len(hunk.rows), last[0] + 1 + CONTEXT_ROWS),
                 )
             )
-    return cites if {line, end} <= endpoints else []
+    if covered == end - line + 1:
+        return cites, None
+    if excerpt is None and head is not None:
+        excerpt = head.excerpt(comment)
+    if excerpt is not None or {line, end} <= endpoints:
+        return cites, excerpt
+    return [], None
 
 
 def cited_changes(
@@ -82,7 +93,8 @@ def cited_changes(
     changes: set[tuple[str, str, int | None]] = set()
     if path in diff.metadata:
         changes.add((path, "file", None))
-    for cite in cited_ranges(diff, comment, head):
+    cites, _ = citation_evidence(diff, comment, head)
+    for cite in cites:
         hunk = diff.snippet_hunks[path][cite.hunk]
         for row in hunk.rows[cite.start : cite.stop]:
             if row.raw.startswith("+") and hunk.new_path is not None:
@@ -112,10 +124,10 @@ def cited_snippets(diff: Diff, comments: list[dict], head: HeadSource | None = N
         has_metadata = path in diff.metadata
         if has_metadata:
             metadata.add(path)
-        cites = cited_ranges(diff, comment, head)
+        cites, excerpt = citation_evidence(diff, comment, head)
         for cite in cites:
             ranges.setdefault((path, cite.hunk), []).append((cite.start, cite.stop))
-        if len(cites) != 1 and head is not None and (excerpt := head.excerpt(comment)) is not None:
+        if excerpt is not None:
             start, rows = excerpt
             head_ranges.setdefault(path, []).append((start, start + len(rows)))
         elif not cites and not has_metadata:

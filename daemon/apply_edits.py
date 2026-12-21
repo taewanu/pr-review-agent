@@ -264,10 +264,7 @@ def apply_edits(
                 and comment.get("type") == "intent"
                 and bool(requirement)
                 and requirement in intent_claims
-                and (
-                    verifier_prompt.cited_ranges(diff, comment, head)
-                    or (head is not None and head.excerpt(comment) is not None)
-                )
+                and any(verifier_prompt.citation_evidence(diff, comment, head))
             )
             if not has_intent_evidence and (
                 evidence is None or not evidence.matches(diff, comment, head)

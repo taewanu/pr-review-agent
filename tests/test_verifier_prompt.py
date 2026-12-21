@@ -309,7 +309,7 @@ def test_cross_hunk_citation_keeps_changed_evidence_from_both_hunks():
     }
 
 
-def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_source(tmp_path):
+def _head_source(tmp_path):
     source = tmp_path / "head.py"
     source.write_text("".join(f"committed_{line}\n" for line in (*range(1, 14), 7)))
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -329,6 +329,11 @@ def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_
         check=True,
     )
     source.write_text("uncommitted_content\n")
+    return verifier_prompt.HeadSource(tmp_path)
+
+
+def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_source(tmp_path):
+    head = _head_source(tmp_path)
     diff = verifier_prompt.Diff.parse(
         "--- a/head.py\n+++ b/head.py\n@@ -14 +14 @@\n-old\n+committed_7\n"
     )
@@ -339,7 +344,6 @@ def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_
             _finding("intent", path="head.py", line=15),
         ]
     }
-    head = verifier_prompt.HeadSource(tmp_path)
     [(finder, batch)] = verifier_prompt.partition_batches(author)
     prompt = verifier_prompt.build_prompt(finder, batch, diff, head=head, intent_text=SAMPLE_INTENT)
     assert 'HEAD: "head.py"\n4│committed_4' in prompt
@@ -368,6 +372,25 @@ def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_
     assert not verifier_prompt.cited_changes(diff, finding, head)
     anchor = _load("anchor_findings")
     assert anchor.resolve_finding(finding, diff, head) == (anchor.FILE_LEVEL, finding)
+
+
+def test_head_quote_preserves_diff_evidence_inside_original_span(tmp_path):
+    head = _head_source(tmp_path)
+    diff = verifier_prompt.Diff.parse(
+        "--- a/head.py\n+++ b/head.py\n@@ -11 +11 @@\n-old_inside\n+committed_11\n"
+        "@@ -14 +14 @@\n-old_outside\n+committed_7\n"
+    )
+    finding = _finding(path="head.py", line=7, end_line=12, quote="committed_7", index=0)
+
+    snippet = verifier_prompt.cited_snippets(diff, [finding], head)
+    assert 'HEAD: "head.py"\n4│committed_4' in snippet
+    assert "7│committed_7" in snippet
+    assert "11│-old_inside\n11│+committed_11" in snippet
+    assert "14│+committed_7" not in snippet
+    assert verifier_prompt.cited_changes(diff, finding, head) == {
+        ("head.py", "new", 11),
+        ("head.py", "old", 11),
+    }
 
 
 # --- End-to-end: merge -> verifier_prompt CLI -> apply_edits CLI -------------
