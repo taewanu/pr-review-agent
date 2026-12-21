@@ -2,11 +2,63 @@ import { Fragment } from 'react';
 import { Box, Text } from 'ink';
 import stringWidth from 'string-width';
 import type { Review } from '../domain/review.js';
+import {
+  buildWorkflowMiniature,
+  miniatureRows,
+  miniatureWidth,
+} from '../domain/workflow-diagram.js';
 import { liveWorkflow, type WorkflowStep } from '../domain/workflow.js';
+import { renderDiagramRows } from './workflow-diagram.js';
 
 const separator = ' │ ';
 const dot = '● ';
 const selectedForeground = '#08141a';
+const cardWidth = miniatureWidth + 2;
+export const miniatureRailRows = miniatureRows + 3;
+
+function workflowProgress(workflow: WorkflowStep[]) {
+  const done = workflow.filter((step) => step.status === 'done').length;
+  return `${workflow.length ? Math.floor((100 * done) / workflow.length) : 0}%`.padStart(4);
+}
+
+function statusColor(review: Review) {
+  return review.status === 'running' ? 'cyan' : review.status === 'done' ? 'green' : 'red';
+}
+
+export function miniatureRail(
+  reviews: readonly Review[],
+  index: number,
+  columns: number,
+  steps: WorkflowStep[],
+) {
+  const labelCounts = countLabels(reviews.map(({ label }) => label));
+  const shortLabels = reviews.map(({ label }) => label.split('/').at(-1) ?? label);
+  const shortCounts = countLabels(shortLabels);
+  for (
+    let size = Math.min(reviews.length, Math.floor((columns - 4) / cardWidth));
+    size > 0;
+    size--
+  ) {
+    const start = Math.max(0, Math.min(index - Math.floor(size / 2), reviews.length - size));
+    const end = start + size;
+    const before = start ? `+${start} ` : '';
+    const after = end < reviews.length ? ` +${reviews.length - end}` : '';
+    if (size * cardWidth + size - 1 + 4 + before.length + after.length > columns) continue;
+    const cards = reviews.slice(start, end).flatMap((review, offset) => {
+      const workflow = liveWorkflow(steps, review);
+      const rows = buildWorkflowMiniature(workflow);
+      if (!rows) return [];
+      const short = shortLabels[start + offset];
+      const label = shortCounts.get(short) === 1 ? short : review.label;
+      const suffix =
+        (labelCounts.get(review.label) ?? 0) > 1
+          ? ` (${reviews.slice(0, start + offset + 1).filter(({ label }) => label === review.label).length})`
+          : '';
+      return [{ review, rows, label: label + suffix, progress: workflowProgress(workflow) }];
+    });
+    if (cards.length === size) return { start, before, after, cards };
+  }
+}
 
 function countLabels(labels: string[]): Map<string, number> {
   const counts = new Map<string, number>();
@@ -27,12 +79,11 @@ function railWindow(
     attemptNumbers.set(review.label, attempt);
     const suffix = (labelCounts.get(review.label) ?? 0) > 1 ? ` (${attempt})` : '';
     const workflow = liveWorkflow(steps, review);
-    const done = workflow.filter((step) => step.status === 'done').length;
     return {
       full: review.label + suffix,
       short: (review.label.split('/').at(-1) ?? review.label) + suffix,
       number: (review.label.match(/#\d+$/)?.[0] ?? review.label) + suffix,
-      progress: `${workflow.length ? Math.floor((100 * done) / workflow.length) : 0}%`.padStart(4),
+      progress: workflowProgress(workflow),
     };
   });
   const shortCounts = countLabels(details.map((detail) => detail.short));
@@ -71,19 +122,70 @@ export function ReviewRail({
   index,
   columns,
   steps,
+  miniature,
 }: {
   reviews: readonly Review[];
   index: number;
   columns: number;
   steps: WorkflowStep[];
+  miniature?: ReturnType<typeof miniatureRail>;
 }) {
   if (reviews.length < 2 || columns < 5) return null;
+  const left = (
+    <Text dimColor={index === 0} color={index > 0 ? 'cyan' : undefined}>
+      {'← '}
+    </Text>
+  );
+  const right = (
+    <Text
+      dimColor={index === reviews.length - 1}
+      color={index < reviews.length - 1 ? 'cyan' : undefined}
+    >
+      {' →'}
+    </Text>
+  );
+  if (miniature)
+    return (
+      <Box alignItems="center">
+        {left}
+        {miniature.before && <Text dimColor>{miniature.before}</Text>}
+        <Box gap={1}>
+          {miniature.cards.map(({ review, rows, label, progress }, offset) => {
+            const selected = miniature.start + offset === index;
+            return (
+              <Box
+                key={review.id}
+                width={cardWidth}
+                height={miniatureRailRows}
+                flexShrink={0}
+                flexDirection="column"
+                borderStyle="single"
+                borderColor={selected ? 'cyan' : '#626262'}
+              >
+                <Box>
+                  <Text color={statusColor(review)} dimColor={review.status === 'interrupted'}>
+                    {dot}
+                  </Text>
+                  <Box width={miniatureWidth - dot.length - 5} flexShrink={0}>
+                    <Text bold={selected} wrap="truncate-middle">
+                      {label}
+                    </Text>
+                  </Box>
+                  <Text>{` ${progress}`}</Text>
+                </Box>
+                {renderDiagramRows(rows)}
+              </Box>
+            );
+          })}
+        </Box>
+        {miniature.after && <Text dimColor>{miniature.after}</Text>}
+        {right}
+      </Box>
+    );
   const { start, before, after, labels, truncateAt } = railWindow(reviews, index, columns, steps);
   return (
     <Box height={1} overflow="hidden">
-      <Text dimColor={index === 0} color={index > 0 ? 'cyan' : undefined}>
-        {'← '}
-      </Text>
+      {left}
       {before && <Text dimColor>{before} </Text>}
       {labels.map((label, offset) => {
         const review = reviews[start + offset];
@@ -101,15 +203,7 @@ export function ReviewRail({
                 {truncateAt === undefined && (
                   <Text
                     dimColor={!selected && review.status === 'interrupted'}
-                    color={
-                      selected
-                        ? selectedForeground
-                        : review.status === 'running'
-                          ? 'cyan'
-                          : review.status === 'done'
-                            ? 'green'
-                            : 'red'
-                    }
+                    color={selected ? selectedForeground : statusColor(review)}
                   >
                     {dot}
                   </Text>
@@ -121,12 +215,7 @@ export function ReviewRail({
         );
       })}
       {after && <Text dimColor> {after}</Text>}
-      <Text
-        dimColor={index === reviews.length - 1}
-        color={index < reviews.length - 1 ? 'cyan' : undefined}
-      >
-        {' →'}
-      </Text>
+      {right}
     </Box>
   );
 }

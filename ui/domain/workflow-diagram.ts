@@ -160,6 +160,94 @@ export function buildLanes(steps: WorkflowStep[]): {
   return { preparation, preReview, lanes, publish, extra };
 }
 
+function laneConnector(
+  [left, center, right]: number[],
+  [leftTone, centerTone, rightTone]: DiagramTone[],
+  merge = false,
+): DiagramSegment[] {
+  return [
+    { text: ' '.repeat(left) },
+    { text: `${merge ? '└' : '┌'}${'─'.repeat(center - left - 1)}`, tone: leftTone },
+    { text: '┼', tone: centerTone },
+    { text: `${'─'.repeat(right - center - 1)}${merge ? '┘' : '┐'}`, tone: rightTone },
+  ];
+}
+
+export const miniatureWidth = 23;
+export const miniatureRows = 10;
+
+export function buildWorkflowMiniature(steps: WorkflowStep[]): DiagramRow[] | undefined {
+  const { preReview, lanes, publish } = buildLanes(steps);
+  if (lanes.some(({ finders }) => finders.length > 2)) return undefined;
+  const centers = [3, 11, 19];
+  const box = (step: WorkflowStep | undefined, text: string) => ({
+    text: step ? text : ' '.repeat(text.length),
+    tone: stepTone(step),
+  });
+  const centered = (text: string, step?: WorkflowStep) => [
+    { text: ' '.repeat(11 - Math.floor(text.length / 2)) },
+    box(step, text),
+  ];
+  const columns = (render: (lane: Lane) => DiagramSegment[]) =>
+    lanes.flatMap((lane, i) => (i ? [{ text: ' ' }, ...render(lane)] : render(lane)));
+  const finderRow = (top: boolean) =>
+    columns(({ finders: [first, second], verifier }) => {
+      if (!second)
+        return [
+          { text: '  ' },
+          first
+            ? box(first, top ? '┌┴┐' : verifier ? '└┬┘' : '└─┘')
+            : { text: top && verifier ? ' │ ' : '   ' },
+          { text: '  ' },
+        ];
+      return top
+        ? [box(first, '┌─┬'), { text: '┴', tone: 'muted' }, box(second, '┬─┐')]
+        : [box(first, '└─┴'), { text: verifier ? '┬' : '─', tone: 'muted' }, box(second, '┴─┘')];
+    });
+  const verifierRow = (top: boolean) =>
+    columns(({ verifier }) => [
+      { text: '  ' },
+      verifier ? box(verifier, top ? '┌┴┐' : '└┬┘') : { text: ' │ ', tone: 'muted' },
+      { text: '  ' },
+    ]);
+  const risk = preReview.find(({ id }) => id === 'risk-check');
+  const router = preReview.find(({ id }) => id === 'router');
+  const trunk = router ?? risk;
+  const top: DiagramSegment[][] =
+    risk && router
+      ? [
+          [{ text: '      ' }, box(risk, '┌─┬'), { text: '─', tone: 'muted' }, box(router, '┬─┐')],
+          [{ text: '      ' }, box(risk, '└─┘'), { text: ' ' }, box(router, '└┬┘')],
+        ]
+      : [centered('┌─┐', trunk), centered('└┬┘', trunk)];
+  const rows: Array<[string, DiagramSegment[]]> = [
+    ['pre-top', top[0]],
+    ['pre-bottom', top[1]],
+    [
+      'branches',
+      laneConnector(
+        centers,
+        lanes.map(({ finders }) => boxTone(finders)),
+      ),
+    ],
+    ['finder-top', finderRow(true)],
+    ['finder-bottom', finderRow(false)],
+    ['verifier-top', verifierRow(true)],
+    ['verifier-bottom', verifierRow(false)],
+    [
+      'publish-merge',
+      laneConnector(
+        centers,
+        lanes.map(({ verifier }) => stepTone(verifier)),
+        true,
+      ),
+    ],
+    ['publish-top', centered('┌┴┐', publish)],
+    ['publish-bottom', centered('└─┘', publish)],
+  ];
+  return rows.map(([key, segments]) => ({ key, segments }));
+}
+
 function laneTitle(lane: Lane): string {
   const activeFinders = lane.finders.filter((step) => !isInactive(step));
   const laneSkipped =
@@ -438,15 +526,14 @@ function buildWideDiagram(
   const centerJunctionTone: DiagramTone = anyActive ? laneMeta[1].finderTone : 'inactive';
   rows.push({
     key: 'branches',
-    segments: [
-      { text: ' '.repeat(c0) },
-      { text: `┌${'─'.repeat(c1 - c0 - 1)}`, tone: laneMeta[0].finderTone },
-      {
-        text: '┼',
-        tone: centerJunctionTone === 'inactive' && anyActive ? 'muted' : centerJunctionTone,
-      },
-      { text: `${'─'.repeat(c2 - c1 - 1)}┐`, tone: laneMeta[2].finderTone },
-    ],
+    segments: laneConnector(
+      [c0, c1, c2],
+      [
+        laneMeta[0].finderTone,
+        centerJunctionTone === 'inactive' && anyActive ? 'muted' : centerJunctionTone,
+        laneMeta[2].finderTone,
+      ],
+    ),
   });
 
   const gapSeg: DiagramSegment = { text: ' '.repeat(gap) };
@@ -583,12 +670,7 @@ function buildWideDiagram(
       : laneMeta[2].verifierTone;
     rows.push({
       key: 'publish-merge',
-      segments: [
-        { text: ' '.repeat(c0) },
-        { text: `└${'─'.repeat(c1 - c0 - 1)}`, tone: leftMergeTone },
-        { text: '┼', tone: centerMergeTone },
-        { text: `${'─'.repeat(c2 - c1 - 1)}┘`, tone: rightMergeTone },
-      ],
+      segments: laneConnector([c0, c1, c2], [leftMergeTone, centerMergeTone, rightMergeTone], true),
     });
     rows.push({
       key: 'publish-top',

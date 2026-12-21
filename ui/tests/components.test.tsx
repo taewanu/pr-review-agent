@@ -721,6 +721,36 @@ test('review rail labels and column positions stay fixed as workflows progress',
   }
 });
 
+test('outline thumbnails reserve rows only when a card and the full diagram fit', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
+  const resize = async (columns: number, rows: number) => {
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: columns, configurable: true },
+        rows: { value: rows, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+  };
+  await resize(118, 52);
+  await act(async () => t.mock.timers.tick(19 * demoIntervalMs));
+  await press(app, '\x1b[B');
+  await press(app, '\r');
+  const frame = () => stripVTControlCharacters(app.lastFrame() ?? '');
+  assert.match(frame(), /┌─{23}┐/);
+  const fullWorkflowRange = frame().match(/Workflow · diagram · ↑↓ scroll · 1–(\d+)\/\1/)?.[0];
+  assert.ok(fullWorkflowRange);
+  assert.match(frame(), /Publish/);
+  await resize(118, 40);
+  assert.doesNotMatch(frame(), /┌─{23}┐/);
+  assert.ok(frame().includes(fullWorkflowRange));
+  assert.match(frame(), /Publish/);
+  await resize(30, 90);
+  assert.doesNotMatch(frame(), /┌─{23}┐/);
+  assert.match(frame(), /← .*#108.* →\n╭/);
+});
+
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(

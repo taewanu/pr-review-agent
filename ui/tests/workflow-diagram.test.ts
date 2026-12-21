@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent, type Review } from '../domain/review.js';
 import { defaultSettings, liveWorkflow, workflowSteps } from '../domain/workflow.js';
-import { buildWorkflowDiagram, rowText, type DiagramRow } from '../domain/workflow-diagram.js';
+import {
+  buildWorkflowDiagram,
+  buildWorkflowMiniature,
+  miniatureRows,
+  miniatureWidth,
+  rowText,
+  type DiagramRow,
+} from '../domain/workflow-diagram.js';
 
 function indicesOf(line: string, char: string): number[] {
   const found: number[] = [];
@@ -21,6 +28,37 @@ function completedDemoReview(): Review {
   const state = demoEvents(100).reduce(reduceEvent, emptyState());
   return state.reviews[0];
 }
+
+test('workflow miniature uses real lane junctions and gives each parallel finder a state-colored outline', () => {
+  const workflow = workflowSteps({ ...defaultSettings, council: 'claude:a,codex:b' }).map(
+    (step) => ({
+      ...step,
+      status:
+        step.id === 'code'
+          ? ('done' as const)
+          : step.id === 'code-2'
+            ? ('running' as const)
+            : ('pending' as const),
+    }),
+  );
+  const rows = buildWorkflowMiniature(workflow);
+  assert.ok(rows);
+  assert.equal(rows.length, miniatureRows);
+  assert.ok(
+    rows.every((row) => rowText(row).length <= miniatureWidth && !/[\w\d]/u.test(rowText(row))),
+  );
+  assert.match(rowText(rowByKey(rows, 'branches')), /┌───────┼───────┐/);
+  assert.match(rowText(rowByKey(rows, 'publish-merge')), /└───────┼───────┘/);
+  const [first, connector, second] = rowByKey(rows, 'finder-top').segments;
+  assert.deepEqual(
+    [first, connector, second],
+    [
+      { text: '┌─┬', tone: 'done' },
+      { text: '┴', tone: 'muted' },
+      { text: '┬─┐', tone: 'running' },
+    ],
+  );
+});
 
 test('wide diagram aligns every connector, box border, and lane center across widths', () => {
   const review = completedDemoReview();

@@ -10,7 +10,7 @@ import { ReviewList } from './review-list.js';
 import { diagramRows } from './workflow-diagram.js';
 import { NavigationHints, workflowAndModels } from './navigation-hints.js';
 import { DaemonOutput } from './daemon-output.js';
-import { ReviewRail } from './review-rail.js';
+import { miniatureRail, miniatureRailRows, ReviewRail } from './review-rail.js';
 
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
   return <DashboardView mode={mode} onBack={onBack} dashboard={useDashboard(mode)} />;
@@ -122,12 +122,8 @@ export function DashboardView({
   // Leave one row beyond the app heading so Ink can redraw without scrolling.
   const resultsPath = mode.kind === 'watch' && mode.dryRun ? review?.dryRunResultsPath : undefined;
   const reviewRows = 5 + Number(Boolean(resultsPath)); // Borders, title, activity, and workflow controls.
-  const sharedRows = appRows + reviewRows + Number(showRail);
   const detailRows = view === 'list' ? 4 : 2;
-  const fullFixedRows = sharedRows + 2 + detailRows + 1 + (narrow ? compactFooterRows : 4);
-  const compact = terminal.rows <= fullFixedRows;
-  const fixedRows = compact ? sharedRows + 1 + compactFooterRows : fullFixedRows;
-  const visibleSteps = Math.max(1, terminal.rows - fixedRows);
+  const detailAndFooterRows = 2 + detailRows + 1 + (narrow ? compactFooterRows : 4);
   const workflow = review ? liveWorkflow(steps, review) : steps;
   const publishDetail =
     mode.kind === 'demo'
@@ -140,6 +136,17 @@ export function DashboardView({
   const diagram =
     view === 'diagram' ? diagramRows(workflow, terminal.columns, now, route, publishDetail) : [];
   const totalRows = view === 'diagram' ? diagram.length : workflow.length;
+  const miniature =
+    showRail &&
+    view === 'diagram' &&
+    terminal.rows >= appRows + reviewRows + detailAndFooterRows + miniatureRailRows + totalRows
+      ? miniatureRail(attempts, index, terminal.columns - 2, steps)
+      : undefined;
+  const sharedRows = appRows + reviewRows + (miniature ? miniatureRailRows : Number(showRail));
+  const fullFixedRows = sharedRows + detailAndFooterRows;
+  const compact = terminal.rows <= fullFixedRows;
+  const fixedRows = compact ? sharedRows + 1 + compactFooterRows : fullFixedRows;
+  const visibleSteps = Math.max(1, terminal.rows - fixedRows);
   const maxOffset = Math.max(0, totalRows - visibleSteps);
   const start = Math.min(offset, maxOffset);
   const rows = workflow.slice(start, start + visibleSteps);
@@ -188,7 +195,13 @@ export function DashboardView({
     <Box flexDirection="column">
       {header}
       {showRail && (
-        <ReviewRail reviews={attempts} index={index} columns={terminal.columns - 2} steps={steps} />
+        <ReviewRail
+          reviews={attempts}
+          index={index}
+          columns={terminal.columns - 2}
+          steps={steps}
+          miniature={miniature}
+        />
       )}
       <Panel
         title={review ? `${review.label}  ·  ${review.status}` : 'Waiting for review activity'}
