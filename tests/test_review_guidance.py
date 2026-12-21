@@ -66,7 +66,7 @@ def test_only_applicable_base_guidance_reaches_each_finder(base_repo, tmp_path, 
     )
     dispatch = (DAEMON / "review-stage-find.sh").read_text()
     load_start = dispatch.index("GUIDANCE_BASENAME=")
-    load_end = dispatch.index("# Post (or reuse)", load_start)
+    load_end = dispatch.index('STATIC_HINTS=""', load_start)
     dispatch_start = dispatch.index('role_count="${#LENS_LABELS[@]}"')
     dispatch_end = dispatch.index("# Preserve only accounting sidecars", dispatch_start)
     intent_dir = tmp_path / "private-intent"
@@ -81,6 +81,7 @@ run_with_app_token() {{ shift 4; "$@"; }}
 run_role_agents() {{ printf '%s\n' "$REVIEW_HARNESS" >"$SCRATCH/harness"; }}
 BASE_OWNER=base BASE_REPO=repo PRA_APP_ID=1 PRA_INSTALLATION_ID=2
 INTENT_FILE="$INTENT_DIR/intent.md" REVIEW_AGENT_TIMEOUT=10
+CONTEXT_BASENAME=".pr-review-context.txt"
 CODE_FINDER_MODELS=2 REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt")

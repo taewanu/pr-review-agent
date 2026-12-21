@@ -55,6 +55,7 @@ export function Menu<Value extends string>({
   items,
   onSelect,
   onCycle,
+  onHighlight,
   initial = 0,
   reservedRows = 14,
   renderFooter,
@@ -62,12 +63,16 @@ export function Menu<Value extends string>({
   items: readonly MenuItem<Value>[];
   onSelect: (value: NoInfer<Value>) => void;
   onCycle?: (value: NoInfer<Value>, delta: -1 | 1) => void;
+  onHighlight?: (value: NoInfer<Value>) => void;
   initial?: number;
   reservedRows?: number;
   renderFooter?: (item: MenuItem<Value>) => ReactNode;
 }) {
-  const [selected, setSelected] = useState(Math.max(0, Math.min(initial, items.length - 1)));
-  const clamped = Math.max(0, Math.min(selected, Math.max(0, items.length - 1)));
+  const [selected, setSelected] = useState(() => items[initial]?.value);
+  const clamped = Math.max(
+    0,
+    items.findIndex((item) => item.value === selected),
+  );
   const { rows } = useTerminalSize();
   const visibleCount = Math.max(3, rows - reservedRows);
   let start = Math.max(
@@ -90,8 +95,11 @@ export function Menu<Value extends string>({
     else start++;
   }
   useInput((input, key) => {
-    if (key.upArrow) setSelected((i) => (i - 1 + items.length) % items.length);
-    if (key.downArrow) setSelected((i) => (i + 1) % items.length);
+    if ((key.upArrow || key.downArrow) && items.length) {
+      const next = (clamped + (key.upArrow ? -1 : 1) + items.length) % items.length;
+      setSelected(items[next].value);
+      onHighlight?.(items[next].value);
+    }
     if (key.leftArrow && onCycle && items[clamped]) onCycle(items[clamped].value, -1);
     if (key.rightArrow && onCycle && items[clamped]) onCycle(items[clamped].value, 1);
     if (key.return && items[clamped]) onSelect(items[clamped].value);

@@ -64,7 +64,7 @@ def _intent_setup_source(source: str) -> str:
 
 
 def _pack_source(source: str) -> str:
-    return source[source.index("CONTEXT_BASENAME=") : source.index("# Post (or reuse)")]
+    return source[source.index("CONTEXT_BASENAME=") : source.index("# Wall-clock backstop")]
 
 
 def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
@@ -89,7 +89,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     git -C "$SCRATCH" init -q
     git -C "$SCRATCH" -c user.name=Tester -c user.email=test@example.com \
       commit --allow-empty -m private-commit-message >/dev/null
-    printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' >"$DIFF_FILE"
+    printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' '+source-only-text' >"$DIFF_FILE"
     INTENT_DIR=""
     INTENT_FILE=""
     GUIDANCE_BASENAME=""
@@ -106,6 +106,10 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     run_agent() {{
       [[ ! -e .git && -f .pr-review-context.txt ]] || return 1
       grep -qF .pr-review-context.txt "$3" || return 1
+      grep -q 'copy the exact quote from diff without its diff marker' "$3" || return 1
+      grep -q '2 a/src/auth.py b/src/auth.py' "$3" || return 1
+      if grep -q 'source-only-text' "$3"; then return 1; fi
+      grep -q 'Do not run tests or builds' "$3" || return 1
       case "$6" in
         review-agent-code)
           [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
@@ -234,16 +238,18 @@ def _run_routing(
     path: str = "main.py",
     extra_path: str | None = None,
     risk_response: str = '{"risky":false}',
+    added: str = "new",
+    risk_model: str = "",
 ) -> list[str]:
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
     scripts.mkdir(parents=True)
-    for name in ("route_diff.py", "anchor_findings.py", "review_context.py"):
+    for name in ("route_diff.py", "anchor_findings.py", "review_context.py", "ui_events.py"):
         (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(
         "".join(
-            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+new\n"
+            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+{added}\n"
             for p in (path, extra_path)
             if p
         )
@@ -264,15 +270,17 @@ def _run_routing(
     trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
     meta="$4"
     export PR_REVIEW_STATE_DIR="$SCRATCH/state"
+    export PRA_UI_EVENTS="$SCRATCH/events"
+    touch "$PRA_UI_EVENTS"
     source "$5"
     REVIEW_HARNESS=claude REVIEW_MODEL=default REVIEW_EFFORT=high
-    RISK_CHECK_MODEL=
+    RISK_CHECK_MODEL="$7"
+    require_review_harness() { touch "$CODE_DIR/cli-checked"; return 1; }
     risk_response="$6"
     run_agent() {
       [[ "$1:$5:$6:$REVIEW_MODEL" == read-only:risk-check:review-agent-risk-check:haiku &&
-         "$PWD" != "$SCRATCH" && "$(ls -A)" == "$NUMBERED_BASENAME" &&
-         "$(cat "$3")" == "$NUMBERED_BASENAME" ]] || return 99
-      cmp "$NUMBERED_FILE" "$NUMBERED_BASENAME" || return 99
+         "$PWD" != "$SCRATCH" && -z "$(ls -A)" ]] || return 99
+      cmp "$NUMBERED_FILE" "$3" || return 99
       touch "$CODE_DIR/risk-check-called"
       if [[ "$risk_response" == exit-error ]]; then
         return 1
@@ -283,10 +291,13 @@ def _run_routing(
     log_info() { printf '%s\n' "$*"; }
     """
         + _routing_source()
+        + _pack_source(review_script_text(REVIEW_PR))
         + r"""
     printf 'roles=%s\n' "${LENS_LABELS[*]}"
     printf 'payloads=%s\n' "${LENS_RAW_FILES[*]##*/}"
     printf 'verdict=%s\n' "$ROUTE_VERDICT"
+    STATIC_HINTS=static-signal
+    print_role_task code "$CONTEXT_BASENAME" "" >"$SCRATCH/finder-prompt"
     """
     )
     result = subprocess.run(
@@ -308,6 +319,7 @@ def _run_routing(
             ),
             str(LIB),
             risk_response,
+            risk_model,
         ],
         capture_output=True,
         text=True,
@@ -315,6 +327,22 @@ def _run_routing(
         check=True,
     )
     return result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("key", ["CODE_FINDER_COUNCIL_MODELS", "INTENT_FINDER_MODEL"])
+def test_blocked_mandatory_finder_stops_before_risk_check(tmp_path, monkeypatch, key):
+    monkeypatch.setenv(key, "codex:unavailable")
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_routing(tmp_path, "a claim", 0)
+    assert (tmp_path / "code-output/cli-checked").exists()
+    assert not (tmp_path / "code-output/risk-check-called").exists()
+
+
+def test_conditional_finder_does_not_block_a_standard_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODE_FINDER_COUNCIL_MODELS", "first,codex:unavailable")
+    _run_routing(tmp_path, "", 0)
+    assert (tmp_path / "code-output/risk-check-called").exists()
+    assert not (tmp_path / "code-output/cli-checked").exists()
 
 
 def _skip_decision(tmp_path: Path, body: str, issue_count: int) -> str:
@@ -354,12 +382,12 @@ def test_the_skip_leaves_the_code_role(tmp_path):
     ("path", "extra_path", "kind", "risky", "count"),
     [
         ("README.md", None, "tidying", False, 1),
-        ("main.py", None, "behavior_change", False, 2),
+        ("main.py", None, "behavior_change", False, 1),
         ("src/auth.py", None, "behavior_change", True, 2),
-        ("main.py", "README.md", "mixed", False, 2),
+        ("main.py", "README.md", "mixed", False, 1),
     ],
 )
-def test_routing_selects_council_size_by_pr_kind(tmp_path, path, extra_path, kind, risky, count):
+def test_routing_selects_council_size_by_risk(tmp_path, path, extra_path, kind, risky, count):
     output = _run_routing(tmp_path, "", 0, path=path, extra_path=extra_path)
     assert any(
         f"kind={kind} risky={str(risky).lower()} code_models={count} " in line for line in output
@@ -380,7 +408,45 @@ def test_security_dispatch_follows_risky_paths_independent_of_intent(tmp_path, b
         "verdict=behaviour",
     ]
     assert ordinary[-3:] == [roles, payloads, "verdict=behaviour"]
-    assert "code_models=2" in risky[0] and "code_models=2" in ordinary[0]
+    assert "code_models=2" in risky[0] and "code_models=1" in ordinary[0]
+
+
+def test_only_risk_check_receives_the_full_diff_up_to_the_byte_limit(tmp_path):
+    baseline = tmp_path / "baseline"
+    _run_routing(baseline, "", 0, added="")
+    overhead = (baseline / "numbered").stat().st_size
+    last_line = "x" * (64 * 1024 - overhead - 3) + "끝"
+    exact = tmp_path / "exact"
+    output = _run_routing(exact, "", 0, added=last_line)
+    numbered = (exact / "numbered").read_bytes()
+    assert len(numbered) == 64 * 1024
+    assert "model_risky=false" in output[0]
+    prompt = (exact / "finder-prompt").read_text()
+    assert "static-signal" in prompt and "2 a/main.py b/main.py" in prompt
+    assert last_line not in prompt
+
+    large = tmp_path / "large"
+    output = _run_routing(large, "", 0, added=last_line + "!", risk_model="codex:unavailable")
+    assert not (large / "code-output" / "cli-checked").exists()
+    assert not (large / "code-output" / "risk-check-called").exists()
+    assert "model_risky=oversized" in output[0]
+    assert "code_models=1" in output[0]
+    assert output[-3] == "roles=code security"
+    assert (large / "finder-prompt").read_text() == prompt
+    assert (large / "numbered").read_text().endswith("끝!\n")
+
+
+def test_finder_index_uses_diff_rows_and_omits_over_budget_lists_entirely(tmp_path):
+    _run_routing(tmp_path, "", 0, extra_path="src/새 파일.py", added="diff --git fake header")
+    prompt = (tmp_path / "finder-prompt").read_text()
+    assert "2 a/main.py b/main.py\n8 a/src/새 파일.py b/src/새 파일.py" in prompt
+    assert "fake header" not in prompt
+
+    large = tmp_path / "large"
+    _run_routing(large, "", 0, extra_path="가" * 180 + ".py")
+    prompt = (large / "finder-prompt").read_text()
+    assert ".pr-review-context.txt" in prompt and "searching for the diff --git headers" in prompt
+    assert "main.py" not in prompt
 
 
 def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(tmp_path):
@@ -394,6 +460,10 @@ def test_diff_only_model_dispatches_security_finder_independently_of_pr_claims(t
     assert "risky_paths=0 semgrep_rules=0 model_risky=true" in output[0]
     assert "code_models=2" in output[0]
     assert output[-3] == "roles=code intent security"
+    events = [json.loads(line) for line in (tmp_path / "events").read_text().splitlines()]
+    route = next(event["route"] for event in events if event["event"] == "route")
+    assert route["risky"] and route["run_security_finder"]
+    assert route["code_finder_models"] == 2
 
 
 @pytest.mark.parametrize("response", ["", '{"risky":"true"}', "invalid JSON", "exit-error"])

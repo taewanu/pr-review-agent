@@ -246,7 +246,7 @@ export function DashboardView({
                       wrap="truncate-end"
                     >
                       {step.status === 'running' ? '●' : step.status === 'done' ? '✓' : '·'}{' '}
-                      {step.label} · {step.status} ·{' '}
+                      {step.label} · {step.status} · {step.error && step.error + ' · '}
                       {step.id === 'router' || step.id.startsWith('phase-')
                         ? 'no tokens'
                         : a?.tokens === undefined

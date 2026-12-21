@@ -11,7 +11,11 @@ REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
 log_info "harness: ${REVIEW_HARNESS}"
 
 require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1
-require_review_harness "$REVIEW_HARNESS" || exit 1
+if [[ "$REVIEW_HARNESS" == claude ]]; then
+  require_claude_version || exit 1
+else
+  require_review_harness "$REVIEW_HARNESS" || exit 1
+fi
 # The App key substitutes for gh auth login. No footer means no App-owner probe.
 require_app_key || exit 1
 
@@ -153,6 +157,10 @@ if [[ "$(jq 'length' <<<"$THREADS_JSON")" -eq 0 ]]; then
   exit 0
 fi
 
+# Idle polls have no sandboxed work.
+if [[ "$REVIEW_HARNESS" == claude ]]; then
+  check_claude_sandbox || exit 1
+fi
 SCRATCH="$(make_clone_dir pr-review-reply)"
 POST_ERR=""
 cleanup() {

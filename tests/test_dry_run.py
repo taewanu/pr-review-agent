@@ -193,3 +193,36 @@ def test_live_result_paths_are_private(tmp_path, umask, legacy):
         assert directory.stat().st_mode & 0o777 == 0o700
     for name in (".pr-review-findings.json", ".pr-review-payload.json"):
         assert (latest / name).stat().st_mode & 0o777 == 0o600
+
+
+def test_dry_run_skips_missing_empty_or_unsafe_stderr(tmp_path):
+    empty = tmp_path / ".pr-review-raw.txt.stderr"
+    empty.touch()
+    target = tmp_path / "other-file.stderr"
+    target.write_text("not a Finder diagnostic")
+    link = tmp_path / ".pr-review-raw-intent.txt.stderr"
+    link.symlink_to(target)
+    missing = tmp_path / ".pr-review-raw-security.txt.stderr"
+    result = subprocess.run(
+        [
+            "python3",
+            str(LIB.with_name("save_dry_run.py")),
+            str(tmp_path / "state"),
+            "owner",
+            "repo",
+            "9",
+            "a" * 40,
+            "--failed-run",
+            *(
+                arg
+                for path in (empty, target, link, missing)
+                for arg in ("--failed-stderr", str(path))
+            ),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert not result.stdout
+    assert not list((tmp_path / "state").rglob("latest-failed"))
+    assert not list((tmp_path / "state").rglob(".result-*"))

@@ -27,6 +27,13 @@ If you use mise, `mise install` provides the Python 3.13 pinned in `mise.toml` i
 
 ## Choosing the agent CLI and model
 
+Before a Claude review or a reply that needs a model, the daemon tests a file read in
+an isolated workspace. A temporary server on `127.0.0.1` supplies one fixed Bash
+command to the installed Claude CLI. The check uses a temporary home and a dummy key.
+It sends no repository data and makes no paid request. Run `bash bin/setup-model.sh --check`
+to test the configured workflow. If macOS refuses to start the sandbox, run the check
+from a regular terminal outside the enclosing sandbox.
+
 `bin/setup-model.sh` sets `REVIEW_HARNESS`, `REVIEW_MODEL`, and `REVIEW_EFFORT` in `.env`. It checks that the CLI is installed and signed in. For Claude Code it also checks the version; for Codex it checks that the `codex` it runs is the real binary, not a version-manager shim, and that it accepts every flag and config key the daemon sends; for the Antigravity CLI it checks the effort against the models `agy models` lists. Before asking whether to send test calls, the wizard lists every distinct provider and model that would receive "Reply with OK" and shows a data-use notice for each provider. The calls contain no repository code. It writes nothing unless every required check passes. `bash bin/setup-model.sh --help` lists every flag and exit status.
 
 `run.sh` offers setup in a terminal when `REVIEW_HARNESS=` is empty in `.env` and no harness or model overrides are set. A manual `review-pr.sh` run in a terminal also offers setup when no review CLI is configured. Decline either offer to use Claude Code. Noninteractive runs skip the setup prompts. To open them yourself:
@@ -36,6 +43,10 @@ bash bin/setup-model.sh
 ```
 
 After setup, run the same command in a terminal and choose which setting to change: harness, model, effort, or council. You can also re-run full setup. Changing the harness asks you to choose a model and only asks for effort if the existing effort is incompatible.
+
+Set a role's effort with `--step-effort STEP LEVEL` or press `e` in [Workflow & models](tui.md). Use `--step-effort STEP ''` to restore inheritance. A role keeps its explicit effort when you change its model with `--step-model STEP MODEL` or reset the model with `--step-model STEP ''`.
+
+By default, Finders use the workflow effort. Risk Check and Verifiers use low effort with `claude:haiku`, `codex:gpt-5.6-luna` or `agy:gemini-4-neon` on the configured CLI. Verifiers with explicit models inherit the workflow effort. Risk Check with an explicit model uses low for Claude, the workflow effort for a matching review model, and the CLI default otherwise.
 
 Use Up/Down (or `j`/`k`) to move and Enter to select. The picker starts on the current value when it is still available. Colors appear only in a terminal with room for the picker; set `NO_COLOR` to turn them off. At the Code Finder council step, choose **Use only the review model**, **Keep the existing council** (if configured), or open the checklist to change it. In the checklist, use Space to select or deselect, `c` to add a custom model, and Enter to confirm. The numbers next to selected models show their order.
 
@@ -58,21 +69,31 @@ To check the current setting without changing it:
 bash bin/setup-model.sh --check
 ```
 
-It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to also probe the review model and configured council members.
+It prints the CLI, model, effort, and any configured council, then one line per check, and exits non-zero if a check failed. Add `--test-call` to probe the default and each active model once per effort level. Only the first two council entries can run. Setup keeps extra entries but leaves them out of effort checks and probes.
 
-The council shares `REVIEW_EFFORT` and can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog; enter a name or alias when its default is not the one you want. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
+Council members inherit `REVIEW_EFFORT` unless you set `--step-effort code` or `--step-effort code-2` with a level. You can mix `claude`, `codex`, and `agy`. Claude Code has no model catalog, so enter a name or alias to change its default. Pass `--council-models ''` to clear an existing council without prompts. With no council configured, the daemon runs one Code Finder on `REVIEW_MODEL` and logs a setup hint when the router asks for two.
+
+### Quota fallback
+
+Both live reviews and dry runs skip a quota-limited group until its reset, or for one hour if the reset is unknown. Codex, Gemini on agy, and other models on agy have separate timers. When a Code Finder hits its limit, a valid result from another Code Finder is enough to continue without another call.
+
+Set `REVIEW_FALLBACK_MODELS` to an ordered, comma-separated list such as `codex:my-model,agy:gemini-my-model` to allow retries on the listed providers. Each provider you enable can receive review data and charge for usage. Leave it unset to disable retries.
+
+A quota failure retries only the affected role, at most once per group. Retries use the fallback model's default effort because supported levels vary by model. Other errors do not trigger a provider switch. If a required role exhausts its options, polling defers that PR revision in the current mode while other reviews continue.
 
 ## How it works
 
 Each polling cycle, the daemon lists open PRs on each watched repository. It skips drafts, PRs with the [opt-out label](configuration.md#skipping-a-single-pr), and commits it has already reviewed.
 
-For each remaining PR, the daemon:
+The daemon reviews each remaining PR in five steps.
 
 1. Makes a per-PR clone.
-2. Runs the Code Finder on up to one model for a tidying PR or two distinct models for a behavior change or mixed PR. Risk does not add Code Finder models. Each model independently reviews the same diff and base-revision guidance, alongside any other selected Finders.
-3. Filters low-confidence findings, then sends the remaining council findings, including duplicates, to one Code Verifier session without model attribution. The Verifier judges duplicates within each Finder type. For a two-model council, the findings cap applies after verification.
+2. Runs the first Code Finder on every PR. A risky path, Semgrep finding, or positive Risk Check also starts the Security Finder and the second Code Finder if configured. Risk Check reads only the numbered diff when the rules find no risk on a nonempty change that includes code. A failed or invalid check logs a warning and adds no risk signal.
+3. Filters low-confidence findings and runs one Verifier per Finder type with candidates. Verifiers run concurrently within the shared slot limit. Both Code Finders share a single Verifier so it can compare duplicates without seeing which model reported them. With two Code Finders the findings cap applies after verification.
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
+
+Numbered diffs replace long SVG path coordinates with their character count until a script, CDATA section or gap in the diff makes the context uncertain. Each Verifier starts with the files named by its candidates and receives the entire numbered diff if any path is missing. Finders and Verifiers can inspect the original diff in the clone. The daemon uses the original diff to place comments.
 
 On later commits, the daemon reviews only the new changes. It resolves threads whose findings the new code fixed ([ADR 0017](adr/0017-commit-driven-thread-resolution.md)).
 
@@ -80,11 +101,22 @@ Role definitions come from `.claude/agents/` in the daemon's checkout, not from 
 
 On both harnesses, the Code finder and the Verifier (editor) run without GitHub tokens, `gh`, or web tools. The daemon keeps PR claims outside the clone and supplies them to the Verifier only in its prompt, when there are intent findings to verify.
 
+### Checking usage
+
+The daemon appends one record per reported call to `usage-observations.jsonl` in the state directory (default `~/.pr-review-agent/`). Each record identifies the PR, commit, role, harness, model and dry-run status. It includes tool counts and the token counters the CLI supplied, without prompts, responses or tool arguments. Missing counters stay absent. Cache accounting varies by CLI, so compare runs with the same harness and avoid adding cache reads to the reported total.
+
+To inspect local attempts without calling a model or GitHub, set `PR_URL` to the full pull request URL and run `python3 eval/review_usage.py "$PR_URL"`. Add `--sha` followed by a full commit SHA to narrow the report. Missing counters from older runs appear as `unavailable`.
+
+Each attempt splits tool events into `read`, `search`, `shell` and `other`. Three counters overlap those categories. `repeat` counts subsequent requests with the same tool name and nonempty arguments. `reread` counts subsequent explicit reads of the same path, even across different line ranges. `context` counts explicit reads of the shared pack (`.pr-review-context.txt`).
+
+Codex reports shell commands and counts MCP calls under `other`. Only commands contribute to its repeat count. Shell commands can read files without exposing individual reads, so Codex file metrics are unavailable. Counts include failed agy steps. They cannot establish which requests were unnecessary or how many tokens a particular tool used.
+
 ## Codex
 
-With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI. Use `CODE_FINDER_COUNCIL_MODELS` to supply two distinct models for behavior-change and mixed PRs.
+With `REVIEW_HARNESS=codex` in `.env`, agent calls default to the Codex CLI.
 
-- **Requirements:** `codex` on your `PATH`, signed in, and `REVIEW_MODEL` set to a model Codex accepts. An unset or `claude-` model fails at startup. Before each review or reply run, the daemon runs `codex exec` once with no prompt and no credentials, so a `codex` that rejects one of the daemon's flags or config keys fails there.
+- **Requirements:** `codex` on your `PATH`, signed in, and `REVIEW_MODEL` set to a model Codex accepts. An unset or `claude-` model fails at startup. The daemon checks the CLI flags and reads a temporary file with the review sandbox profile before starting Codex. Neither check sends a model prompt.
+- **Check sandbox access** with `python3 daemon/codex_exec.py check` from the repository root in the terminal that starts reviews. Exit code zero means both checks passed. On macOS, if `sandbox_apply: Operation not permitted` appears, rerun the check in a regular terminal outside the enclosing sandbox before starting reviews there. Keep the review sandbox enabled.
 - **Cost:** Codex reports no dollar cost. The routing ledger and `eval/run_eval.py` show it as unknown, and `eval/run_eval.py --max-cost` refuses to run.
 - **Roles:** each role runs as its own `codex exec` process, holding one slot of `CLAUDE_SLOT_POOL_SIZE`, instead of as a subagent of one session. Codex's own subagent tools are off.
 - **Sandbox:** each role's shell commands can read the per-PR clone, the Codex install, and system paths, write nothing, and reach no network. The clone's skills, rules, and hooks do not load. The sandbox is tested with Codex 0.154.0 on macOS and on Ubuntu 26.04, where Codex runs the system's bubblewrap 0.11.1.
@@ -134,9 +166,11 @@ bash daemon/run.sh
 ```
 
 - **Stop:** press Ctrl-C. The loop exits and releases its lock.
-- **Dry run:** choose **Start live reviews → Dry run · do not post** in the TUI, or run `bash daemon/run.sh --dry-run`. The loop uses the configured repos and concurrency, and removes each temporary checkout without posting to GitHub or handling replies. It does not mark PRs as reviewed, so reviews can repeat on later cycles and use model quota.
+- **Dry run:** choose **Start live reviews → Dry run · do not post** in the TUI, or run `bash daemon/run.sh --dry-run`. The loop uses the configured repos and concurrency, and removes each temporary checkout without posting to GitHub or handling replies. It leaves real review state unchanged and skips PRs with a saved dry-run result for their current head SHA.
 - **Dry-run results:** open the PR in the dashboard or look for `Dry-run results:` in the log. The folder is `~/.pr-review-agent/dry-run-results/<owner>/<repo>/<PR>/<head SHA>/latest` (use `PR_REVIEW_STATE_DIR` to override `~/.pr-review-agent`). It holds `.pr-review-findings.json` and, when there are findings, `.pr-review-payload.json`. A successful rerun replaces both files for that SHA; a failed rerun leaves the previous result in place. Single-PR dry runs still keep their checkout.
 - **Update:** stop it, run `git pull`, and start it again. A pull that changes only `daemon/poll.sh` or the review pipeline takes effect on the next polling cycle without a restart. `run.sh` starts `poll.sh` fresh each cycle.
+
+Dry-run results also include nonempty stderr files from failed Finders. If a review fails before publishing, available Finder stderr goes into the sibling `latest-failed` folder without replacing `latest`.
 
 One loop runs at a time. A second `run.sh` prints `another pr-review loop is already running` and exits.
 
@@ -209,6 +243,37 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 `review-pr.sh` skips a commit it has already reviewed. `--dry-run` reviews it anyway and keeps the per-PR clone, whose path it prints. `--keep-scratch` keeps the per-PR clone on a normal run of either script. The clone sits alone in a directory of its own, so remove that parent directory, not only the clone.
 
 When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
+
+### Shared review context
+
+The daemon builds `.pr-review-context.txt` once per live review or dry run. Finders and Verifiers start with the same numbered diff, changed files and selected callers. Only the Intent Finder gets the separate PR claims. Preview the pack for the last commit without calling a model:
+
+```sh
+patch_file="$(mktemp)"
+git diff HEAD^ HEAD >"$patch_file"
+python3 daemon/review_context.py --repo . --diff "$patch_file"
+rm -f "$patch_file"
+```
+
+Selected call sites are outside the diff and linked by a direct import. Production callers come first, then tests. Within each group, files that call more distinct changed functions rank higher; shorter paths break ties.
+
+Selection keeps one location per changed function within 512 bytes of JSON, plus bounded source lines when available. Each line maps to a symbol and its definition location. Changed files are limited to 32 KiB each and 128 KiB total.
+
+Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The selector resolves direct named relative imports in JavaScript and TypeScript and Python `from` imports, including aliases, when the module and definition are unique. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors are skipped.
+
+The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the pack without selected callers.
+
+The existing `PRA_CONTEXT_MAP=1` (or `select`) flag now only lets the Security Finder and its Verifier consult `.pr-review-semgrep.json` when the existing routing scan succeeds. That optional file holds up to 2 KiB of rule IDs, paths and the first added line in each matching range. It does not trigger another scan.
+
+### Optional static correctness leads
+
+Set `PRA_STATIC_TOOLS` to a comma-separated subset of `ruff,shellcheck,oxlint` to add local checks for Python, shell or JavaScript and TypeScript. The setting is off by default. Only Code Finders get the results. Routing and Verifier inputs stay the same. The daemon skips tools missing from its `PATH`.
+
+```sh
+PRA_STATIC_TOOLS=ruff,shellcheck,oxlint bash daemon/review-pr.sh --dry-run "$PR_URL"
+```
+
+Each tool runs once on copies of regular files from Git `HEAD` in a temporary directory with generated filenames. The scan uses a fixed set of rules and ignores repository configuration and plugins. It checks up to 50 relevant changed files of at most 256 KiB each and allows two seconds per tool. The prompt includes only `path:line rule` for added lines, up to 40 unique results and 1 KiB in total. Reviews continue if a tool fails.
 
 ## Forking
 

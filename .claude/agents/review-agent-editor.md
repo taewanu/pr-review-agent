@@ -12,7 +12,7 @@ Output is consumed by the deterministic pipeline (`daemon/apply_edits.py`, `daem
 
 ## Inputs
 
-The dispatch prompt names the shared review context pack. Its diff, changed files, and caller references are your primary evidence. The diff shows new-file numbers on additions and old-file numbers on removals.
+The dispatch prompt names the shared review context pack. Start with its sections for the candidate files and follow related changes only as needed. The diff shows new-file numbers on additions and old-file numbers on removals. For a shortened SVG line, consult the raw diff at `.pr-review-diff.txt`.
 
 - `=== CANDIDATE FINDINGS ===`: the candidate payload (`summary` plus `comments[]`, each carrying its 0-based `index` and `finder` type). The summary may be blank; write yours from the findings you keep.
 - `=== INLINE COMMENT VOICE VIOLATIONS ===`: present when a candidate body fails the voice check. Each violation names the candidate's original `index`.

@@ -16,6 +16,8 @@ import re
 import shutil
 import subprocess
 import sys
+from bisect import bisect_left
+from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -33,8 +35,6 @@ PROSE_SUFFIXES = (".md", ".rst", ".adoc")
 # because a bundled checkout can carry them below the root.
 BEHAVIOUR_NAMES = ("CLAUDE.md", "AGENTS.md")
 BEHAVIOUR_DIRS = (".claude",)
-
-CODE_FINDER_MODEL_COUNTS = {"tidying": 1, "behavior_change": 2, "mixed": 2}
 
 RISKY_PATH_WORDS = frozenset(
     {
@@ -144,11 +144,51 @@ def _resolve_semgrep_binary() -> str | None:
     return None
 
 
+def _write_semgrep_locations(root: Path, diff: str, targets: list[str], results: list) -> None:
+    from anchor_findings import Diff
+
+    allowed = {target.removeprefix("./") for target in targets}
+    changed = defaultdict(list)
+    for path, side, line in sorted(Diff.parse(diff).changed_lines):
+        if side == "new" and path in allowed:
+            changed[path].append(line)
+    matches = set()
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        path, rule = result.get("path"), result.get("check_id")
+        start, end = result.get("start"), result.get("end")
+        if not isinstance(path, str) or not isinstance(rule, str):
+            continue
+        path = path.removeprefix("./")
+        if path not in changed or not re.fullmatch(r"[\w./-]{1,160}", rule):
+            continue
+        if not isinstance(start, dict) or not isinstance(end, dict):
+            continue
+        first, last = start.get("line"), end.get("line")
+        if type(first) is not int or type(last) is not int or not 0 < first <= last:
+            continue
+        lines = changed[path]
+        index = bisect_left(lines, first)
+        if index < len(lines) and lines[index] <= last:
+            matches.add((path, lines[index], rule))
+    records = []
+    for path, line, rule in sorted(matches):
+        item = {"rule": rule, "path": path, "line": line}
+        if len(json.dumps([*records, item])) <= 2048:
+            records.append(item)
+    if records:
+        with (root / ".pr-review-semgrep.json").open("x") as output:
+            json.dump(records, output)
+
+
 def find_semgrep_risks(
     paths: list[str],
     repo_dir: Path,
     config: str = DEFAULT_SEMGREP_CONFIG,
     timeout: int = 60,
+    *,
+    context_diff: str | None = None,
 ) -> list[str]:
     """Return rule IDs for findings on surviving changed files."""
     targets = []
@@ -167,7 +207,10 @@ def find_semgrep_risks(
         if binary is None:
             print("Semgrep routing check unavailable: executable not found", file=sys.stderr)
             return []
-        if config != "auto" and not config.startswith(("p/", "r/", "s/", "https://", "http://")):
+        local_config = config != "auto" and not config.startswith(
+            ("p/", "r/", "s/", "https://", "http://")
+        )
+        if local_config:
             config = str(Path(config).absolute())
         scan = subprocess.run(
             [
@@ -179,6 +222,8 @@ def find_semgrep_risks(
                 "--metrics=off",
                 "--disable-version-check",
                 "--disable-nosem",
+                # Local rule IDs would otherwise include the operator's directory names.
+                *(["--no-rewrite-rule-ids"] if local_config else []),
                 "--",
                 *targets,
             ],
@@ -209,6 +254,11 @@ def find_semgrep_risks(
         return []
     if scan.returncode or report.get("errors"):
         print(f"Semgrep routing check reported errors (exit {scan.returncode})", file=sys.stderr)
+    elif context_diff and results:
+        try:
+            _write_semgrep_locations(root, context_diff, targets, results)
+        except (OSError, ValueError):
+            print("Semgrep locations unavailable", file=sys.stderr)
     return sorted(
         {
             result["check_id"]
@@ -231,6 +281,7 @@ def route_pr(
     model_risky: bool = False,
     repo_dir: Path | None = None,
     semgrep_config: str = DEFAULT_SEMGREP_CONFIG,
+    context: bool = False,
 ) -> dict:
     paths = paths_in_diff(diff_text)
     pr_kind = _classify_paths(paths)
@@ -242,7 +293,9 @@ def route_pr(
         and not risky_paths
         and pr_kind != "tidying"
     ):
-        semgrep_findings = find_semgrep_risks(paths, repo_dir, semgrep_config)
+        semgrep_findings = find_semgrep_risks(
+            paths, repo_dir, semgrep_config, context_diff=diff_text if context else None
+        )
     risky = bool(risky_paths or semgrep_findings or model_risky)
     return {
         "pr_kind": pr_kind,
@@ -250,7 +303,7 @@ def route_pr(
         "risky_paths": risky_paths,
         "semgrep_findings": semgrep_findings or [],
         "model_risky": model_risky,
-        "code_finder_models": CODE_FINDER_MODEL_COUNTS[pr_kind],
+        "code_finder_models": 2 if risky else 1,
         "run_intent_finder": has_intent_input(body, linked_issue_count),
         "run_security_finder": risky,
     }
@@ -260,7 +313,9 @@ def _route_cli(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="route_diff.py route")
     parser.add_argument("diff_file", type=Path)
     parser.add_argument("--meta-stdin", action="store_true")
+    parser.add_argument("--model-risky", action="store_true")
     parser.add_argument("--repo-dir", type=Path)
+    parser.add_argument("--context", action="store_true")
     parser.add_argument(
         "--semgrep-config", default=os.environ.get("SEMGREP_CONFIG") or DEFAULT_SEMGREP_CONFIG
     )
@@ -283,8 +338,10 @@ def _route_cli(argv: list[str]) -> int:
         text,
         body if isinstance(body, str) else "",
         len(issues) if isinstance(issues, list) else 0,
+        model_risky=args.model_risky,
         repo_dir=args.repo_dir,
         semgrep_config=args.semgrep_config,
+        context=args.context,
     )
     print(json.dumps(result))
     return 0

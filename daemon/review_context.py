@@ -4,104 +4,74 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from anchor_findings import numbered_diff  # noqa: E402
-from diff_paths import changed_files, paths_in_diff  # noqa: E402
+from diff_paths import changed_files  # noqa: E402
 
 MAX_FILE_BYTES = 32_768
 MAX_CHANGED_BYTES = 131_072
-MAX_CALLER_BYTES = 32_768
-MAX_SYMBOLS = 64
-MAX_MATCHES_PER_FILE = 4
 MAX_MATCH_BYTES = 2_048
-DECLARATION = re.compile(
-    r"\b(?:def|fn|func|function|class|interface|type|struct|enum|const)\s+([A-Za-z_]\w*)",
-    re.ASCII,
-)
-
-
-def _symbols(diff: str, paths: list[str]) -> list[str]:
-    symbols: dict[str, None] = {}
-    for line in diff.splitlines():
-        if line.startswith("@@") or (
-            line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
-        ):
-            symbols.update(dict.fromkeys(DECLARATION.findall(line)))
-    symbols.update(
-        dict.fromkeys(
-            stem for path in paths if re.fullmatch(r"[A-Za-z_]\w{2,}", stem := Path(path).stem)
-        )
-    )
-    return list(symbols)[:MAX_SYMBOLS]
+MAX_CALLER_BYTES = 32_768
 
 
 def _changed_source(repo: Path, path: str) -> str | None:
     file = repo / path
-    if (
-        Path(path).is_absolute()
-        or ".git" in Path(path).parts
-        or file.resolve() != file
-        or not file.is_file()
-    ):
+    if Path(path).is_absolute() or ".git" in Path(path).parts:
         return None
-    with file.open("rb") as stream:
-        data = stream.read(MAX_FILE_BYTES + 1)
+    try:
+        if file.resolve() != file or not file.is_file():
+            return None
+        with file.open("rb") as stream:
+            data = stream.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return None
     if b"\0" in data or len(data) > MAX_FILE_BYTES:
         return None
     return data.decode("utf-8", errors="replace")
 
 
-def _references(repo: Path, symbols: list[str], excluded: set[str]) -> Iterator[str]:
-    if not symbols or not (repo / ".git").exists():
-        return
-    # Search the index only: never inspect Git history, untracked files or symlink targets.
-    command = [
-        "git",
-        "-C",
-        str(repo),
-        "grep",
-        "--cached",
-        "--no-color",
-        "-F",
-        "-I",
-        "--no-textconv",
-        "-w",
-        "-n",
-        "-z",
-        "-m",
-        str(MAX_MATCHES_PER_FILE),
-    ]
-    for symbol in symbols:
-        command.extend(("-e", symbol))
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
-        assert proc.stdout is not None
-        try:
-            for line in iter(lambda: proc.stdout.readline(MAX_MATCH_BYTES + 1), b""):
-                if len(line) > MAX_MATCH_BYTES:
-                    while line and not line.endswith(b"\n"):
-                        line = proc.stdout.readline(MAX_MATCH_BYTES + 1)
+def _selected_callers(repo: Path, diff: str) -> str:
+    if not (repo / ".git").exists():
+        return ""
+    selector = Path(__file__).resolve().with_name("context_map.py")
+    try:
+        output = subprocess.check_output(
+            [sys.executable, str(selector), str(repo), "-", "--select"],
+            input=diff,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        print("Selected callers unavailable; building context pack without them", file=sys.stderr)
+        return ""
+    if not output:
+        return ""
+    selection = json.loads(output)["selected"]
+    if not selection:
+        return ""
+    sections = [json.dumps(selection, separators=(",", ":")) + "\n"]
+    remaining = MAX_CALLER_BYTES - len(sections[0])
+    for files in selection.values():
+        for path, matches in files.items():
+            lines = (_changed_source(repo, path) or "").splitlines()
+            for number in matches:
+                line = int(number)
+                if line > len(lines):
                     continue
-                fields = line.split(b"\0", 2)
-                if len(fields) != 3:
-                    continue
-                filename, lineno, text = fields
-                path = filename.decode("utf-8", errors="surrogateescape")
-                if path not in excluded:
-                    yield f"{json.dumps(path)}:{lineno.decode()}: {text.decode(errors='replace')}"
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
+                evidence = f"{json.dumps(path)}:{line}: {lines[line - 1]}\n"
+                size = len(evidence.encode("utf-8"))
+                if size <= min(remaining, MAX_MATCH_BYTES):
+                    sections.append(evidence)
+                    remaining -= size
+    return "".join(sections)
 
 
 def build_pack(repo: Path, diff: str) -> str:
     repo = repo.resolve()
-    touched = paths_in_diff(diff)
     paths = changed_files(diff, include_metadata=True)
     source = []
     remaining = MAX_CHANGED_BYTES
@@ -124,26 +94,14 @@ def build_pack(repo: Path, diff: str) -> str:
     if omitted:
         source.append(f"\n{omitted} file(s) absent at HEAD, non-text, or beyond the size budget.\n")
 
-    references = []
-    remaining = MAX_CALLER_BYTES
-    with_references = _references(repo, _symbols(diff, touched), set(touched))
-    try:
-        for match in with_references:
-            remaining -= len(match.encode("utf-8"))
-            if remaining < 0:
-                references.append("Additional matches omitted (size budget).\n")
-                break
-            references.append(match)
-    finally:
-        with_references.close()
     return "".join(
         [
             "=== DIFF (line-numbered; old numbers on removals) ===\n",
             numbered_diff(diff, include_removed=True),
             "\n=== CHANGED FILES AT HEAD ===\n",
             *source,
-            "\n=== POSSIBLE CALLERS AND REFERENCES AT HEAD (bounded text matches) ===\n",
-            *references,
+            "\n=== SELECTED CALLERS AND TESTS AT HEAD (possible direct imported calls) ===\n",
+            _selected_callers(repo, diff),
         ]
     )
 

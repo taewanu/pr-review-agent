@@ -21,6 +21,7 @@ gets no closing line, and the caller's own line reports the exit.
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -164,8 +165,6 @@ def test_truncate_flattens_and_caps():
 
 
 def _ndjson(*events: dict) -> io.StringIO:
-    import json
-
     return io.StringIO("\n".join(json.dumps(e) for e in events) + "\n")
 
 
@@ -232,6 +231,52 @@ def test_tokens_sidecar_counts_the_subagent(tmp_path):
     # modelUsage's four spend fields, not usage's 60,487 and not a sum that
     # swept in maxOutputTokens or contextWindow alongside them.
     assert (tmp_path / "raw.txt.tokens").read_text() == "80404"
+
+
+def test_usage_sidecar_preserves_per_model_counts_without_content(tmp_path):
+    raw = tmp_path / "raw.txt"
+    usage = tmp_path / "usage.json"
+    sf.run(
+        _ndjson(
+            _assistant({"type": "tool_use", "name": "Read", "input": {"path": "private"}}),
+            {
+                "type": "result",
+                "result": "private response",
+                "modelUsage": {
+                    "claude-a": {
+                        "inputTokens": 10,
+                        "outputTokens": 2,
+                        "cacheReadInputTokens": 7,
+                        "cacheCreationInputTokens": 3,
+                    }
+                },
+            },
+        ),
+        raw,
+        usage_out=usage,
+    )
+    assert json.loads(usage.read_text()) == {
+        "tool_calls": 1,
+        "tools": {
+            "read": 1,
+            "search": 0,
+            "shell": 0,
+            "other": 0,
+            "repeat": 0,
+            "reread": 0,
+            "context": 0,
+        },
+        "usage": [
+            {
+                "model": "claude-a",
+                "input_tokens": 10,
+                "output_tokens": 2,
+                "cache_read_input_tokens": 7,
+                "cache_creation_input_tokens": 3,
+            }
+        ],
+    }
+    assert "private" not in usage.read_text()
 
 
 def test_tokens_sidecar_sums_every_model(tmp_path):

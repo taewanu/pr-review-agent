@@ -1,30 +1,39 @@
-import { Box, Text } from 'ink';
-import { Field, Menu, Panel, type BadgeColor, type MenuItem } from '../components/primitives.js';
+import { useState } from 'react';
+import { Box, Text, useInput, useIsScreenReaderEnabled } from 'ink';
+import {
+  Field,
+  Menu,
+  Panel,
+  useTerminalSize,
+  type BadgeColor,
+  type MenuItem,
+} from '../components/primitives.js';
 import { useFrame } from '../core/use-frame.js';
 import { useSetup } from '../core/use-setup.js';
 import {
   efforts,
+  type EffortStep,
   harnesses,
   maxParallelMax,
   maxParallelMin,
   maxParallelPresets,
   normalizedMaxParallel,
-  type CatalogModel,
 } from '../domain/setup.js';
 import {
   codeFinderModelLimit,
   councilMembers,
   stepDraftDiff,
+  stepEffort,
+  inheritedEffort,
   uniqueEditableModels,
+  workflowModelName,
   type StepOrigin,
 } from '../domain/workflow.js';
+import { ModelPicker } from './model-picker.js';
+import { ModelDiagram } from './model-diagram.js';
 import { SetupNavigation } from './setup-navigation.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
-
-function catalogMenuItem({ label, value, hint }: CatalogModel): MenuItem<string> {
-  return { label, value, detail: hint && `· Supported efforts: ${hint.replaceAll(',', ', ')}` };
-}
 
 function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
   switch (origin) {
@@ -42,12 +51,38 @@ function originBadge(origin: StepOrigin): { text: string; color: BadgeColor } {
 export function Setup({ onBack }: { onBack: () => void }) {
   const setup = useSetup();
   const { settings, savedSettings, defaultModel, changes, screen, setScreen, notice, busy } = setup;
+  const [list, setList] = useState(false);
+  const { columns, rows } = useTerminalSize();
+  const reader = useIsScreenReaderEnabled();
+  const canDiagram = !reader && columns >= 78 && rows >= 24;
+  const diagram = canDiagram && !list && screen === 'summary' && !busy;
+  useInput((input, key) => {
+    if (screen !== 'summary' || busy || key.ctrl || key.meta) return;
+    if (input === 'e' && !diagram) setup.editStepEffort(setup.lastMenuId);
+    if (input === 'v' && canDiagram) setList(!list);
+    if (input === 's') setScreen('confirm');
+    if (input === 'c') setScreen('council');
+    if (input === 'd' && diagram) {
+      setup.setLastMenuId('harness');
+      setList(true);
+    }
+  });
   const editing = setup.steps.find((step) => step.id === setup.editingStep);
+  const role =
+    screen === 'stepEffort' ? setup.steps.find((step) => step.id === setup.lastMenuId) : undefined;
+  const currentEffort = role
+    ? settings.stepEfforts?.[role.id as EffortStep] || ''
+    : settings.effort;
+  const supported =
+    role && setup.catalogModels.find((item) => item.value === role.model)?.hint?.split(',');
+  const effortOptions: readonly ('' | (typeof efforts)[number])[] = role
+    ? ['', ...efforts.filter((level) => !supported || supported.includes(level))]
+    : efforts;
   const spinnerFrame = useFrame(SPINNER_FRAMES.length, 100, busy);
   const spinner = SPINNER_FRAMES[spinnerFrame];
   const parallel = normalizedMaxParallel(settings);
   const savedParallel = normalizedMaxParallel(savedSettings);
-  const defaultDisplay = `${settings.harness}:${settings.model || defaultModel || '(daemon default)'}`;
+  const defaultDisplay = `${settings.harness}:${workflowModelName(settings, defaultModel)}`;
   const councilList = councilMembers(settings);
   const unusedCount = Math.max(0, councilList.length - codeFinderModelLimit);
   const councilAdd = setup.editingStep === 'council-add';
@@ -70,17 +105,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       : /^code-\d+$/.test(setup.editingStep)
         ? Number(setup.editingStep.slice(5)) - 1
         : undefined);
-  const includePickerModel = (model: string) =>
-    !model.includes('(') &&
-    (!councilAdd || !councilList.includes(model)) &&
-    (pickerCouncilIndex === undefined ||
-      !councilList.some((member, i) => i !== pickerCouncilIndex && member === model));
   const configuredModels = uniqueEditableModels(setup.steps);
-  const pickerSubtitle = councilAdd
-    ? `CLI ${setup.pickerHarness} · appended to Code Finder council`
-    : councilReplaceIndex !== undefined
-      ? `CLI ${setup.pickerHarness} · slot #${councilReplaceIndex + 1} (${councilReplaceIndex < codeFinderModelLimit ? 'active' : 'unused'})`
-      : `CLI ${setup.pickerHarness} · ${editing?.condition ?? ''}`;
   const councilSummary =
     councilList.length === 0
       ? 'default (1 model)'
@@ -89,16 +114,25 @@ export function Setup({ onBack }: { onBack: () => void }) {
         : `${councilList.length} active`;
   const changeById = new Map(changes.map((change) => [change.id, change]));
 
+  const stepDiffs = new Map(
+    setup.steps.map((step) => [
+      step.id,
+      stepDraftDiff(savedSettings, settings, step.id, defaultModel),
+    ]),
+  );
   const summaryItems: MenuItem<string>[] = [
     ...setup.steps.map((step) => {
-      const diff = stepDraftDiff(savedSettings, settings, step.id, defaultModel);
+      const diff = stepDiffs.get(step.id);
       const origin = originBadge(step.origin);
       const shortLabel = step.id.startsWith('verifier-') ? 'Verifier' : step.label;
       return {
         label: shortLabel.padEnd(18),
         value: step.id,
         section: step.section,
-        detail: step.model.padEnd(22),
+        detail:
+          step.origin === 'unused'
+            ? step.model
+            : `${step.model} [${stepEffort(settings, step)}]`.padEnd(22),
         badge: diff ? `${origin.text} · edited` : origin.text,
         badgeColor: diff ? ('yellow' as const) : origin.color,
         hint: step.condition,
@@ -117,7 +151,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       label: 'Default model'.padEnd(18),
       value: 'model',
       section: 'Defaults & concurrency',
-      detail: (settings.model || defaultModel || '(daemon default)').padEnd(22),
+      detail: workflowModelName(settings, defaultModel).padEnd(22),
       badge: changeById.has('model') ? 'edited' : undefined,
       badgeColor: 'yellow',
       hint: 'Model inherited by workflow steps that do not have a custom override.',
@@ -140,7 +174,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       detail: settings.effort.padEnd(22),
       badge: changeById.has('effort') ? 'edited' : undefined,
       badgeColor: 'yellow',
-      hint: 'Reasoning effort level passed to review calls (low, medium, high, xhigh, max).',
+      hint: 'Default effort for steps without a separate effort or model-specific default.',
     },
     {
       label: 'Parallel reviews'.padEnd(18),
@@ -158,7 +192,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
       detail: councilSummary.padEnd(22),
       badge: changeById.has('council') ? 'edited' : unusedCount > 0 ? 'has unused' : undefined,
       badgeColor: 'yellow',
-      hint: 'Ordered list: first model runs on tidying, first two on behavior changes or mixed PRs.',
+      hint: 'The first model reviews every PR. The second joins when the router detects risk.',
     },
     {
       label: 'Save settings…'.padEnd(18),
@@ -190,7 +224,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
   );
 
   const renderSummaryFooter = (item: MenuItem<string>) => {
-    const stepDiff = stepDraftDiff(savedSettings, settings, item.value, defaultModel);
+    const stepDiff = stepDiffs.get(item.value);
     const fieldDiff = changeById.get(item.value);
     const diffLine = stepDiff
       ? `Draft change: ${stepDiff.before} → ${stepDiff.after}`
@@ -249,25 +283,39 @@ export function Setup({ onBack }: { onBack: () => void }) {
 
   return (
     <Box flexDirection="column">
-      <Panel
-        title={`Workflow & models · ${statusTag}`}
-        borderColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'gray'}
-        titleColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'cyan'}
-      >
-        <Text wrap="truncate-end">
-          <Text dimColor>Default </Text>
-          <Text bold>{defaultDisplay}</Text>
-          <Text dimColor> · Effort </Text>
-          <Text bold>{settings.effort}</Text>
-          <Text dimColor> · Parallel </Text>
-          <Text bold>{parallel}</Text>
-        </Text>
-        <Text dimColor wrap="truncate-end">
-          Pipeline: Risk Check → Router (rules · no model) → parallel Finders → Verifiers
-        </Text>
-      </Panel>
+      {screen === 'picker' ? null : diagram ? (
+        <Box flexDirection="column">
+          <Text bold color={changes.length ? 'yellow' : 'cyan'} wrap="truncate-end">
+            Workflow & models · {statusTag}
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            <Text color="green">
+              {!defaultDisplay.includes('(') && '✓ '}Default {defaultDisplay}
+            </Text>{' '}
+            · Effort {settings.effort} · Parallel {parallel}
+          </Text>
+        </Box>
+      ) : (
+        <Panel
+          title={`Workflow & models · ${statusTag}`}
+          borderColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'gray'}
+          titleColor={changes.length > 0 && screen !== 'done' ? 'yellow' : 'cyan'}
+        >
+          <Text wrap="truncate-end">
+            <Text dimColor>Default </Text>
+            <Text bold>{defaultDisplay}</Text>
+            <Text dimColor> · Effort </Text>
+            <Text bold>{settings.effort}</Text>
+            <Text dimColor> · Parallel </Text>
+            <Text bold>{parallel}</Text>
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            Pipeline: Risk Check → Router (rules · no model) → parallel Finders → parallel Verifiers
+          </Text>
+        </Panel>
+      )}
 
-      {!busy && notice && screen !== 'done' && (
+      {!busy && notice && screen !== 'done' && screen !== 'picker' && (
         <Text color="yellow" wrap="truncate-end">
           {notice}
         </Text>
@@ -326,9 +374,11 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </Box>
       )}
 
-      {!busy && screen === 'summary' && (
+      {diagram && <ModelDiagram setup={setup} stepDiffs={stepDiffs} columns={columns} />}
+      {!diagram && !busy && screen === 'summary' && (
         <Menu
           initial={initialSummaryIndex}
+          onHighlight={setup.setLastMenuId}
           reservedRows={18}
           renderFooter={renderSummaryFooter}
           onCycle={setup.cycleSummaryItem}
@@ -346,61 +396,13 @@ export function Setup({ onBack }: { onBack: () => void }) {
       )}
 
       {!busy && screen === 'picker' && (
-        <>
-          <Box marginTop={1} flexDirection="column">
-            <Text bold color="cyan">
-              {councilAdd
-                ? 'Add model to Code Finder council'
-                : `Editing ${pickerLabel} · current: ${pickerCurrentModel}`}
-            </Text>
-            <Text dimColor>{pickerSubtitle}</Text>
-            {setup.catalogLoading && <Text dimColor>Discovering CLI models…</Text>}
-          </Box>
-          <Menu
-            onSelect={(value) => {
-              if (value === 'inherit') setup.chooseModel('');
-              else if (value === 'cli') setScreen('stepHarness');
-              else if (value === 'custom') setScreen('stepModel');
-              else if (value === 'discover') void setup.discover();
-              else setup.chooseModel(value);
-            }}
-            items={[
-              ...(!councilAdd
-                ? [
-                    {
-                      label:
-                        councilReplaceIndex !== undefined ||
-                        (settings.council && setup.editingStep.startsWith('code'))
-                          ? 'Remove this council member'
-                          : 'Use workflow default',
-                      value: 'inherit',
-                      current: councilReplaceIndex === undefined && editing?.origin === 'default',
-                    },
-                  ]
-                : []),
-              ...configuredModels.filter(includePickerModel).map((model) => ({
-                label: model,
-                value: model,
-                current: pickerCurrentModel === model,
-              })),
-              { label: 'Choose CLI', value: 'cli', detail: `currently ${setup.pickerHarness}` },
-              ...(setup.pickerHarness !== 'claude'
-                ? [{ label: 'Discover available models', value: 'discover' }]
-                : []),
-              { label: 'Enter model name…', value: 'custom' },
-              ...setup.catalogModels
-                .filter(
-                  (model) =>
-                    !configuredModels.includes(model.value) && includePickerModel(model.value),
-                )
-                .map((model) => ({
-                  ...catalogMenuItem(model),
-                  section: 'CLI models',
-                  current: pickerCurrentModel === model.value,
-                })),
-            ]}
-          />
-        </>
+        <ModelPicker
+          setup={setup}
+          label={pickerLabel}
+          current={pickerCurrentModel}
+          workflowDefault={defaultDisplay}
+          councilIndex={pickerCouncilIndex}
+        />
       )}
 
       {!busy && screen === 'stepHarness' && (
@@ -456,24 +458,29 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </>
       )}
 
-      {!busy && screen === 'effort' && (
+      {!busy && (screen === 'effort' || role) && (
         <>
           <Box marginTop={1}>
             <Text bold color="cyan">
-              Editing Effort · current: {settings.effort}
+              Editing {role ? role.label + ' effort' : 'Effort'} · current:{' '}
+              {currentEffort || 'Inherit'}
+              {role && ` · ${role.model}`}
             </Text>
           </Box>
           <Menu
-            items={efforts.map((value) => ({
-              label: value,
+            items={effortOptions.map((value) => ({
+              label: value || `Inherit · ${role && inheritedEffort(settings, role)}`,
               value,
-              current: value === settings.effort,
+              current: value === currentEffort,
             }))}
             initial={Math.max(
               0,
-              efforts.findIndex((value) => value === settings.effort),
+              effortOptions.findIndex((value) => value === currentEffort),
             )}
-            onSelect={setup.selectEffort}
+            onSelect={(value) => {
+              if (role) setup.selectStepEffort(value);
+              else if (value) setup.selectEffort(value);
+            }}
           />
         </>
       )}
@@ -654,17 +661,21 @@ export function Setup({ onBack }: { onBack: () => void }) {
         <>
           <Box marginTop={1}>
             <Text bold color="cyan">
-              Choose discovered model
-              {setup.editingStep ? ` for ${pickerLabel}` : ' (default)'}
+              Choose workflow default · {settings.harness}
             </Text>
           </Box>
           <Menu
+            initial={Math.max(
+              0,
+              setup.models.findIndex((item) => item.value === settings.model),
+            )}
             items={setup.models.map((item) => ({
-              ...catalogMenuItem(item),
-              current: setup.editingStep
-                ? pickerCurrentModel === `${setup.pickerHarness}:${item.value}` ||
-                  pickerCurrentModel === item.value
-                : settings.model === item.value,
+              ...item,
+              hint: item.hint && `Supported efforts: ${item.hint.replaceAll(',', ', ')}`,
+              current: settings.model === item.value,
+              badge: configuredModels.includes(`${settings.harness}:${item.value}`)
+                ? 'in use'
+                : undefined,
             }))}
             onSelect={setup.selectCatalogModel}
           />
@@ -698,8 +709,8 @@ export function Setup({ onBack }: { onBack: () => void }) {
                 <Text dimColor>No draft differences from saved .env.</Text>
               )}
               <Text dimColor>
-                Test calls send only “Reply with OK” (no repo code) to:{' '}
-                {configuredModels.join(', ')}
+                Optional test calls ({setup.probeTargets.length}) send “Reply with OK” to{' '}
+                {setup.probeTargets.join(', ')}
               </Text>
               <Text dimColor>
                 Claude: claude.ai/settings/data-privacy-controls · Codex: ChatGPT Data controls ·
@@ -712,12 +723,12 @@ export function Setup({ onBack }: { onBack: () => void }) {
               {
                 label: 'Save without test calls',
                 value: 'skip',
-                hint: 'Fast — validates and writes .env right away.',
+                hint: 'Validates and writes .env immediately.',
               },
               {
                 label: 'Send test calls, then save',
                 value: 'probe',
-                hint: 'Verifies each model with "Reply with OK" before writing .env.',
+                hint: 'Tests each model and effort pair once before saving. No repo code is sent.',
               },
               { label: 'Back to settings', value: 'back' },
             ]}
@@ -751,7 +762,7 @@ export function Setup({ onBack }: { onBack: () => void }) {
         </>
       )}
 
-      <SetupNavigation setup={setup} onBack={onBack} />
+      <SetupNavigation setup={setup} onBack={onBack} diagram={diagram} canDiagram={canDiagram} />
     </Box>
   );
 }

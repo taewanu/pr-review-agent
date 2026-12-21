@@ -13,7 +13,16 @@ import time
 from pathlib import Path
 
 from codex_exec import follow
-from stream_format import clone_roots, closing_line, describe_tool, emit, text_columns
+from stream_format import (
+    ToolUsage,
+    clone_roots,
+    closing_line,
+    describe_tool,
+    emit,
+    text_columns,
+    usage_fields,
+    write_usage,
+)
 
 
 def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = None) -> str | None:
@@ -33,13 +42,23 @@ def render_event(event: dict, roots: tuple[str, ...] = (), width: int | None = N
     return f"→ {line}" + (" · denied" if step.get("state") == "ERROR" else "")
 
 
-def format_stream(lines, prefix: str, raw_out: Path, tokens_out: Path, clock=time.monotonic) -> int:
+def format_stream(
+    lines,
+    prefix: str,
+    raw_out: Path,
+    tokens_out: Path,
+    clock=time.monotonic,
+    *,
+    stderr_out: Path | None = None,
+    usage_out: Path | None = None,
+) -> int:
     """Exits 1 when the run ends in any status but SUCCESS, so a failure surfaces
     even if agy exits 0; on a timeout there is no result and run_agent returns
     agy's own status."""
     start = clock()
     roots = clone_roots()
     result = None
+    tools = ToolUsage()
     for line in lines:
         try:
             event = json.loads(line)
@@ -50,21 +69,49 @@ def format_stream(lines, prefix: str, raw_out: Path, tokens_out: Path, clock=tim
         if event.get("event") == "result":
             result = event.get("result") or {}
             continue
+        step = event.get("step_update") or {}
+        if step.get("step_type") == "tool" and step.get("state") in ("DONE", "ERROR"):
+            tools.record(step.get("tool_name"), (step.get("tool_info") or {}).get("parameters"))
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
             emit(rendered, prefix, width)
     if result is None:
         return 0
+    usage = result.get("usage") or {}
+    if not isinstance(usage, dict):
+        usage = {}
+    counters = usage_fields(
+        usage,
+        {
+            "input_tokens": "input_tokens",
+            "output_tokens": "output_tokens",
+            "thinking_tokens": "thinking_tokens",
+            "cache_read_tokens": "cache_read_input_tokens",
+            "cache_read_input_tokens": "cache_read_input_tokens",
+            "cached_input_tokens": "cache_read_input_tokens",
+            "cache_creation_input_tokens": "cache_creation_input_tokens",
+            "total_tokens": "total_tokens",
+        },
+    )
+    tool_calls = tools.counts
+    write_usage(usage_out, [counters], tool_calls)
+    tokens = counters.get("input_tokens", 0) + counters.get("output_tokens", 0)
+    if (
+        result.get("status") == "SUCCESS"
+        or "input_tokens" in counters
+        or "output_tokens" in counters
+    ):
+        tokens_out.write_text(str(tokens))
     if result.get("status") != "SUCCESS":
-        emit(f"{result.get('status')}: {' '.join(str(result.get('error', '')).split())}", prefix)
+        status = " ".join(str(result.get("status")).split())
+        diagnostic = f"{status}: {' '.join(str(result.get('error', '')).split())}"
+        emit(diagnostic, prefix)
+        if stderr_out is not None:
+            with stderr_out.open("a") as stream:
+                stream.write(f"\nagy result: {diagnostic}\n")
         return 1
     raw_out.write_text(str(result.get("response") or ""))
-    usage = result.get("usage") or {}
-    tokens = sum(
-        int(v) for k in ("input_tokens", "output_tokens") if isinstance(v := usage.get(k), int)
-    )
-    tokens_out.write_text(str(tokens))
     emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
     return 0
 
@@ -78,9 +125,16 @@ def main() -> int:
     fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
     fmt_p.add_argument("--raw-out", type=Path, required=True)
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
+    fmt_p.add_argument("--stderr-out", type=Path)
+    fmt_p.add_argument("--usage-out", type=Path)
     args = parser.parse_args()
     return format_stream(
-        follow(args.events, args.while_pid), args.prefix, args.raw_out, args.tokens_out
+        follow(args.events, args.while_pid),
+        args.prefix,
+        args.raw_out,
+        args.tokens_out,
+        stderr_out=args.stderr_out,
+        usage_out=args.usage_out,
     )
 
 

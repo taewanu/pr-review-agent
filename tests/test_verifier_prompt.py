@@ -168,6 +168,39 @@ def test_mixed_pr_sends_only_code_evidence_to_verifier_batches(tmp_path):
     assert "Raw f-string query." not in by_finder["intent"]
 
 
+def test_write_batch_prompts_use_shared_pack_instead_of_inline_diff(tmp_path):
+    geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
+    diff = (
+        "diff --git a/icon.svg b/icon.svg\n"
+        "--- a/icon.svg\n"
+        "+++ b/icon.svg\n"
+        "@@ -1 +1 @@\n"
+        f'-<path d="{geometry}"/>\n+<path d="{geometry}" fill="red"/>\n'
+        "diff --git a/src/db.py b/src/db.py\n"
+        "--- a/src/db.py\n"
+        "+++ b/src/db.py\n"
+        "@@ -1 +1 @@\n-old\n+new\n"
+    )
+    author = {
+        "summary": "",
+        "comments": [
+            _finding("code", path="icon.svg", line=1),
+            _finding("security", path="src/db.py", line=1),
+        ],
+    }
+
+    written = verifier_prompt.write_batch_prompts(
+        author, PACK, tmp_path, verifier_prompt.Diff.parse(diff)
+    )
+    prompts = {finder: path.read_text() for finder, path in written}
+
+    assert geometry not in prompts["code"]
+    assert "[… " not in prompts["code"]
+    assert "src/db.py" not in prompts["code"]
+    assert "icon.svg" not in prompts["security"]
+    assert all(PACK in prompt for prompt in prompts.values())
+
+
 # --- Finder-type batching and duplicate handling -----------------------------
 
 

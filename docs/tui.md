@@ -75,8 +75,7 @@ estimated. An interrupted call is not shown as successful.
 
 Cost is `unknown` if any started model call has no reported cost, including
 models without pricing. A known subtotal is labeled `reported`, never presented
-as the full cost. Missing cost is never replaced with `$0.000`; before any call
-starts, cost is `—`.
+as the full cost. A dash marks the initial cost until a call starts.
 
 ## Workflow and models
 
@@ -84,48 +83,68 @@ Settings are read through `bin/tui-settings.sh` using the daemon's existing
 `.env` resolution, not by evaluating `.env` as shell code. Only model-setting keys
 are returned. Exported settings still override `.env`; the TUI names them.
 
-The run-order summary shows Risk Check → Router → parallel Finders → Verifiers.
-Model settings group each Verifier with its Finders; defaults and save actions
-are in a separate section, without tree glyphs implying an execution hierarchy.
-Choose a step with ↑/↓ and press Enter to open its model picker. Reuse a configured
-model, choose a CLI, discover its models (Codex/Antigravity), or enter a name.
-The router is deterministic: it shows **rules · no model**, not a model picker.
-Conditional steps explain when they run; one Code Verifier checks the merged Code
-Finder batch, even with multiple council members.
+The diagram pairs each Finder with its Verifier. Use ↑/↓ to move from Risk Check
+through a branch and ←/→ to switch branches. Press Enter to pick a model or
+`[` and `]` to cycle through choices. A check mark shows an assigned model, an
+asterisk marks a draft change and the arrow shows keyboard focus. Router and
+Publish use no model.
 
-Each step inherits the default review model unless overridden. Risk Check keeps
-its existing default: Haiku on Claude, otherwise the review model. Changing a Code
-Finder changes only that council member, not the default used by other steps.
-Use **Add/remove Code Finder council members** to edit the ordered council list.
-The router runs the first model for tidying and the first two for behavior changes
-or mixed PRs. Further configured entries are explicitly **unused**, not extra
-workflow steps; they stay editable/removable without silently rewriting settings.
+Press `e` on a role in the diagram or list to set its reasoning effort.
+The brackets beside each model show its effective level. **Inherit** restores
+the level shown beside that option. **auto** lets the CLI choose.
+Each Code Finder keeps its effort by position when you reorder the council.
+
+The picker opens on **✓ current**. Pressing Enter there keeps the assignment
+and its inheritance unchanged. **Workflow default** is the shared model.
+**Step default** marks a different model inherited by that step. **In use ×N**
+counts configured roles, including conditional roles, and excludes unused
+council entries. A Code Finder cannot reuse another council member's model.
+
+Press `d` for defaults, `c` for the Code Finder council, or `s` to review changes
+before saving. Press `v` to switch between the diagram and list. Terminals smaller
+than 78 columns or 24 rows and screen readers use the list. In the list, ↑/↓
+selects a setting and ←/→ cycles its value.
+
+Finders inherit the review model unless overridden. Risk Check and the Verifiers
+default to Haiku on Claude, Luna on Codex, and Gemini Neon on Antigravity at low
+effort. Changing one Code Finder affects only that council member.
+
+The first Code Finder reviews every PR. When a path rule, Semgrep, or Risk Check
+detects risk, the router also selects Security Finder and a second Code Finder
+if configured. A diff too large for Risk Check triggers Security Finder on its
+own. One Code Verifier checks the combined findings. Further council members
+appear as **unused** in the council editor and list.
 
 The same settings are scriptable, for example:
 
 ```bash
-bash bin/setup-model.sh --step-model verifier-code codex:MODEL --no-test-call
-bash bin/setup-model.sh --step-model verifier-code '' --no-test-call
+bash bin/setup-model.sh --step-effort code medium --step-effort verifier-code low --no-test-call
+bash bin/setup-model.sh --step-effort code '' --no-test-call
 ```
 
-Steps are `risk-check`, `intent`, `security`, `verifier-code`, `verifier-intent`,
-and `verifier-security`. An empty value clears an override. Code Finders use
-the existing `--model` / `--council-models` flags. All changes use the same atomic
-writer; unknown steps or malformed targets leave `.env` untouched.
+Both `--step-model` and `--step-effort` accept `risk-check`, `intent`, `security`,
+`verifier-code`, `verifier-intent` and `verifier-security`. For Code Finders, use
+`--step-effort code` or `--step-effort code-2` followed by the level, and choose
+models with `--model` or `--council-models`. An empty value clears an override.
+Unknown steps or malformed targets leave `.env` untouched.
 
 Changes are kept in a private, checkout-specific draft under `~/.pr-review-agent/`.
 Returning to setup resumes accepted edits. The `.env` file changes only after
 **Save settings…** and a final choice:
 
 - **Save without test calls** (default).
-- **Send test calls, then save**. Shows every selected destination and provider data
-  notices before consent. The probe sends only `Reply with OK`, not repository code.
+- **Send test calls, then save**. Setup shows the destinations and provider data
+  notices before consent. Each distinct CLI, model and effort combination gets
+  one `Reply with OK` prompt. Probes send no repository code.
 
 The existing `bin/setup-model.sh` flag API validates combinations and writes settings.
 An invalid model/effort or failed probe leaves `.env` unchanged and keeps the draft.
 An empty Claude model uses the daemon default; Codex and Antigravity need a model.
-An empty council means use only the review model. For Codex/Antigravity, an explicit
-**Discover available models** action asks the selected CLI for its catalog.
+An empty council means use only the review model. Setup lists both Codex and
+Antigravity models in the background, even when the workflow uses just one CLI.
+Listing models sends no review prompt. If a catalog is unavailable, choose the
+CLI and refresh its list or enter a model name. Claude CLI models require manual
+entry unless already configured.
 
 New reviews read the saved settings. Active calls keep their original model;
 clear exported overrides in your shell to use the saved values. Restart a TUI
@@ -141,9 +160,9 @@ reported in the output. Stop it separately before starting a loop in the TUI.
 On shutdown, the TUI sends TERM for cleanup, escalating to KILL after five seconds.
 
 `PRA_UI_EVENTS` opts a child daemon into a versioned JSON-lines feed in a private
-temporary directory. Without it, no telemetry Python process is started. The feed
+temporary directory. Without it, the daemon skips UI events. The feed
 contains review/run IDs, preparation phase start/end, final routing, agent start/end, numeric usage, and normal
-daemon messages—not prompts, provider stream content, or credentials. Concurrent
+daemon messages. It excludes prompts, provider stream content, and credentials. Concurrent
 writers append whole records; UI shutdown drains the feed and removes its directory.
 A missing/closed feed cannot fail a review. GitHub output formats are unchanged.
 

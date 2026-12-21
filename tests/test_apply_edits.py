@@ -692,6 +692,29 @@ def _changed_path(side="new", line=8, path="trigger.py", reason="Controls the ou
     return {"side": side, "line": line, "path": path, "reason": reason}
 
 
+@pytest.mark.parametrize(
+    ("action", "path", "reason", "kept"),
+    [
+        ("keep", {"path": "trigger.py", "side": "new", "line": 8}, "Removes the guard.", True),
+        ("keep", {"path": "trigger.py", "side": "new", "line": 8}, " ", False),
+        ("keep", {"path": "trigger.py", "side": "new", "line": 8}, 42, False),
+        ("keep", {"path": "trigger.py", "side": "new", "line": 9}, "Removes the guard.", False),
+        ("keep", _changed_path(reason=""), "Removes the guard.", False),
+        ("keep", None, "Removes the guard.", False),
+        ("drop", {"path": "trigger.py", "side": "new", "line": 8}, "Removes the guard.", False),
+    ],
+)
+def test_decision_reason_only_completes_an_otherwise_valid_keep(
+    tmp_path, action, path, reason, kept
+):
+    author = _author("**Removed guard breaks requests.**")
+    decision = {"index": 0, "action": action, "changed_path": path, "reason": reason}
+    edits = _fence({"summary": "Guard removed.", "decisions": [decision]})
+    result = _run_main(tmp_path, author, edits)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["comments"] == (author["comments"] if kept else [])
+
+
 def test_main_accepts_multiple_edits_flags(tmp_path):
     author = _author("**A.** one", "**B.** two")
     author["comments"][0]["finder"] = "code"

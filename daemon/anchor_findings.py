@@ -30,6 +30,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from diff_paths import metadata_changed_paths, parse_diff_path  # noqa: E402
 
 HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+SVG_PATH_DATA_RE = re.compile(
+    r"(?P<prefix><path\b[^>]*?\s+d\s*=\s*)(?P<quote>['\"])(?P<data>.*?)(?P=quote)",
+    re.IGNORECASE,
+)
+SVG_PATH_DATA_CHARS_RE = re.compile(r"[MmZzLlHhVvCcSsQqTtAaEe0-9+.,\s-]+\Z")
+SVG_PATH_DATA_MIN_LENGTH = 120
 
 FORBIDDEN_COMBOS: frozenset[tuple[str, str]] = frozenset(
     {("important", "polish"), ("pre_existing", "intent")}
@@ -42,6 +48,7 @@ class _DiffLine:
     new_lineno: int | None = None  # new-file line number for an added/context line
     new_path: str | None = None  # new path, set on the `+++ b/` header
     hunk: tuple[int, int] | None = None  # (start, count), set on a `@@` header
+    omitted_prefix: bool = False
     removed_lineno: int | None = None
     old_path: str | None = None
 
@@ -83,7 +90,7 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
             count = int(m.group("count")) if m.group("count") else 1
             new_lineno = start
             old_lineno = int(m.group("old_start"))
-            yield _DiffLine(line, hunk=(start, count))
+            yield _DiffLine(line, hunk=(start, count), omitted_prefix=start > 1 or old_lineno > 1)
             continue
         if new_lineno is not None and line.startswith(("+", " ")):
             yield _DiffLine(line, new_lineno=new_lineno)
@@ -95,6 +102,28 @@ def _iter_diff_lines(text: str) -> Iterator[_DiffLine]:
             old_lineno += 1
         else:
             yield _DiffLine(line)
+
+
+def change_positions(text: str) -> Iterator[tuple[str, float]]:
+    """Yield added lines and gaps left by removals in the new file."""
+    path = None
+    for line in _iter_diff_lines(text):
+        if line.raw.startswith("diff --git "):
+            path = None
+        elif line.new_path is not None:
+            path = line.new_path
+        elif path is None:
+            continue
+        elif line.hunk is not None:
+            start, count = line.hunk
+            previous = start - 1 if count else start
+        elif line.new_lineno is not None:
+            previous = line.new_lineno
+            if line.raw.startswith("+"):
+                yield path, previous
+        elif line.removed_lineno is not None:
+            # Only a definition spanning both sides of a deletion owns that gap.
+            yield path, previous + 0.5
 
 
 @dataclass
@@ -158,21 +187,44 @@ class Diff:
 LINE_NUM_SEP = "│"  # U+2502, distinct from a `|` inside code
 
 
+def _elide_svg_path_data(line: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        data = match.group("data")
+        if len(data) < SVG_PATH_DATA_MIN_LENGTH or not SVG_PATH_DATA_CHARS_RE.fullmatch(data):
+            return match.group(0)
+        prefix = match.group("prefix")
+        quote = match.group("quote")
+        return f"{prefix}{quote}[… {len(data)} chars …]{quote}"
+
+    return SVG_PATH_DATA_RE.sub(replace, line)
+
+
 def numbered_diff(text: str, *, include_removed: bool = False) -> str:
     """Prefix each new-side line with its new-file line number (ADR 0018, layer A).
 
     The agent reads `line` off the leading number instead of counting hunk lines.
     Added and context lines always use new-file numbers. With include_removed,
     removed lines use old-file numbers. Headers are never numbered."""
-    lines = [
-        (
+    lines = []
+    compact_svg = False
+    for dl in _iter_diff_lines(text):
+        if dl.raw.startswith("diff --git "):
+            compact_svg = False
+        if path := dl.new_path or dl.old_path:
+            compact_svg = path.lower().endswith(".svg")
+        # A gap in the diff can hide the opening tag of a script.
+        if compact_svg and (
+            dl.omitted_prefix
+            or re.search(r"<(?:[\w.-]+:)?script\b|<!\[CDATA\[", dl.raw, re.IGNORECASE)
+        ):
+            compact_svg = False
+        number = (
             dl.removed_lineno
             if include_removed and dl.removed_lineno is not None
-            else dl.new_lineno,
-            dl.raw,
+            else dl.new_lineno
         )
-        for dl in _iter_diff_lines(text)
-    ]
+        raw = _elide_svg_path_data(dl.raw) if compact_svg else dl.raw
+        lines.append((number, raw))
     width = max((len(str(number)) for number, _ in lines if number is not None), default=1)
     return "".join(
         f"{('' if number is None else str(number)).rjust(width)}{LINE_NUM_SEP}{line}\n"

@@ -23,7 +23,9 @@ def _git(repo: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def remotes(tmp_path):
+def remotes(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-b", "main")
@@ -72,6 +74,9 @@ def checkout_env(tmp_path):
         + r"""
 require_commands() { :; }
 require_review_harness() { :; }
+require_claude_version() { :; }
+check_claude_sandbox() { :; }
+make_temp_dir() { mktemp -d "$TMPDIR/$1.XXXXXX"; }
 require_app_key() { :; }
 app_auth_init() { PRA_APP_ID=1 PRA_INSTALLATION_ID=2 PRA_BOT_LOGIN_REST='test[bot]'; }
 app_auth_warm() { :; }
@@ -184,7 +189,9 @@ def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
         env={**env, "TEST_PR_META": json.dumps(meta)},
         timeout=15,
     )
-    (clone,) = scratch.glob("*/clone")
+    clones = list(scratch.glob("*/clone"))
+    assert len(clones) == 1, result.stderr
+    (clone,) = clones
     if mode == "stale":
         assert result.returncode != 0
         assert _git(clone, "rev-parse", "FETCH_HEAD") == remotes["live"]

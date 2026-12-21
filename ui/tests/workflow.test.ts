@@ -12,6 +12,7 @@ import {
   removeCouncilMember,
   replaceCouncilMember,
   stepDraftDiff,
+  stepEffort,
   trimUnusedCouncilMembers,
   uniqueEditableModels,
   workflowSteps,
@@ -23,6 +24,43 @@ import { isSettingsRecord, saveArguments, stepModelKeys } from '../domain/setup.
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent } from '../domain/review.js';
 
+test('role effort overrides are independent of model assignments and can be cleared', () => {
+  const saved = { ...defaultSettings, harness: 'codex', model: 'primary', council: 'a,b' };
+  const draft = {
+    ...saved,
+    stepEfforts: { code: 'medium', 'code-2': 'low', 'verifier-code': 'high' },
+  };
+  const levels = (settings: typeof saved) =>
+    workflowModelSettings(settings).map((step) => stepEffort(settings, step));
+  assert.deepEqual(levels(saved), ['low', 'high', 'high', 'low', 'high', 'low', 'high', 'low']);
+  assert.deepEqual(levels(draft), ['low', 'medium', 'low', 'high', 'high', 'low', 'high', 'low']);
+  assert.deepEqual(
+    draftChanges(saved, draft).map((change) => change.label),
+    ['Code Finder 1 effort', 'Code Finder 2 effort', 'Verifier · code effort'],
+  );
+  const reset = { ...draft, stepEfforts: { 'code-2': '' } };
+  assert.deepEqual(levels(reset), levels(saved));
+  assert.deepEqual(saveArguments(reset, false).slice(-4), [
+    '--step-effort',
+    'code-2',
+    '',
+    '--no-test-call',
+  ]);
+  assert.equal(isSettingsRecord({ ...draft, stepEfforts: { router: 'medium' } }), false);
+  assert.throws(() => saveArguments({ ...draft, stepEfforts: { intent: 'low medium' } }, false));
+  const custom = { ...saved, steps: { 'risk-check': 'agy:other', 'verifier-code': 'codex:other' } };
+  assert.deepEqual(levels(custom).slice(0, 4), ['auto', 'high', 'high', 'high']);
+});
+
+test('a CLI without a configured model cannot inherit another CLI’s default', () => {
+  for (const harness of ['agy', 'codex']) {
+    const settings = { ...defaultSettings, harness, model: '' };
+    const steps = workflowModelSettings(settings, 'claude-default');
+    assert.equal(steps.find((step) => step.id === 'code')?.model, `${harness}:(choose a model)`);
+    assert.ok(steps.every((step) => !step.model.includes('claude-default')));
+  }
+});
+
 test('workflow includes every model step and a non-model router, without a fixed council', () => {
   const steps = workflowSteps(defaultSettings, 'review-model');
   assert.equal(steps.length, 9);
@@ -30,7 +68,7 @@ test('workflow includes every model step and a non-model router, without a fixed
   assert.equal(steps.find((step) => step.id === 'router')?.editable, false);
   assert.equal(steps.find((step) => step.id === 'publish')?.editable, false);
   assert.equal(steps[0].model, 'claude:haiku');
-  assert.equal(steps.find((step) => step.id === 'verifier-security')?.model, 'claude:review-model');
+  assert.equal(steps.find((step) => step.id === 'verifier-security')?.model, 'claude:haiku');
   assert.equal(steps.at(-1)?.id, 'publish');
 });
 
@@ -170,6 +208,7 @@ test('code finders are numbered 1 and 2 when a council is configured, and unnumb
   const council = workflowSteps({ ...defaultSettings, council: 'claude:a,codex:b' });
   assert.equal(council.find((step) => step.id === 'code')?.label, 'Code Finder 1');
   assert.equal(council.find((step) => step.id === 'code-2')?.label, 'Code Finder 2');
+  assert.equal(council.find((step) => step.id === 'code-2')?.condition, 'when risk is detected');
 
   const running = {
     id: 'r',
@@ -294,7 +333,7 @@ test('cycleStepModel cycles council slots and step overrides cleanly with left/r
 
   // Single-model workflow with no discovered models reports changed=false;
   // cycling right through 2 discovered alternatives visits each once and returns to empty council
-  const single = { ...defaultSettings, harness: 'agy', model: 'only-model', council: '' };
+  const single = { ...defaultSettings, harness: 'agy', model: 'gemini-4-neon', council: '' };
   assert.equal(cycleStepModel(single, single, 'code', 1).changed, false);
   const discovered = ['codex:first', 'codex:second'];
   const code1 = cycleStepModel(single, single, 'code', 1, '', discovered);
