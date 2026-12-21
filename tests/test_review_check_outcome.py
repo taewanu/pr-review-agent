@@ -116,15 +116,14 @@ def _run_review(
     threads: tuple[dict, ...] = (),
     thread_read_fails: bool = False,
     results_state: Path | None = None,
+    dry_run: bool = False,
 ) -> subprocess.CompletedProcess:
     review = review_script_text(DAEMON / "review-pr.sh")
     handlers = review[
         review.index("log_total_review_cost()") : review.index("# Parse the `file_level_failed")
     ]
     helpers = review[review.index("extract_file_level_failed()") : review.index("# resolution:")]
-    routing = review[
-        review.index("# Line-numbered diff for the agents") : review.index("GUIDANCE_BASENAME=")
-    ]
+    routing = review[review.index("# Post (or reuse)") : review.index("GUIDANCE_BASENAME=")]
     stages = review[review.index("# Wall-clock backstop (#76)") :]
     if not scenario.startswith("description-note"):
         stages = stages.replace('bash "$SCRIPT_DIR/create-review.sh"', "submit_review")
@@ -308,7 +307,10 @@ CHECK_RUN_ID=42 CHECK_RUN_CONCLUDED=0
 STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
-REVIEW_MODEL=test SKIP_EDITOR=0
+if [[ "$6" == dry ]]; then
+  DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
+fi
+REVIEW_MODEL=test REVIEW_EFFORT=low SKIP_EDITOR=0
 CODE_FINDER_MODELS=1
 CODE_FINDER_COUNCIL_MODELS=
 GUIDANCE_BASENAME=""
@@ -322,10 +324,20 @@ elif [[ "$scenario" == council* ]]; then
   if [[ "$REVIEW_HARNESS" == agy ]]; then
     CODE_FINDER_COUNCIL_MODELS=claude:model-one,agy:model-two
   fi
+  if [[ "$scenario" == council-agy-quota ]]; then
+    CODE_FINDER_COUNCIL_MODELS=agy:model-one,agy:model-two
+  fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
-elif [[ "$scenario" == security-healthy ]]; then
+elif [[ "$scenario" == security-healthy || "$scenario" == blocked-finder ]]; then
+  CHECK_RUN_ID="" BASE_REF=main diff_scoped=0 PRA_BOT_LOGIN_REST=app
+  find_status_comment() { printf 21; }
+  status_comment_body() { :; }
+  start_check_run() { printf 42; }
   CODE_FINDER_COUNCIL_MODELS=model-one,model-two,model-three
+  if [[ "$scenario" == blocked-finder ]]; then
+    CODE_FINDER_COUNCIL_MODELS=claude:unavailable
+  fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
   meta='{"body":"PR claims"}'
   build_intent_file() { printf 'PR claims\n' >"$INTENT_FILE"; }
@@ -335,10 +347,6 @@ elif [[ "$scenario" == security-healthy ]]; then
 elif [[ "$scenario" == description-note* ]]; then
   if [[ "$scenario" != description-note-post ]]; then
     DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
-  fi
-  if [[ -n "$5" ]]; then
-    KEEP_SCRATCH=0 PR_REVIEW_STATE_DIR="$5"
-    HEAD_OID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   fi
   INTENT_DIR="$(mktemp -d /tmp/pr-review-test-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/intent-input"
@@ -352,6 +360,11 @@ elif [[ "$scenario" != code-only ]]; then
   printf 'PR claims\n' >"$INTENT_FILE"
   LENS_LABELS+=(intent)
   LENS_RAW_FILES+=("$INTENT_DIR/intent.raw")
+fi
+if [[ -n "$5" ]]; then
+  DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
+  KEEP_SCRATCH=0 PR_REVIEW_STATE_DIR="$5"
+  HEAD_OID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 fi
 NUMBERED_BASENAME="${NUMBERED_BASENAME:-diff}" DIFF_FILE="$SCRATCH/diff"
 AUTHOR_FILE="$SCRATCH/author" EXTRACT_ERR="$SCRATCH/merge.err"
@@ -368,14 +381,16 @@ resolve_tunable() {
     MAX_FINDINGS) [[ "$scenario" != council ]] || printf 1 ;;
   esac
 }
-resolve_review_effort() { printf low; }
 require_real_codex() { :; }
 require_claude_version() { :; }
+check_claude_sandbox() { [[ "$scenario" != blocked-finder ]]; }
+require_commands() { :; }
 acquire_claude_slot() { printf slot; }
 release_claude_slot() { :; }
 edit_status_comment() { printf '%s\n' "$4" >"$SCRATCH/status.txt"; }
 submit_review() {
   while [[ $# -gt 0 ]]; do
+    [[ "$1" != --dry-run ]] || break
     if [[ "$1" == --token-usage ]]; then
       printf '%s\n' "$2" >"$SCRATCH/token-usage"
     fi
@@ -407,6 +422,7 @@ run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
     code:council)
+      cp "$3" "$SCRATCH/finder-input"
       [[ "$REVIEW_MODEL" == model-one ]] || return 1
       cp code "$4"
       printf 'first finder diagnostic\n' >"$4.stderr"
@@ -453,7 +469,31 @@ run_agent() {
       ;;
     code:code-only|code:unset-council) cp intent "$4" ;;
     code:council-empty|code-2:council-empty) cp intent "$4" ;;
-    code-2:council-failed) return 1 ;;
+    code:council-failed|code:council-timeout|code:council-all-failed)
+      printf 'first finder failed\n' >"$4.stderr"
+      if [[ "$scenario" == council-timeout ]]; then return "$TIMEOUT_EXIT"; fi
+      cp code "$4"
+      return 1
+      ;;
+    code-2:council-failed|code-2:council-timeout)
+      printf 'successful finder warning\n' >"$4.stderr"
+      cp intent "$4"
+      ;;
+    code-2:council-all-failed) return 1 ;;
+    code:council-session-limit) printf "You've hit your session limit · resets 5pm\n" >"$4" ;;
+    code-2:council-session-limit) cp intent "$4" ;;
+    code:council-account)
+      printf 'Antigravity CLI could not authenticate.\n' >"$4.account"
+      return 1
+      ;;
+    code-2:council-account) cp intent "$4" ;;
+    code:council-agy-quota) cp intent "$4" ;;
+    code-2:council-agy-quota)
+      cp intent "$4"
+      printf '%s\n' 'AGY_ERROR: {"error_code":429}' >"$4.stderr"
+      write_run_file "$4.quota" "$(($(date +%s) + 60))"
+      return 1
+      ;;
     editor:council)
       [[ "$REVIEW_MODEL" == test ]] || return 1
       [[ ! -e .pr-review-raw.txt && ! -e .pr-review-raw-code-2.txt ]] || return 1
@@ -475,7 +515,7 @@ run_agent() {
                     handlers,
                     helpers,
                     trap,
-                    routing if scenario == "security-healthy" else "",
+                    routing if scenario in ("security-healthy", "blocked-finder") else "",
                     stages,
                 )
             ),
@@ -485,11 +525,21 @@ run_agent() {
             harness,
             scenario,
             str(results_state) if results_state else "",
+            "dry" if dry_run else "live",
         ],
         capture_output=True,
         text=True,
         timeout=20,
     )
+
+
+@pytest.mark.parametrize("harness", ["codex", "claude"])
+def test_blocked_finder_concludes_the_live_check_before_any_prompt(tmp_path, harness):
+    result = _run_review(tmp_path, harness, "blocked-finder")
+    assert result.returncode != 0
+    assert not (tmp_path / "calls").exists()
+    assert json.loads((tmp_path / "check.json").read_text())["conclusion"] == "neutral"
+    assert "Review failed" in (tmp_path / "status.txt").read_text()
 
 
 def test_dry_run_renders_verified_intent_corrections_in_one_body_note(tmp_path):
@@ -545,6 +595,30 @@ def test_live_dry_run_saves_results_before_removing_checkout(tmp_path):
     payload = json.loads((latest / ".pr-review-payload.json").read_text())
     assert [comment["line"] for comment in payload["comments"]] == [44]
     assert "submitted review" not in result.stderr
+
+
+def test_live_dry_run_saves_failed_finder_stderr_even_before_publish(tmp_path):
+    state = tmp_path / "state"
+    saved = state / "dry-run-results" / "owner" / "repo" / "1" / ("a" * 40)
+    for scenario, pointer_name, expected_code in [
+        ("council-failed", "latest", 0),
+        ("council-all-failed", "latest-failed", 1),
+    ]:
+        scratch = tmp_path / scenario / "clone"
+        scratch.mkdir(parents=True)
+        result = _run_review(scratch, "claude", scenario, results_state=state)
+        assert result.returncode == expected_code, result.stderr
+        assert not scratch.parent.exists()
+        pointer = saved / pointer_name
+        assert f"Dry-run results: {pointer}" in result.stderr
+        stderr = pointer / ".pr-review-raw.txt.stderr"
+        assert stderr.read_text() == "first finder failed\n"
+        assert stderr.stat().st_mode & 0o777 == 0o600
+        assert not (pointer / ".pr-review-raw-code-2.txt.stderr").exists()
+    assert list((saved / "latest-failed").iterdir()) == [
+        saved / "latest-failed" / ".pr-review-raw.txt.stderr"
+    ]
+    assert (saved / "latest" / ".pr-review-findings.json").is_file()
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
@@ -658,16 +732,39 @@ def test_code_council_sends_confident_duplicates_to_one_blind_verifier_before_ca
     )
 
 
-@pytest.mark.parametrize("scenario", ["council-empty", "council-failed"])
-def test_code_council_only_verifies_when_all_members_return_and_findings_exist(tmp_path, scenario):
+@pytest.mark.parametrize("scenario", ["council-empty", "council-failed", "council-timeout"])
+def test_code_council_continues_with_successful_members(tmp_path, scenario):
     result = _run_review(tmp_path, "claude", scenario)
     assert sorted((tmp_path / "calls").read_text().splitlines()) == ["code", "code-2"]
-    if scenario == "council-failed":
-        assert result.returncode != 0
-        assert "failure: partial-lenses-failed " in result.stderr
-    else:
-        assert result.returncode == 0, result.stderr
-        assert json.loads((tmp_path / ".pr-review-findings.json").read_text())["comments"] == []
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / ".pr-review-findings.json").read_text())["comments"] == []
+    if scenario != "council-empty":
+        assert "merge-skip: .pr-review-raw.txt exited" in result.stderr
+
+
+def test_code_council_cannot_continue_when_every_member_fails(tmp_path):
+    result = _run_review(tmp_path, "claude", "council-all-failed")
+    assert result.returncode != 0
+    assert "failure: all-lenses-failed " in result.stderr
+
+
+def test_code_council_does_not_recover_from_a_session_limit(tmp_path):
+    result = _run_review(tmp_path, "claude", "council-session-limit")
+    assert result.returncode != 0
+    assert "ignoring a session-limit classification under codex" in result.stderr
+
+
+def test_code_council_does_not_recover_from_an_account_failure(tmp_path):
+    result = _run_review(tmp_path, "claude", "council-account")
+    assert result.returncode != 0
+    assert "could not authenticate" in result.stderr
+
+
+def test_code_council_keeps_valid_peer_after_an_agy_quota_failure(tmp_path):
+    result = _run_review(tmp_path, "agy", "council-agy-quota")
+    assert result.returncode == 0, result.stderr
+    assert "continuing with the remaining Code Finders" in result.stderr
+    assert "Review paused" not in (tmp_path / "status.txt").read_text()
 
 
 def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_path):

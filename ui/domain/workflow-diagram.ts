@@ -65,6 +65,16 @@ function publishLabel(step: WorkflowStep, now: number, publishDetail?: string): 
   return `${stepLabel(step, now)} · ${detail}`;
 }
 
+function finderErrorRow(step: WorkflowStep, width: number): DiagramRow {
+  return {
+    key: 'finder-error-' + step.id,
+    segments: truncateSegments(
+      [{ text: '  ↳ ' + step.label + ': ' + step.error, tone: 'failed' }],
+      width,
+    ),
+  };
+}
+
 function routerLabel(step: WorkflowStep, now: number, route?: Review['route']): string {
   if (route) {
     const kind = route.pr_kind ?? 'code';
@@ -104,7 +114,7 @@ type Lane = {
   verifier?: WorkflowStep;
 };
 
-function buildLanes(steps: WorkflowStep[]): {
+export function buildLanes(steps: WorkflowStep[]): {
   preparation: WorkflowStep[];
   preReview: WorkflowStep[];
   lanes: Lane[];
@@ -264,6 +274,7 @@ function buildNarrowDiagram(
           innerWidth,
         ),
       });
+      if (finder.error) rows.push(finderErrorRow(finder, innerWidth));
     }
     if (lane.verifier) {
       const verifierInactive = isInactive(lane.verifier) || laneInactive;
@@ -518,6 +529,11 @@ function buildWideDiagram(
       },
     ]),
   );
+  for (const lane of lanes) {
+    for (const finder of lane.finders) {
+      if (finder.error) rows.push(finderErrorRow(finder, innerWidth));
+    }
+  }
 
   rows.push(
     joinColumns('verifier-top', (meta) => [

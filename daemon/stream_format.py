@@ -20,9 +20,11 @@ left empty in that case, and the call site's existing `[[ -s ]]` check handles i
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -31,6 +33,68 @@ from pathlib import Path
 TEXT_LIMIT = 80
 MIN_TEXT_COLUMNS = 20
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class ToolUsage:
+    """Count repeat requests within one attempt without writing arguments to disk."""
+
+    def __init__(self):
+        self.counts = dict.fromkeys(
+            ("read", "search", "shell", "other", "repeat", "reread", "context"), 0
+        )
+        self.requests: set[int] = set()
+        self.paths: set[int] = set()
+
+    def record(self, name, args):
+        if name in ("Read", "view_file", "read_file"):
+            kind = "read"
+        elif name in ("Grep", "Glob", "grep_search", "find_by_name", "list_dir"):
+            kind = "search"
+        elif name in ("Bash", "run_command", "command_execution"):
+            kind = "shell"
+        else:
+            kind = "other"
+        self.counts[kind] += 1
+        if not isinstance(name, str) or not name or not isinstance(args, dict) or not args:
+            return
+        request = hash((name, json.dumps(args, sort_keys=True)))
+        self.counts["repeat"] += request in self.requests
+        self.requests.add(request)
+        if kind == "read":
+            for key in ("file_path", "path", "Path", "AbsolutePath"):
+                path = args.get(key)
+                if isinstance(path, str) and path:
+                    identity = hash(path)
+                    self.counts["reread"] += identity in self.paths
+                    self.paths.add(identity)
+                    self.counts["context"] += Path(path).name == ".pr-review-context.json"
+                    break
+
+
+def write_usage(path: Path | None, usage: list[dict], tools: dict[str, int]) -> None:
+    """Write only counters already extracted from a harness event."""
+    if path is None:
+        return
+    total = sum(tools.get(kind, 0) for kind in ("read", "search", "shell", "other"))
+    data = json.dumps({"usage": usage, "tool_calls": total, "tools": tools}).encode()
+    flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NONBLOCK
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    with contextlib.suppress(OSError):
+        fd = os.open(path, flags, 0o600)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.write(fd, data)
+        finally:
+            os.close(fd)
+
+
+def usage_fields(source: dict, mapping: dict[str, str]) -> dict:
+    return {
+        target: value
+        for field, target in mapping.items()
+        if isinstance((value := source.get(field)), int) and not isinstance(value, bool)
+    }
 
 
 def text_columns(prefix: str) -> int | None:
@@ -179,6 +243,8 @@ def run(
     prefix: str = "[pr-review-agent] ",
     cost_out: Path | None = None,
     clock=time.monotonic,
+    *,
+    usage_out: Path | None = None,
 ) -> int:
     raw_out.write_text("")
     start = clock()
@@ -186,6 +252,8 @@ def run(
     saw_result = False
     turns: int | None = None
     last_cost: float | None = None
+    tools = ToolUsage()
+    model_usage: dict = {}
     for line in stream:
         line = line.strip()
         if not line:
@@ -206,6 +274,8 @@ def run(
                 turns = (turns or 0) + event["num_turns"]
             if isinstance(event.get("total_cost_usd"), (int, float)):
                 last_cost = event["total_cost_usd"]
+            if isinstance(event.get("modelUsage"), dict):
+                model_usage = event["modelUsage"]
             result_text = event.get("result")
             if isinstance(result_text, str):
                 raw_out.write_text(result_text)
@@ -229,11 +299,31 @@ def run(
                         if isinstance(value, (int, float)):
                             tokens += value
                 cost_out.with_suffix(".tokens").write_text(str(int(tokens)))
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tools.record(block.get("name"), block.get("input"))
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
             emit(rendered, prefix, width)
     if saw_result:
+        if usage_out is not None:
+            usage = []
+            for model, fields in model_usage.items():
+                if not isinstance(fields, dict):
+                    continue
+                counters = usage_fields(
+                    fields,
+                    {
+                        "inputTokens": "input_tokens",
+                        "outputTokens": "output_tokens",
+                        "cacheReadInputTokens": "cache_read_input_tokens",
+                        "cacheCreationInputTokens": "cache_creation_input_tokens",
+                    },
+                )
+                usage.append({"model": model, **counters})
+            write_usage(usage_out, usage, tools.counts)
         emit(closing_line(turns, clock() - start, last_cost), prefix, text_columns(prefix))
     return 0
 
@@ -246,6 +336,7 @@ def main() -> int:
         required=True,
         help="path to write the reconstructed agent stdout (the parser's input)",
     )
+    parser.add_argument("--usage-out", type=Path)
     parser.add_argument(
         "--prefix",
         default="[pr-review-agent] ",
@@ -257,7 +348,13 @@ def main() -> int:
         help="path to write this call's total_cost_usd, for the caller to sum across lenses",
     )
     args = parser.parse_args()
-    return run(sys.stdin, args.raw_out, prefix=args.prefix, cost_out=args.cost_out)
+    return run(
+        sys.stdin,
+        args.raw_out,
+        prefix=args.prefix,
+        cost_out=args.cost_out,
+        usage_out=args.usage_out,
+    )
 
 
 if __name__ == "__main__":

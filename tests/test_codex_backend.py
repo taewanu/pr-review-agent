@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 from agent_fixture import GITHUB_ENV
+from sandbox_fixture import sandbox_checks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DAEMON = REPO_ROOT / "daemon"
@@ -53,6 +54,11 @@ with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
                         "github_credentials": [k for k in os.environ if "TOKEN" in k
                                                and k.startswith(("GH_", "GITHUB_", "_GH_"))],
                         "api_key": "OPENAI_API_KEY" in os.environ}) + "\\n")
+if argv[0] == "sandbox":
+    if os.environ.get("FAKE_SANDBOX_DENIED"):
+        sys.exit("sandbox-exec: sandbox_apply: Operation not permitted")
+    sys.stdout.write(open(argv[-1]).read())
+    sys.exit(0)
 # Like codex, a flag or config key it does not know fails before the prompt is read.
 rejects = os.environ.get("FAKE_CODEX_REJECTS")
 if rejects:
@@ -96,7 +102,10 @@ if os.environ.get("FAKE_CODEX_HANG_AFTER_TOOL") == "1":
     time.sleep(300)
 fail_on = os.environ.get("FAKE_CODEX_FAIL_ON")
 if fail_on is not None and fail_on in stdin:
-    emit({"type": "turn.failed", "error": {"message": "fixture failure"}})
+    if os.environ.get("FAKE_CODEX_ERROR_ONLY"):
+        emit({"type": "error", "message": "fixture error without a turn"})
+    else:
+        emit({"type": "turn.failed", "error": {"message": "fixture failure"}})
     sys.exit(int(os.environ.get("FAKE_CODEX_RC", "1")))
 text = os.environ.get("FAKE_CODEX_RESULT", stdin)
 emit({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
@@ -469,16 +478,88 @@ def test_paths_under_the_clone_print_relative_to_it(base):
     assert result.stderr == "→ Shell sed -n 1,9p src/a.py\nRead src/a.py · no finding\n"
 
 
+def test_formatter_writes_structured_usage(base):
+    events = base / "events.ndjson"
+    command = json.dumps(
+        {"type": "item.completed", "item": {"type": "command_execution", "command": "secret"}}
+    )
+    events.write_text(
+        "\n".join(
+            [
+                command,
+                command,
+                json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call"}}),
+                json.dumps(
+                    {
+                        "type": "turn.completed",
+                        "usage": {
+                            "input_tokens": 100,
+                            "cached_input_tokens": 40,
+                            "cache_write_input_tokens": 5,
+                            "output_tokens": 7,
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    usage = base / "usage.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(DAEMON / "codex_exec.py"),
+            "format",
+            "--events",
+            str(events),
+            "--while-pid",
+            str(2**22 + 1),
+            "--tokens-out",
+            str(base / "tokens"),
+            "--usage-out",
+            str(usage),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(usage.read_text()) == {
+        "tool_calls": 3,
+        "tools": {"shell": 2, "other": 1, "repeat": 1},
+        "usage": [
+            {
+                "input_tokens": 100,
+                "output_tokens": 7,
+                "cache_read_input_tokens": 40,
+                "cache_write_input_tokens": 5,
+            }
+        ],
+    }
+    assert "secret" not in usage.read_text()
+
+
 def test_error_exit_surfaces_with_empty_output(base):
     result, raw = _run_agent(base, env={"FAKE_CODEX_FAIL_ON": "", "FAKE_CODEX_RC": "1"})
     assert result.returncode == 1
     assert raw.read_text() == ""
     assert "turn.failed: fixture failure" in result.stderr
+    assert "turn.failed: fixture failure" in Path(f"{raw}.stderr").read_text()
 
 
 def test_turn_failed_surfaces_even_when_codex_exits_zero(base):
     result, _ = _run_agent(base, env={"FAKE_CODEX_FAIL_ON": "", "FAKE_CODEX_RC": "0"})
     assert result.returncode != 0
+
+
+def test_nonzero_exit_with_only_an_error_event_preserves_the_diagnostic(base):
+    result, raw = _run_agent(
+        base,
+        env={"FAKE_CODEX_FAIL_ON": "", "FAKE_CODEX_ERROR_ONLY": "1", "FAKE_CODEX_RC": "2"},
+    )
+    diagnostic = "error: fixture error without a turn"
+    assert result.returncode == 2
+    assert diagnostic in result.stderr
+    assert Path(f"{raw}.stderr").read_text().strip() == diagnostic
 
 
 def test_timeout_kills_the_shell_commands_codex_started(base):
@@ -911,9 +992,11 @@ def test_the_profile_confines_real_commands(base):
     assert sh("gh --version").returncode != 0, gh_denies
     for entry in gh_denies:
         assert sh(f'"{entry}" --version').returncode != 0, entry
-    assert sh("cat in.txt").stdout == "workspace\n"
-    assert sh("touch written.txt").returncode != 0
-    assert not (clone / "written.txt").exists()
+    with sandbox_checks(clone, [base / "state" / "record", base / "home" / "app-key"]) as command:
+        result = sh(command)
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert result.stdout == "confined\n"
+        assert "xcrun" not in result.stderr
     assert "PRA_ENV_MARKER" not in sh("env").stdout
     # git reads files under the home directory by default, which the profile denies.
     status = sh("git status")
@@ -1015,7 +1098,10 @@ def _stub(stubs: Path, *cmds: str) -> None:
 def _stub_codex(stubs: Path) -> None:
     """A codex that accepts any argv: with no prompt it answers as codex does."""
     _stub(stubs, "codex")
-    (stubs / "codex").write_text(f"#!/bin/sh\necho '{codex_exec.NO_PROMPT}' >&2\nexit 1\n")
+    (stubs / "codex").write_text(
+        '#!/bin/sh\nif [ "$1" = sandbox ]; then exec /bin/cat system.md; fi\n'
+        f"echo '{codex_exec.NO_PROMPT}' >&2\nexit 1\n"
+    )
 
 
 @pytest.mark.parametrize("script", [REVIEW_PR, REPLY_PR])
@@ -1101,7 +1187,11 @@ def _flags_and_keys(argv: list[str]) -> list[str]:
 def test_startup_check_sends_every_flag_and_key_an_agent_call_sends(base):
     result = _check(base)
     assert result.returncode == 0, result.stderr
-    [call] = _calls(base)
+    call, probe = _calls(base)
+    assert probe["argv"][0] == "sandbox"
+    profile = "permissions." + codex_exec.PROFILE
+    assert _config(probe["argv"])[profile] == _config(call["argv"])[profile]
+    assert probe["argv"][-3:] == ["--", "/bin/cat", "system.md"]
     system = base / "sys.md"
     system.write_text(SYSTEM)
     agent_argv = codex_exec.build_argv(
@@ -1114,12 +1204,33 @@ def test_startup_check_sends_every_flag_and_key_an_agent_call_sends(base):
 def test_startup_check_runs_strictly_with_no_prompt_and_no_credentials(base):
     result = _check(base)
     assert result.returncode == 0, result.stderr
-    [call] = _calls(base)
-    assert "--strict-config" in call["argv"]
-    assert call["stdin"] == ""
-    # Nothing it does can reach the model on the operator's account.
-    assert not call["api_key"]
-    assert call["codex_home"] != os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
+    calls = _calls(base)
+    assert "--strict-config" in calls[0]["argv"]
+    for call in calls:
+        assert call["stdin"] == ""
+        assert not call["api_key"]
+        assert call["codex_home"] != os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
+
+
+def test_sandbox_probe_uses_the_clone_temp_root_even_when_python_chooses_another(base):
+    root = base / "clone root"
+    root.mkdir()
+    probe = base / "mktemp"
+    probe.write_text('#!/bin/sh\necho "$CLONE_ROOT/probe"\n')
+    probe.chmod(0o755)
+    result = _check(
+        base, {"PATH": f"{base}/bin:{base}:{os.environ['PATH']}", "CLONE_ROOT": str(root)}
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(_calls(base)[1]["cwd"]).parent == root.resolve()
+
+
+def test_sandbox_startup_failure_stops_before_any_model_prompt(base):
+    result = _check(base, env={"FAKE_SANDBOX_DENIED": "1"})
+    assert result.returncode != 0
+    assert codex_exec.SANDBOX_DENIED in result.stderr
+    assert "read-only review command" in result.stderr
+    assert all(not call["stdin"] for call in _calls(base))
 
 
 def test_startup_check_fails_with_what_codex_said_when_it_rejects_the_argv(base):

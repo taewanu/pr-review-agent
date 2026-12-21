@@ -7,9 +7,7 @@ prints for claude.
 survives the trip into a bash array. `format` follows the events file codex
 writes until codex's process is gone; codex itself writes the final message to
 the `-o` file, so the formatter only narrates and records the token count.
-`check` resolves codex on PATH the way `argv` does, for a startup check, checks
-that it accepts that argv, and prints which binary it chose when a shim came
-first.
+`check` verifies the CLI options and a sandboxed file read before review starts.
 """
 
 import argparse
@@ -22,13 +20,16 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from agent_isolation import github_cli_paths
 from stream_format import (
+    ToolUsage,
     clone_roots,
     closing_line,
     describe_tool,
     emit,
     prose,
     text_columns,
+    write_usage,
 )
 
 PROFILE = "pr-review-agent"
@@ -37,6 +38,12 @@ NO_PROMPT = "No prompt provided via stdin."
 # /var/tmp are symlinks into /private.
 TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
 ERROR_EVENTS = ("turn.failed", "error")
+SANDBOX_DENIED = "sandbox-exec: sandbox_apply: Operation not permitted"
+SANDBOX_FAILURE = (
+    "Codex cannot start a read-only review command. Run "
+    "'python3 daemon/codex_exec.py check' in the terminal that starts the daemon. "
+    "On macOS, use a regular terminal outside an existing sandbox."
+)
 
 
 def _toml_string(text: str) -> str:
@@ -162,34 +169,62 @@ def build_argv(
 
 
 def check_accepts_argv(codex_bin: str) -> None:
-    """Runs the argv every agent call sends, minus the prompt, or SystemExit with
-    what codex said. Codex parses every flag and, under --strict-config, every
-    config key before it reads the prompt, and stops at the missing prompt; with
-    no credentials it could not reach the model even if it went on. Every agent
-    call carries a role definition, so the check carries one too."""
-    with tempfile.TemporaryDirectory() as work:
+    """An empty prompt checks CLI options but never starts a sandboxed command."""
+    # Match make_temp_dir even when macOS ignores TMPDIR or Python falls back to /tmp.
+    probe_path = subprocess.check_output(
+        ["mktemp", "-u", "-t", "pr-review-probe.XXXXXX"], text=True
+    )
+    with tempfile.TemporaryDirectory(dir=Path(probe_path).parent) as work:
         Path(system := os.path.join(work, "system.md")).write_text("startup check\n")
+        denies = tuple(github_cli_paths(os.environ.get("PATH", os.defpath)))
         argv = build_argv(
-            codex_bin, work, os.path.join(work, "raw"), "startup-check", "high", system
+            codex_bin, work, os.path.join(work, "raw"), "startup-check", "high", system, denies
         )
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "CODEX_API_KEY")}
         os.mkdir(home := os.path.join(work, "home"))
-        try:
-            proc = subprocess.run(
-                argv,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                cwd=work,
-                env={**env, "CODEX_HOME": home},
-                timeout=60,
+
+        def run(args: list[str]) -> subprocess.CompletedProcess:
+            try:
+                return subprocess.run(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    cwd=work,
+                    env={**env, "CODEX_HOME": home},
+                    timeout=60,
+                )
+            except subprocess.TimeoutExpired:
+                raise SystemExit(
+                    f"{codex_bin} did not answer the startup check within 60s"
+                ) from None
+
+        proc = run(argv)
+        output = proc.stderr + proc.stdout
+        if NO_PROMPT not in output:
+            said = next((line for line in output.splitlines() if line.strip()), "no output")
+            raise SystemExit(
+                f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'"
             )
-        except subprocess.TimeoutExpired:
-            raise SystemExit(f"{codex_bin} did not answer the startup check within 60s") from None
-    output = proc.stderr + proc.stdout
-    if NO_PROMPT not in output:
-        said = next((line for line in output.splitlines() if line.strip()), "no output")
-        raise SystemExit(f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'")
+
+        profile = sandbox_config(str(Path(codex_bin).parent.parent), denies)
+        probe = run(
+            [
+                codex_bin,
+                "sandbox",
+                *profile,
+                "-P",
+                PROFILE,
+                "-C",
+                work,
+                "--",
+                "/bin/cat",
+                "system.md",
+            ]
+        )
+        if probe.returncode or probe.stdout != "startup check\n":
+            reason = probe.stderr.strip() or "could not read the startup file"
+            raise SystemExit(f"{SANDBOX_FAILURE} ({reason})")
 
 
 def sandbox_config(install_root: str, gh_denies: tuple[str, ...] = ()) -> list[str]:
@@ -257,6 +292,17 @@ def usage_tokens(event: dict) -> int:
     )
 
 
+def native_usage_limit(event: dict) -> bool:
+    # Only the terminal CLI failure is authoritative. Agent text can quote the same message.
+    error = event.get("error")
+    if event.get("type") != "turn.failed" or not isinstance(error, dict):
+        return False
+    message = error.get("message")
+    return isinstance(message, str) and message.replace("’", "'").startswith(
+        ("You've hit your usage limit.", "You've hit your usage limit for ")
+    )
+
+
 def follow(events: Path, pid: int, poll: float = 0.2) -> Iterator[str]:
     """Yield the lines appended to `events` until process `pid` is gone. One read
     after it is gone drains what it wrote; a process that escaped the kill and
@@ -286,13 +332,29 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def format_stream(lines, prefix: str, tokens_out: Path, clock=time.monotonic) -> int:
+def format_stream(
+    lines,
+    prefix: str,
+    tokens_out: Path,
+    clock=time.monotonic,
+    *,
+    stderr_out: Path | None = None,
+    usage_out: Path | None = None,
+    quota_out: Path | None = None,
+) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
+    if quota_out is not None:
+        quota_out.unlink(missing_ok=True)
     start = clock()
     roots = clone_roots()
     failed = False
+    failure = ""
     tokens = None
+    usage = {}
+    tools = ToolUsage()
+    tool_calls = 0
+    quota_reached = False
     for line in lines:
         try:
             event = json.loads(line)
@@ -300,16 +362,59 @@ def format_stream(lines, prefix: str, tokens_out: Path, clock=time.monotonic) ->
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("type") == "turn.completed":
+        event_type = event.get("type")
+        quota_reached = quota_reached or native_usage_limit(event)
+        if event_type == "turn.completed":
             tokens = (tokens or 0) + usage_tokens(event)
-        failed = failed or event.get("type") == "turn.failed"
+            event_usage = event.get("usage") or {}
+            for source, target in (
+                ("input_tokens", "input_tokens"),
+                ("output_tokens", "output_tokens"),
+                ("cached_input_tokens", "cache_read_input_tokens"),
+                ("cache_write_input_tokens", "cache_write_input_tokens"),
+            ):
+                value = event_usage.get(source)
+                if isinstance(value, int):
+                    usage[target] = usage.get(target, 0) + value
+        if event.get("type") == "item.completed":
+            item = event.get("item") or {}
+            tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
+            if item.get("type") == "command_execution":
+                if (
+                    item.get("exit_code") == 71
+                    and str(item.get("aggregated_output")).strip() == SANDBOX_DENIED
+                ):
+                    failed = True
+                    failure = SANDBOX_FAILURE
+                    emit(failure, prefix, None)
+                command = item.get("command")
+                tools.record("command_execution", {"command": command} if command else None)
+        failed = failed or event_type == "turn.failed"
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
-            emit(rendered, prefix, None if event.get("type") in ERROR_EVENTS else width)
+            emit(rendered, prefix, None if event_type in ERROR_EVENTS else width)
+            if event_type in ERROR_EVENTS:
+                failure = rendered
+    if failure and stderr_out is not None:
+        with stderr_out.open("a") as stream:
+            stream.write(f"\n{failure}\n")
     if tokens is not None:
         tokens_out.write_text(str(tokens))
+        # Shell commands do not identify which files the command actually read.
+        shell = tools.counts["shell"]
+        write_usage(
+            usage_out,
+            [usage],
+            {
+                "shell": shell,
+                "other": tool_calls - shell,
+                "repeat": tools.counts["repeat"],
+            },
+        )
         emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
+    if quota_reached and quota_out is not None:
+        quota_out.write_text("0")
     return 1 if failed else 0
 
 
@@ -328,10 +433,20 @@ def main() -> int:
     fmt_p.add_argument("--while-pid", type=int, required=True)
     fmt_p.add_argument("--prefix", default="[pr-review-agent] ")
     fmt_p.add_argument("--tokens-out", type=Path, required=True)
+    fmt_p.add_argument("--stderr-out", type=Path)
+    fmt_p.add_argument("--usage-out", type=Path)
+    fmt_p.add_argument("--quota-out", type=Path)
     sub.add_parser("check")
     args = parser.parse_args()
     if args.cmd == "format":
-        return format_stream(follow(args.events, args.while_pid), args.prefix, args.tokens_out)
+        return format_stream(
+            follow(args.events, args.while_pid),
+            args.prefix,
+            args.tokens_out,
+            stderr_out=args.stderr_out,
+            usage_out=args.usage_out,
+            quota_out=args.quota_out,
+        )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
         check_accepts_argv(codex)

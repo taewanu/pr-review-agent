@@ -13,7 +13,7 @@ Usage:
   bash bin/setup-model.sh [ENV_FILE]
   bash bin/setup-model.sh [--harness claude|codex|agy] [--model NAME] [--effort LEVEL]
                           [--council-models LIST] [--max-parallel N] [--no-test-call] [ENV_FILE]
-                          [--step-model STEP MODEL]...
+                          [--step-model STEP MODEL]... [--step-effort STEP LEVEL]...
   bash bin/setup-model.sh --check [--test-call] [ENV_FILE]
   bash bin/setup-model.sh --list-models [--harness claude|codex|agy] [ENV_FILE]
 
@@ -44,10 +44,14 @@ leave unspecified settings alone. Changing harness requires a new model.
                    set one workflow step to a model or harness:model; empty
                    clears its override. STEP is risk-check, intent, security,
                    verifier-code, verifier-intent, or verifier-security.
+                   Risk Check and Verifiers default to low effort on the review CLI.
                    Code Finders use --model / --council-models. Router has no model.
+  --step-effort STEP LEVEL
+                   set one workflow role's effort; empty clears its override.
+                   LEVEL is one of: ${REVIEW_EFFORT_LEVELS}. Repeat for multiple roles.
   --check          check the current setting (environment, then ENV_FILE, then
                    defaults) and write nothing
-  --test-call      with --check, also test the default model and council
+  --test-call      with --check, test each model and effort pair once
   --list-models    print the models the CLI lists, one per line; for codex
                    and agy, each name, a tab, and the effort levels it takes
   -h, --help       print this help
@@ -78,6 +82,7 @@ council_arg=""
 council_write=0
 max_parallel_arg=""
 step_keys=() step_values=()
+step_effort_keys=() step_effort_values=()
 test_call=1
 check_test_call=0
 while (($# > 0)); do
@@ -87,6 +92,17 @@ while (($# > 0)); do
       step_key="$(step_model_key "$2")" || usage_error "unknown workflow step '$2'"
       step_keys+=("$step_key")
       step_values+=("$3")
+      write_flags=1
+      shift 2
+      ;;
+    --step-effort)
+      [[ $# -ge 3 ]] || usage_error '--step-effort needs a step and effort (or empty string)'
+      step_effort_key_value="$(step_effort_key "$2")" || usage_error "unknown workflow step '$2'"
+      if [[ -n "$3" ]] && ! valid_effort "$3"; then
+        usage_error "--step-effort takes one of: ${REVIEW_EFFORT_LEVELS}, or an empty string"
+      fi
+      step_effort_keys+=("$step_effort_key_value")
+      step_effort_values+=("$3")
       write_flags=1
       shift 2
       ;;
@@ -157,7 +173,7 @@ setup_error() {
 WORK=""
 OUT=""
 resume_file="" writing_settings=0
-saved_cli="" saved_model="" saved_effort="" saved_test="" saved_council="" council_stage="pending"
+saved_cli="" saved_model="" saved_effort="" saved_test="" saved_council="" saved_step="" council_stage="pending"
 setup_action=full
 picker_lines=0 picker_tty="" picker_height=0 picker_width=0
 
@@ -174,8 +190,8 @@ save_progress() (
   mkdir -p "$dir" && tmp="$(mktemp "$dir/.setup-model.XXXXXX")" || return 1
   if jq -n --arg cli "$saved_cli" --arg model "$saved_model" --arg effort "$saved_effort" \
     --arg test "$saved_test" --arg council "$saved_council" --arg stage "$council_stage" \
-    --arg action "$setup_action" \
-    '{cli:$cli, model:$model, effort:$effort, test:$test, council:$council, stage:$stage, action:$action}' >"$tmp" &&
+    --arg action "$setup_action" --arg step "$saved_step" \
+    '{cli:$cli, model:$model, effort:$effort, test:$test, council:$council, stage:$stage, action:$action, step:$step}' >"$tmp" &&
     mv -f "$tmp" "$resume_file"; then
     return 0
   fi
@@ -408,18 +424,19 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
   resume_file="$(_state_dir)/setup-model-$id.json"
   [[ -f "$resume_file" ]] || return 0
   if data="$(jq -ser 'select(length == 1) | .[0]
-    | [.cli, .model, .effort, .test, (.council | strings | gsub("\t"; " ")), .stage, (.action // "full")]
+    | [.cli, .model, .effort, .test, (.council | strings | gsub("\t"; " ")), .stage, (.step // ""), (.action // "full")]
     | select(all(.[]; type == "string" and (test("[[:cntrl:]]") | not))) | .[]' "$resume_file" 2>/dev/null)"; then
     while IFS= read -r value; do fields+=("$value"); done <<<"$data"
   fi
-  if ((${#fields[@]} != 7)) ||
+  if ((${#fields[@]} != 8)) ||
     { [[ ! "${fields[0]}" =~ ^(claude|codex|agy)$ ]] &&
       [[ -n "${fields[0]}${fields[1]}${fields[2]}${fields[3]}${fields[4]}" ||
-        "${fields[5]}" != pending || "${fields[6]}" != harness ]]; } ||
+        "${fields[5]}" != pending || "${fields[7]}" != harness ]]; } ||
     [[ ! "${fields[1]:-}" =~ $DOTENV_VALUE_RE ]] ||
     [[ -n "${fields[3]}" && "${fields[3]}" != send && "${fields[3]}" != skip ]] ||
     [[ "${fields[5]:-}" != pending && "${fields[5]:-}" != picking && "${fields[5]:-}" != confirmed ]] ||
-    [[ ! "${fields[6]}" =~ ^(full|harness|model|effort|council)$ ]] ||
+    [[ ! "${fields[6]}" =~ $DOTENV_VALUE_RE ]] ||
+    [[ ! "${fields[7]}" =~ ^(full|harness|model|effort|council|risk-check|verifier-(code|intent|security))$ ]] ||
     { [[ -n "${fields[4]}" ]] && ! council="$(parse_code_finder_models "${fields[4]}" "${fields[0]}" 2>/dev/null)"; }; then
     setup_line "$warning_color" 'Saved setup progress could not be read; starting over.'
     rm -f "$resume_file"
@@ -437,7 +454,7 @@ print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "
   fi
   saved_cli="${fields[0]}" saved_model="${fields[1]}" saved_effort="${fields[2]}"
   saved_test="${fields[3]}" saved_council="$council" council_stage="${fields[5]}"
-  setup_action="${fields[6]}"
+  saved_step="${fields[6]}" setup_action="${fields[7]}"
 }
 
 set_cli() {
@@ -460,7 +477,10 @@ check_claude_login() {
 }
 
 find_real_codex() {
-  require_real_codex || return 1
+  require_real_codex && resolve_codex_bin
+}
+
+resolve_codex_bin() {
   codex_bin="$(python3 -c 'import os, sys
 sys.path.insert(0, sys.argv[1])
 import codex_exec
@@ -618,32 +638,109 @@ test_council_member() {
 }
 
 extra_probe_targets() {
-  local member tested="$cli:$model"
+  local member tested=$'\n'"$cli:$model"$'\n'
   while IFS= read -r member; do
-    [[ -n "$member" && "$member" != "$tested" ]] || continue
+    [[ -n "$member" && "$tested" != *$'\n'"$member"$'\n'* ]] || continue
     printf '%s\n' "$member"
+    tested+="$member"$'\n'
   done <<<"$1"
 }
 
-test_council() {
-  local member
-  while IFS= read -r member; do
-    test_council_member "$member" || return 1
-  done < <(extra_probe_targets "$1")
+test_step_models() {
+  local i target probe_effort seen=$'\n'"$cli:$model|$effort"$'\n'
+  for i in "${!probe_step_names[@]}"; do
+    target="${probe_step_targets[$i]}"
+    probe_effort="${probe_step_efforts[$i]}"
+    [[ "$seen" != *$'\n'"$target|$probe_effort"$'\n'* ]] || continue
+    seen+=$'\n'"$target|$probe_effort"$'\n'
+    effort="$probe_effort" test_council_member "$target" || return 1
+  done
 }
 
-test_step_models() {
-  local i target
-  for i in "${!step_keys[@]}"; do
-    [[ -n "${step_values[$i]}" ]] || continue
-    target="$(parse_code_finder_models "${step_values[$i]}" "$cli")" || return 1
-    if [[ "${step_keys[$i]}" == RISK_CHECK_MODEL ]]; then
-      effort="$(risk_check_effort "${target%%:*}" "${target#*:}" "$model" "$effort")" \
-        test_council_member "$target" || return 1
-    else
-      test_council_member "$target" || return 1
+check_effort_rows() (
+  local harness="$1" i slug level ready=0
+  for i in "${!probe_step_names[@]}"; do
+    [[ "${probe_step_targets[$i]%%:*}" == "$harness" ]] || continue
+    [[ "$mode" == --check || "${probe_validate_effort[$i]}" == 1 ]] || continue
+    level="${probe_step_efforts[$i]}"
+    [[ -n "$level" ]] || continue
+    if ((ready == 0)); then
+      if [[ "$cli" != "$harness" ]]; then
+        set_cli "$harness"
+        check_on_path || return 1
+        if [[ "$harness" == codex ]]; then
+          resolve_codex_bin || return 1
+        else
+          check_agy_login || return 1
+        fi
+        load_catalog || true
+      fi
+      if [[ -z "${catalog:-}" ]]; then
+        setup_error "Cannot check workflow efforts because $harness returned no model list."
+        return 1
+      fi
+      ready=1
+    fi
+    slug="${probe_step_targets[$i]#*:}"
+    if ! jq -e --arg slug "$slug" --arg level "$level" 'any(.models[]?; .slug == $slug and
+      any(.supported_reasoning_levels[]?; (if type == "object" then .effort else . end) == $level))' \
+      <<<"$catalog" >/dev/null; then
+      setup_error "$harness does not list $slug with $level effort for ${probe_step_names[$i]}. Choose a supported model or effort."
+      return 1
     fi
   done
+)
+
+check_secondary_harnesses() {
+  local harness target
+  for harness in claude codex; do
+    [[ "$cli" != "$harness" ]] || continue
+    for target in "${probe_step_targets[@]}"; do
+      [[ "${target%%:*}" == "$harness" ]] || continue
+      require_review_harness "$harness" || return 1
+      break
+    done
+  done
+}
+
+check_probe_efforts() {
+  check_effort_rows codex && check_effort_rows agy
+}
+
+add_step_probe() {
+  local step="$1" spec="$2" target="$3" key i level override validate=0
+  key="$(step_effort_key "$step")" || return 1
+  override="$(resolve_tunable "$key" "$DOTENV")"
+  [[ -z "$override" ]] || validate=1
+  for i in "${!step_effort_keys[@]}"; do
+    if [[ "${step_effort_keys[$i]}" == "$key" ]]; then
+      override="${step_effort_values[$i]}"
+      validate=1
+    fi
+  done
+  level="$(step_effort "$step" "$spec" "$target" "$model" "$effort" "$override")" || return 1
+  probe_step_names+=("$step")
+  probe_step_targets+=("$target")
+  probe_step_efforts+=("$level")
+  probe_validate_effort+=("$validate")
+}
+
+build_step_probe_plan() {
+  local step key spec target i
+  probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_validate_effort=()
+  for step in risk-check intent security verifier-code verifier-intent verifier-security; do
+    key="$(step_model_key "$step")"
+    spec="$(resolve_tunable "$key" "$DOTENV")"
+    for i in "${!step_keys[@]}"; do
+      [[ "${step_keys[$i]}" != "$key" ]] || spec="${step_values[$i]}"
+    done
+    target="$(parse_step_target "$step" "$spec" "$cli" "$model")" || return 1
+    add_step_probe "$step" "$spec" "$target" || return 1
+  done
+  for step in code code-2; do
+    IFS= read -r target || break
+    add_step_probe "$step" "$target" "$target" || return 1
+  done <<<"${council:-$cli:$model}"
 }
 
 print_probe_notice() {
@@ -686,10 +783,12 @@ choose_council() {
     single_picker 'Code Finder council:' "$default" "${actions[@]}"
     case "$prompt_reply" in
       'Keep the existing council')
-        saved_council="$current"; return
+        saved_council="$current"
+        return
         ;;
       'Use only the review model')
-        saved_council=""; return
+        saved_council=""
+        return
         ;;
     esac
   fi
@@ -851,7 +950,8 @@ council_picker() {
         while ((i + j >= 0 && i + j < ${#rows[@]})); do
           i=$((i + j))
           if [[ "${rows[$i]}" == *:* ]]; then
-            focus=$i; break
+            focus=$i
+            break
           fi
         done
         ;;
@@ -918,7 +1018,7 @@ if [[ "$mode" == --list-models ]]; then
   fi
   check_on_path || exit 1
   if [[ "$cli" == codex ]]; then
-    find_real_codex || exit 1
+    resolve_codex_bin || exit 1
   else
     check_agy_login || exit 1
   fi
@@ -967,29 +1067,39 @@ if [[ "$mode" == --check ]]; then
       failed=1
     fi
   fi
-  step_targets=""
   for step in risk-check intent security verifier-code verifier-intent verifier-security; do
     step_key="$(step_model_key "$step")"
     step_value="$(resolve_tunable "$step_key" "$DOTENV")"
-    [[ -n "$step_value" ]] || continue
-    if [[ "$step_value" != *,* ]] && step_target="$(parse_code_finder_models "$step_value" "$cli")"; then
+    [[ -n "$step_value" || "$step" == risk-check || "$step" == verifier-* ]] || continue
+    if step_target="$(parse_step_target "$step" "$step_value" "$cli" "$model")"; then
       printf '%s model: %s\n' "$step" "$step_target"
-      step_targets+="${step_targets:+$'\n'}$step_target"
-      step_keys+=("$step_key")
-      step_values+=("$step_value")
     else
       printf '%s model: failed\n' "$step"
       failed=1
     fi
   done
+  if build_step_probe_plan; then
+    for step_i in "${!probe_step_names[@]}"; do
+      printf '%s effort: %s\n' "${probe_step_names[$step_i]}" "${probe_step_efforts[$step_i]:-(model default)}"
+    done
+  else
+    failed=1
+    probe_step_names=() probe_step_targets=() probe_step_efforts=() probe_validate_effort=()
+    printf 'workflow efforts: failed\n'
+  fi
   make_work_dirs
   codex_bin=""
   if [[ "$cli" == claude ]]; then
     if check "claude on PATH" check_on_path; then
-      check "claude version" require_claude_version || true
+      if check "claude version" require_claude_version; then
+        check "claude sandbox" check_claude_sandbox || true
+      else
+        skip "claude sandbox"
+      fi
       check "claude logged in" check_claude_login || true
     else
       skip "claude version"
+      skip "claude sandbox"
       skip "claude logged in"
     fi
   else
@@ -1023,13 +1133,18 @@ if [[ "$mode" == --check ]]; then
     fi
     check "per-PR clones outside the system temp directories" check_temp_root || true
   fi
+  if ((${#probe_step_targets[@]})); then
+    check_secondary_harnesses || failed=1
+    if [[ "$failed" != 0 || ("$cli" != claude && -z "${catalog:-}") ]]; then
+      skip "workflow efforts supported"
+    else
+      check "workflow efforts supported" check_probe_efforts || true
+    fi
+  fi
   if [[ "$check_test_call" == 1 ]]; then
     if [[ "$failed" == 0 ]]; then
       check "test call" run_test_call || true
-      if [[ -n "$council" ]]; then
-        check "council test calls" test_council "$council" || true
-      fi
-      if [[ -n "$step_targets" ]]; then
+      if ((${#probe_step_targets[@]})); then
         check "workflow test calls" test_step_models || true
       fi
     else
@@ -1043,7 +1158,8 @@ fi
   fail "${DOTENV} is not writable, so it is unchanged; make it writable with chmod u+w and re-run"
 
 configured_harness="$(REVIEW_HARNESS='' resolve_tunable REVIEW_HARNESS "$DOTENV")"
-if [[ "$mode" == flags && -z "$configured_harness" ]] && ((${#step_keys[@]})); then
+if [[ "$mode" == flags && -z "$configured_harness" ]] &&
+  ((${#step_keys[@]} || ${#step_effort_keys[@]})); then
   configured_harness=claude
 fi
 configured=0 partial=0
@@ -1062,7 +1178,11 @@ if [[ "$mode" == wizard ]]; then
     menu 'What do you want to change?' 'Setup option' full \
       harness 'Change the agent CLI and choose a model' \
       model 'Change the review model' effort 'Change reasoning effort' \
-      council 'Change the Code Finder council' full 'Re-run full setup'
+      council 'Change the Code Finder council' full 'Re-run full setup' \
+      risk-check 'Change the Risk Check model' \
+      verifier-code 'Change the Code Verifier model' \
+      verifier-intent 'Change the Intent Verifier model' \
+      verifier-security 'Change the Security Verifier model'
     setup_action="$prompt_reply"
   fi
   if [[ "$setup_action" != full ]]; then
@@ -1096,7 +1216,7 @@ if [[ "$mode" == wizard ]]; then
       ;;
     model) write_harness=0 write_effort=0 ;;
     effort) write_harness=0 write_model=0 ;;
-    council) write_harness=0 write_model=0 write_effort=0 ;;
+    council | risk-check | verifier-*) write_harness=0 write_model=0 write_effort=0 ;;
   esac
 else
   set_cli "${harness_arg:-$current_harness}"
@@ -1306,18 +1426,38 @@ council=""
 if [[ -n "$council_arg" ]]; then
   council="$(parse_code_finder_models "$council_arg" "$cli")" || exit 1
 fi
-step_targets=""
+if [[ "$mode" == wizard && ("$setup_action" == risk-check || "$setup_action" == verifier-*) ]]; then
+  step_key="$(step_model_key "$setup_action")"
+  if [[ -z "$saved_step" ]]; then
+    default_target="$(default_step_target "$setup_action" "$cli" "$model")"
+    current_spec="$(resolve_tunable "$step_key" "$DOTENV")"
+    while true; do
+      ask "Model for $setup_action (:default uses $default_target)" "${current_spec:-:default}"
+      if [[ "$prompt_reply" == :default ]]; then
+        saved_step=:default
+        break
+      fi
+      if step_target="$(parse_step_target "$setup_action" "$prompt_reply" "$cli" "$model" 2>/dev/null)"; then
+        saved_step="$step_target"
+        break
+      fi
+      setup_line "$warning_color" 'Enter one model or harness:model.'
+    done
+  fi
+  step_keys+=("$step_key")
+  step_values+=("${saved_step#:default}")
+fi
 for step_i in "${!step_keys[@]}"; do
   step_value="${step_values[$step_i]}"
   [[ "$step_value" != *,* ]] || fail 'a workflow step takes one model'
   if [[ -n "$step_value" ]]; then
-    step_target="$(parse_code_finder_models "$step_value" "$cli")" || exit 1
-    step_targets+="${step_targets:+$'\n'}$step_target"
+    parse_code_finder_models "$step_value" "$cli" >/dev/null || exit 1
   fi
 done
-probe_targets="$council${step_targets:+$'\n'$step_targets}"
+build_step_probe_plan || exit 1
+check_probe_efforts || exit 1
 if [[ "$mode" == wizard ]] || ((test_call)); then
-  print_probe_notice "$probe_targets"
+  print_probe_notice "$(printf '%s\n' "${probe_step_targets[@]}")"
 fi
 if [[ "$mode" == wizard ]]; then
   test_call=0
@@ -1337,8 +1477,11 @@ if [[ "$mode" == wizard ]]; then
   fi
 fi
 if [[ "$test_call" == 1 ]]; then
+  if [[ "$cli" == claude ]]; then
+    check_claude_sandbox || exit 1
+  fi
+  check_secondary_harnesses || exit 1
   run_test_call || exit 1
-  test_council "$council" || exit 1
   test_step_models || exit 1
 else
   setup_line "$warning_color" "$model on $cli is not verified; the first review will show whether it works."
@@ -1355,6 +1498,9 @@ fi
 for step_i in "${!step_keys[@]}"; do
   settings+=("${step_keys[$step_i]}=${step_values[$step_i]}")
 done
+for step_i in "${!step_effort_keys[@]}"; do
+  settings+=("${step_effort_keys[$step_i]}=${step_effort_values[$step_i]}")
+done
 if ((${#settings[@]} == 0)); then
   remove_progress
   printf 'No settings changed.\n' >&2
@@ -1365,7 +1511,17 @@ set_dotenv_keys "$DOTENV" "${settings[@]}" || exit 1
 remove_progress
 printf '%s\n' "${settings[@]}"
 printf 'Wrote these lines to %s.\n' "$DOTENV" >&2
-for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS "${step_keys[@]}"; do
+for key in REVIEW_HARNESS REVIEW_MODEL REVIEW_EFFORT CODE_FINDER_COUNCIL_MODELS; do
+  [[ -z "$(printenv "$key" || true)" ]] ||
+    setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
+done
+for key in "${!step_keys[@]}"; do
+  key="${step_keys[$key]}"
+  [[ -z "$(printenv "$key" || true)" ]] ||
+    setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
+done
+for key in "${!step_effort_keys[@]}"; do
+  key="${step_effort_keys[$key]}"
   [[ -z "$(printenv "$key" || true)" ]] ||
     setup_line "$warning_color" "$key is also set in your shell environment, which overrides .env."
 done

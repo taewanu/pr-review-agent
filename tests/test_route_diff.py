@@ -279,15 +279,15 @@ def test_a_pure_rename_between_prose_names_stays_prose():
 
 
 @pytest.mark.parametrize(
-    ("paths", "kind", "model_count"),
+    ("paths", "kind"),
     [
-        (("README.md",), "tidying", 1),
-        (("main.py",), "behavior_change", 2),
-        (("README.md", "main.py"), "mixed", 2),
-        ((), "behavior_change", 2),
+        (("README.md",), "tidying"),
+        (("main.py",), "behavior_change"),
+        (("README.md", "main.py"), "mixed"),
+        ((), "behavior_change"),
     ],
 )
-def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_count):
+def test_only_risk_requests_a_second_code_finder(paths, kind):
     diff = _diff(*paths)
     assert route_diff.classify_pr_kind(diff) == kind
     assert route_diff.route_pr(diff) == {
@@ -296,7 +296,7 @@ def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_cou
         "risky_paths": [],
         "semgrep_findings": [],
         "model_risky": False,
-        "code_finder_models": model_count,
+        "code_finder_models": 1,
         "run_intent_finder": False,
         "run_security_finder": False,
     }
@@ -304,7 +304,7 @@ def test_routes_by_pr_kind_without_adding_models_for_risk(paths, kind, model_cou
         result = route_diff.route_pr(diff, model_risky=True)
         assert result["risky"] is True
         assert result["model_risky"] is True
-        assert result["code_finder_models"] == model_count
+        assert result["code_finder_models"] == 2
         assert result["run_security_finder"] is True
 
 
@@ -353,7 +353,7 @@ def test_tokens_alone_do_not_route_to_security_finder():
     assert result["run_security_finder"] is False
 
 
-def test_semgrep_findings_route_to_security_finder_without_adding_models():
+def test_semgrep_findings_request_security_and_a_second_code_finder():
     findings = ["some.security.rule"]
     result = route_diff.route_pr(_diff("main.py"), semgrep_findings=findings)
     assert result["risky"] is True
@@ -466,6 +466,104 @@ def test_router_skips_semgrep_with_no_targets_or_when_not_needed(tmp_path, monke
 
     monkeypatch.setattr(route_diff.subprocess, "run", unexpected_run)
     assert route_diff.route_pr(_diff(*paths), repo_dir=tmp_path)["semgrep_findings"] == []
+
+
+def _diagnostic(path, rule, first, last):
+    return {
+        "path": path,
+        "check_id": rule,
+        "start": {"line": first},
+        "end": {"line": last},
+        "extra": {"message": "raw scanner output", "lines": "private source"},
+    }
+
+
+def test_local_rule_ids_do_not_expose_the_operator_config_path(tmp_path, monkeypatch):
+    (tmp_path / "main.py").touch()
+    monkeypatch.setattr(route_diff, "_resolve_semgrep_binary", lambda: "semgrep")
+
+    def scan(args, **kwargs):
+        assert "--no-rewrite-rule-ids" in args[: args.index("--")]
+        return subprocess.CompletedProcess(args, 0, '{"results":[]}')
+
+    monkeypatch.setattr(route_diff.subprocess, "run", scan)
+    route_diff.find_semgrep_risks(["main.py"], tmp_path, config="local.yml")
+
+
+@pytest.mark.parametrize("enabled,failed", [(True, False), (False, False), (True, True)])
+def test_location_hints_reuse_successful_scan_without_changing_routing(
+    tmp_path, monkeypatch, enabled, failed
+):
+    (tmp_path / "main.py").touch()
+    diff = _diff("main.py").replace("@@ -1 +1 @@", "@@ -4 +4 @@")
+    match = _diagnostic("./main.py", "test.rule-1", 2, 5)
+    results = [
+        match,
+        match,
+        _diagnostic("other.py", "outside", 4, 4),
+        _diagnostic("../main.py", "invalid", 4, 4),
+        _diagnostic("main.py", "old", 1, 3),
+        _diagnostic("main.py", "invalid string", 4, 4),
+        _diagnostic("main.py", "bad", True, 4),
+        _diagnostic("main.py", "bad", 4, None),
+    ]
+    scans = []
+
+    def scan(args, **kwargs):
+        scans.append(args)
+        return subprocess.CompletedProcess(args, int(failed), json.dumps({"results": results}))
+
+    monkeypatch.setattr(route_diff, "_resolve_semgrep_binary", lambda: "semgrep")
+    monkeypatch.setattr(route_diff.subprocess, "run", scan)
+    route = route_diff.route_pr(diff, repo_dir=tmp_path, context=enabled)
+    assert len(scans) == 1
+    assert route == route_diff.route_pr(
+        diff, semgrep_findings=sorted({item["check_id"] for item in results})
+    )
+    hints = tmp_path / ".pr-review-semgrep.json"
+    assert hints.exists() is (enabled and not failed)
+    if hints.exists():
+        assert json.loads(hints.read_text()) == [
+            {"path": "main.py", "rule": "test.rule-1", "line": 4}
+        ]
+
+
+def test_location_hints_bound_complete_records_and_reject_existing_paths(tmp_path):
+    results = [_diagnostic("main.py", f"test.{i}", 1, 1) for i in range(100)]
+    args = tmp_path, _diff("main.py"), ["./main.py"], results
+    route_diff._write_semgrep_locations(*args)
+    hints = tmp_path / ".pr-review-semgrep.json"
+    assert len(hints.read_bytes()) <= 2048
+    assert 0 < len(json.loads(hints.read_text())) < len(results)
+    with pytest.raises(FileExistsError):
+        route_diff._write_semgrep_locations(*args)
+
+
+def test_only_security_roles_get_the_static_location_hint(tmp_path):
+    (tmp_path / ".pr-review-semgrep.json").write_text("[]")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+            source "$1/lib.sh"
+            SCRATCH="$2"
+            PRA_CONTEXT_MAP=1
+            print_context_hint code
+            print_context_hint intent
+            print_context_hint security
+            PRA_CONTEXT_MAP=0
+            print_context_hint security
+        """,
+            "_",
+            MODULE_PATH.parent,
+            tmp_path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.count(".pr-review-semgrep.json") == 1
 
 
 @pytest.mark.parametrize("cli_override", [False, True])

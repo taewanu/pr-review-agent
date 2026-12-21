@@ -51,6 +51,24 @@ test('menu arrows wrap and Enter submits exactly the visible selection', async (
   assert.equal(selected, 'b');
 });
 
+test('catalog results inserted above a focused model preserve the Enter target', async () => {
+  let selected = '';
+  const menu = (names: string[]) => (
+    <Menu
+      items={names.map((value) => ({ label: value, value }))}
+      onSelect={(value) => {
+        selected = value;
+      }}
+    />
+  );
+  const app = await mount(menu(['assigned', 'focused']));
+  await press(app, '\x1b[B');
+  await act(async () => app.rerender(menu(['assigned', 'discovered', 'focused'])));
+  assert.match(app.lastFrame() ?? '', /› focused/);
+  await press(app, '\r');
+  assert.equal(selected, 'focused');
+});
+
 test('editing preserves Unicode and Ctrl+U clears without submitting', async () => {
   let submitted = '';
   const app = await mount(
@@ -415,6 +433,59 @@ test('live dry-run workflow shows its saved results after review completion', as
   assert.match(frame, /example\/payments#42\s+·\s+done/);
 });
 
+test('workflow shows the error on a failed Finder while its peer completes', async () => {
+  const events = [
+    { event: 'review-start', time: 0 },
+    { event: 'agent-start', time: 1, name: 'code' },
+    { event: 'agent-start', time: 1, name: 'code-2' },
+    { event: 'agent-end', time: 85, name: 'code', code: 1, error: 'Error: model unavailable' },
+    { event: 'agent-end', time: 95, name: 'code-2', code: 0, error: 'should not be shown' },
+    { event: 'review-end', time: 99, code: 0 },
+  ];
+  const state = events.reduce((current, event) => {
+    const parsed = parseEvent(JSON.stringify({ version: 1, review: 'example/repo#42', ...event }));
+    assert.ok(parsed);
+    return reduceEvent(current, parsed);
+  }, emptyState());
+  for (const [view, columns] of [
+    ['diagram', 126],
+    ['diagram', 80],
+    ['list', 80],
+  ] as const) {
+    const app = await mount(
+      <DashboardView
+        mode={{ kind: 'watch', dryRun: true }}
+        onBack={() => {}}
+        dashboard={{
+          state,
+          logs: { lines: [], first: 0 },
+          exitCode: undefined,
+          now: 100,
+          stopping: false,
+          stop: async () => {},
+          steps: workflowSteps({ ...defaultSettings, council: 'agy:model-one,claude:model-two' }),
+          view,
+          changeView: () => {},
+          viewNotice: '',
+        }}
+      />,
+    );
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: columns, configurable: true },
+        rows: { value: 40, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+    const frame = app.lastFrame() ?? '';
+    assert.match(frame, /Code Finder 1 · failed/);
+    assert.match(frame, /Code Finder 2 · done/);
+    assert.match(frame, /Error: model unavailable/);
+    assert.doesNotMatch(frame, /should not be shown/);
+    await act(async () => app.unmount());
+  }
+});
+
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);
@@ -598,25 +669,56 @@ test('review rail keeps the selected PR visible and accounts for hidden neighbor
       }
     }
   }
-  for (const index of [0, 1, 2]) {
-    await renderAt(116, index, demos.reviews);
-    assert.equal(
-      stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 · Finders · 46% │ ● web#108 · Preparing next step · 42% │ ● platform#7 · Checkout PR commit · 21% →',
-    );
+  for (const columns of [116, 78, 59]) {
+    for (const index of [0, 1, 2]) {
+      await renderAt(columns, index, demos.reviews);
+      assert.equal(
+        stripVTControlCharacters(app.lastFrame() ?? ''),
+        '← ● payments#42  46% │ ● web#108  42% │ ● platform#7  21% →',
+      );
+    }
   }
-  for (const columns of [78, 58]) {
+  for (const columns of [58, 49]) {
     await renderAt(columns, 1, demos.reviews);
     assert.equal(
       stripVTControlCharacters(app.lastFrame() ?? ''),
-      '← ● payments#42 46% │ ● web#108 42% │ ● platform#7 21% →',
+      '← ● #42  46% │ ● #108  42% │ ● #7  21% →',
     );
   }
-  await renderAt(49, 1, demos.reviews);
-  assert.equal(
-    stripVTControlCharacters(app.lastFrame() ?? ''),
-    '← ● #42 46% │ ● #108 42% │ ● #7 21% →',
-  );
+});
+
+test('review rail labels and column positions stay fixed as workflows progress', async () => {
+  const frames = concurrentDemoFrames(0);
+  const reviewsAt = frames
+    .map(
+      (_, i) =>
+        frames
+          .slice(0, i + 1)
+          .flat()
+          .reduce(reduceEvent, emptyState()).reviews,
+    )
+    .filter((reviews) => reviews.length === 3);
+  for (const columns of [34, 45, 58, 78, 116]) {
+    const steps = workflowSteps(defaultSettings);
+    const view = (reviews: (typeof reviewsAt)[number]) => (
+      <ReviewRail reviews={reviews} index={1} columns={columns} steps={steps} />
+    );
+    const initial = reviewsAt[0].map((review) => ({ ...review, agents: [], phases: [] }));
+    const app = await mount(view(initial));
+    const snapshot = () => stripVTControlCharacters(app.lastFrame() ?? '').split('\n');
+    const [labels] = snapshot();
+    const normalize = (line: string) => line.replace(/[ 0-9]{3}%/g, 'xxxx');
+    const percentages = new Set<string>();
+    for (const reviews of [initial, ...reviewsAt]) {
+      await act(async () => app.rerender(view(reviews)));
+      const [line, ...rest] = snapshot();
+      assert.equal(rest.length, 0);
+      assert.equal(normalize(line), normalize(labels), `${columns} cols: ${line}`);
+      for (const percent of line.matchAll(/[ 0-9]{3}%/g)) percentages.add(percent[0]);
+    }
+    assert.ok(percentages.has('  0%'));
+    assert.ok(percentages.has('100%'));
+  }
 });
 
 test('review overview fits inside the terminal after shrinking width and height', async (t) => {

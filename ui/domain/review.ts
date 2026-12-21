@@ -9,6 +9,7 @@ export type ProgressEvent = {
   model?: string;
   harness?: string;
   code?: number;
+  error?: string;
   tokens?: number;
   cost?: number;
   message?: string;
@@ -27,10 +28,12 @@ export type Agent = {
   status: string;
   started: number;
   ended?: number;
+  error?: string;
   tokens?: number;
   cost?: number;
+  retry?: string;
 };
-export type Phase = Omit<Agent, 'model' | 'tokens' | 'cost'>;
+export type Phase = Omit<Agent, 'model' | 'tokens' | 'cost' | 'error'>;
 export type Review = {
   id: string;
   label: string;
@@ -71,7 +74,7 @@ export function parseEvent(line: string): ProgressEvent | undefined {
       !Number.isFinite(e.time)
     )
       return;
-    for (const key of ['run', 'name', 'id', 'model', 'harness', 'message']) {
+    for (const key of ['run', 'name', 'id', 'model', 'harness', 'message', 'error']) {
       if (e[key] !== undefined && typeof e[key] !== 'string') return;
     }
     for (const key of ['code', 'tokens', 'cost']) {
@@ -116,6 +119,16 @@ export function parseEvent(line: string): ProgressEvent | undefined {
 }
 
 export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardState {
+  const skippedResult =
+    e.event === 'dry-run-results' && e.name === 'skipped' && e.message
+      ? clean(e.message)
+      : undefined;
+  const label = clean(e.review);
+  if (skippedResult) {
+    const latest = state.reviews.filter((review) => review.label === label).at(-1);
+    if (latest?.status === 'running' || latest?.dryRunResultsPath === skippedResult) return state;
+  }
+
   const next: DashboardState = {
     reviews: state.reviews.map((r) => ({
       ...r,
@@ -126,25 +139,33 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
   };
   if (e.message) next.messages = [...next.messages, clean(e.message)].slice(-40);
   if (e.review === 'daemon') return next;
-  const reviewId = `${e.review}${e.run ? `@${e.run}` : ''}`;
+  const reviewId = skippedResult ? `saved:${label}` : `${e.review}${e.run ? `@${e.run}` : ''}`;
   let review = next.reviews.find((r) => r.id === reviewId);
-  if (!review || e.event === 'review-start') {
+  if (!review || e.event === 'review-start' || skippedResult) {
     review = {
       id: reviewId,
-      label: clean(e.review),
+      label,
       status: 'running',
       started: e.time,
       agents: [],
       phases: [],
     };
-    next.reviews = [...next.reviews.filter((r) => r.id !== reviewId), review];
-    // Keep all active reviews, but only a small tail of finished reviews.
-    const finished = next.reviews.filter((r) => r.status !== 'running').slice(-8);
-    next.reviews = next.reviews.filter((r) => r.status === 'running' || finished.includes(r));
+    // Saved results and real attempts have separate limits so replay cannot evict a workflow.
+    const history = next.reviews.filter(
+      (r) => r.id !== reviewId && !(r.status === 'skipped' && r.label === label),
+    );
+    const sameHistory = (r: Review) =>
+      skippedResult ? r.status === 'skipped' : r.status !== 'running' && r.status !== 'skipped';
+    const retained = history.filter(sameHistory).slice(-8);
+    next.reviews = [...history.filter((r) => !sameHistory(r) || retained.includes(r)), review];
   }
   if (e.event === 'route') review.route = e.route;
   if (e.event === 'dry-run-results' && e.message) review.dryRunResultsPath = clean(e.message);
   if (e.message) review.message = clean(e.message);
+  if (skippedResult) {
+    review.status = 'skipped';
+    review.ended = e.time;
+  }
   if (e.event === 'review-end') {
     review.status = e.code === 0 ? 'done' : 'failed';
     review.ended = e.time;
@@ -187,8 +208,20 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
       };
       review.agents.push(agent);
     }
+    if (e.event === 'agent-start') {
+      agent.name = clean(e.name ?? agent.name);
+      agent.model = clean(`${e.harness ?? ''}:${e.model ?? ''}`);
+      agent.status = 'running';
+      agent.started = e.time;
+      agent.ended = undefined;
+      agent.error = undefined;
+      agent.tokens = undefined;
+      agent.cost = undefined;
+      agent.retry = e.message ? clean(e.message) : undefined;
+    }
     if (e.event === 'agent-end') {
       agent.status = e.code === 0 ? 'done' : 'failed';
+      agent.error = e.code && e.error ? clean(e.error).trim() || undefined : undefined;
       agent.ended = e.time;
       agent.tokens = e.tokens;
       agent.cost = e.cost;

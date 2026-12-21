@@ -105,6 +105,15 @@ dispatch_review() {
   return 0
 }
 
+dry_run_result_path() {
+  local pr_url="$1" head_sha="$2" path
+  [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] &&
+    [[ "$pr_url" =~ ^https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)$ ]] || return 1
+  path="$(_state_dir)/dry-run-results/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/$head_sha/latest"
+  [[ "$path" == /* ]] || path="$PWD/${path#./}"
+  [[ -f "$path/.pr-review-findings.json" ]] && printf '%s' "$path"
+}
+
 # Bash 3.2 lacks wait -n; wait in FIFO order.
 review_pids=()
 review_head=0
@@ -161,6 +170,14 @@ for ri in "${!REPOS[@]}"; do
     _LOG_QUIET=0
     flush_idle_line
 
+    if [[ "$dry_run" -eq 1 ]] && results_path="$(dry_run_result_path "$pr_url" "$head_sha")"; then
+      log_info "skipped (dry run already reviewed ${head_sha:0:12}): $pr_url"
+      pr_path="${pr_url#https://github.com/}"
+      _LOG_UI_REVIEW="${pr_path%/pull/*}#$pr_number" _LOG_UI_RUN="$$" \
+        ui_event dry-run-results --name skipped --message "$results_path"
+      continue
+    fi
+
     # Run replies in the foreground so they can't mutate a thread concurrently with its review.
     if [[ "$dry_run" -eq 0 ]] && ! run_with_pr_timeout "reply-dispatch" "$pr_url" "$head_sha" \
       bash "$SCRIPT_DIR/reply-pr.sh" --app-id "$GITHUB_APP_ID" "$pr_url"; then
@@ -185,6 +202,15 @@ for ri in "${!REPOS[@]}"; do
       continue
     fi
 
+    if PAUSE_UNTIL="$(session_pause_active --read-only)"; then
+      log_info "session limit pause active, polling resumes at $(format_clock_time "$PAUSE_UNTIL")"
+      break 2
+    fi
+    pause_scope="$(review_pause_scope "$dry_run" "$owner" "$repo_name" "$pr_number" "$head_sha")"
+    if PAUSE_UNTIL="$(session_pause_active --read-only "$pause_scope")"; then
+      log_info "skipped (quota until $(format_clock_time "$PAUSE_UNTIL")): $pr_url"
+      continue
+    fi
     log_info "reviewing: $pr_url (HEAD ${head_sha:0:12})"
     review_args=(--app-id "$GITHUB_APP_ID")
     if [[ "$dry_run" -eq 1 ]]; then

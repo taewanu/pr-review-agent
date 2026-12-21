@@ -12,6 +12,20 @@ log_step "merging role findings"
 # Keep duplicates together until the Verifier can compare them.
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
+if ((code_member_count > 1)) && [[ -n "${FAILED_FINDER_RAWS[0]:-}" ]]; then
+  review_rc=0
+  for role_i in "${!FAILED_FINDER_RAWS[@]}"; do
+    finder_rc="${FAILED_FINDER_CODES[$role_i]}"
+    case "${FAILED_FINDER_ROLES[$role_i]}" in
+      code | code-*)
+        finder_raw="${FAILED_FINDER_RAWS[$role_i]}"
+        merge_args+=(--failed-lens "$finder_raw")
+        log_info "merge-skip: ${finder_raw##*/} exited ${finder_rc}"
+        ;;
+      *) ((review_rc == TIMEOUT_EXIT)) || review_rc="$finder_rc" ;;
+    esac
+  done
+fi
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   merge_args+=(--defer-cap)
 fi
@@ -54,27 +68,55 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   fi
   python3 "$SCRIPT_DIR/verifier_prompt.py" "${verifier_prompt_args[@]}" >"$VERIFIER_BATCHES_FILE"
   EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"
-  batch_idx=0
+  batch_finders=()
+  batch_raw_files=()
+  batch_pids=()
   while IFS=$'\t' read -r batch_finder batch_prompt; do
     [[ -n "$batch_prompt" ]] || continue
+    if context_map_enabled; then
+      print_context_hint "$batch_finder" >>"$batch_prompt"
+    fi
+    batch_idx="${#batch_pids[@]}"
     batch_raw="$INTENT_DIR/.pr-review-edit-raw-${batch_idx}.txt"
     log_step "verifier (${batch_finder}): running"
-    edit_rc=0
     (
       slot="$(acquire_claude_slot editor)"
-      cd "$SCRATCH"
+      trap 'release_claude_slot "$slot"' EXIT
+      cd "$SCRATCH" || exit 1
       rc=0
       PRA_UI_AGENT_NAME="verifier-$batch_finder"
       run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
         editor review-agent-editor ||
         rc=$?
-      release_claude_slot "$slot"
       exit "$rc"
-    ) || edit_rc=$?
-    if ((edit_rc != 0)); then stop_on_review_account_failure "$batch_raw"; fi
+    ) &
+    batch_finders+=("$batch_finder")
+    batch_raw_files+=("$batch_raw")
+    batch_pids+=("$!")
+  done <"$VERIFIER_BATCHES_FILE"
+
+  batch_results=()
+  for batch_pid in "${batch_pids[@]}"; do
+    edit_rc=0
+    wait "$batch_pid" || edit_rc=$?
+    batch_results+=("$edit_rc")
+  done
+
+  # A failed batch must not discard the cost of its completed peers.
+  for batch_raw in "${batch_raw_files[@]}"; do
     for artifact in "${batch_raw}.cost" "${batch_raw}.tokens"; do
       [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
     done
+  done
+
+  for ((batch_idx = 0; batch_idx < ${#batch_pids[@]}; batch_idx++)); do
+    batch_finder="${batch_finders[$batch_idx]}"
+    batch_raw="${batch_raw_files[$batch_idx]}"
+    edit_rc="${batch_results[$batch_idx]}"
+    if ((edit_rc != 0)); then
+      stop_on_review_account_failure "$batch_raw"
+      stop_on_review_quota_failure "${batch_raw_files[@]}"
+    fi
     if [[ "$edit_rc" -eq "$TIMEOUT_EXIT" ]]; then
       log_failure "$FAIL_EDIT_TIMEOUT" "$PR_URL" "$HEAD_OID" "verifier (${batch_finder}) exceeded ${EDITOR_AGENT_TIMEOUT}s"
       exit 1
@@ -88,8 +130,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
       exit 1
     fi
     EDIT_ARGS+=(--edits "$batch_raw")
-    batch_idx=$((batch_idx + 1))
-  done <"$VERIFIER_BATCHES_FILE"
+  done
 fi
 
 log_step "applying edits"

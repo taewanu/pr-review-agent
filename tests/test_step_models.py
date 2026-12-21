@@ -10,6 +10,37 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize(
+    "harness,cheap", [("claude", "haiku"), ("codex", "gpt-5.6-luna"), ("agy", "gemini-4-neon")]
+)
+def test_default_small_steps_use_the_review_harness_without_changing_finders(harness, cheap):
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+set -euo pipefail
+source "$1/daemon/lib.sh"
+for step in risk-check verifier-code verifier-intent verifier-security intent security; do
+  unset "$(step_model_key "$step")"
+  resolve_step_settings "$step" /dev/null "$2" strong high
+done
+unset CODE_FINDER_COUNCIL_MODELS
+resolve_code_finder_council /dev/null 1 "$2" strong
+""",
+            "test",
+            str(ROOT),
+            harness,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{harness}:low:{cheap}"] * 4 + [
+        f"{harness}:high:strong"
+    ] * 2 + [f"{harness}:strong"]
+
+
+@pytest.mark.parametrize(
     "step,key,agent",
     [
         ("intent", "INTENT_FINDER_MODEL", "review-agent-intent"),
@@ -63,12 +94,13 @@ printf 'parent:%s:%s:%s\\n' "$REVIEW_HARNESS" "$REVIEW_MODEL" "$GH_TOKEN"
 def test_risk_target_resolves_from_saved_data_but_environment_wins(tmp_path):
     dotenv = tmp_path / ".env"
     dotenv.write_text("RISK_CHECK_MODEL=codex:saved\n")
-    for override, expected in [("", "codex:saved"), ("claude:exported", "claude:exported")]:
+    for override, expected in [("", "codex::saved"), ("claude:exported", "claude:low:exported")]:
         result = subprocess.run(
             [
                 "bash",
                 "-c",
-                'source "$1/daemon/lib.sh"; resolve_step_target risk-check "$2" claude haiku',
+                'source "$1/daemon/lib.sh"; '
+                'resolve_step_settings risk-check "$2" claude haiku high',
                 "test",
                 str(ROOT),
                 str(dotenv),

@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { root } from './backend.js';
-import { settingKeys, stepModelKeys, isSettingsRecord, type Settings } from '../domain/setup.js';
+import {
+  settingKeys,
+  stepEffortKeys,
+  stepModelKeys,
+  isSettingsRecord,
+  type Settings,
+} from '../domain/setup.js';
 
 const stateDir = join(homedir(), '.pr-review-agent');
 const viewPath = join(stateDir, 'ink-review-view');
@@ -72,6 +78,8 @@ export function clearDraft() {
 }
 
 export const environmentOverrides = () =>
-  [...Object.values(settingKeys), ...Object.values(stepModelKeys)].filter(
-    (key) => process.env[key],
-  );
+  [
+    ...Object.values(settingKeys),
+    ...Object.values(stepModelKeys),
+    ...Object.values(stepEffortKeys),
+  ].filter((key) => process.env[key]);

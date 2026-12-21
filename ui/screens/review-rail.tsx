@@ -2,7 +2,7 @@ import { Fragment } from 'react';
 import { Box, Text } from 'ink';
 import stringWidth from 'string-width';
 import type { Review } from '../domain/review.js';
-import { liveWorkflow, reviewStage, type WorkflowStep } from '../domain/workflow.js';
+import { liveWorkflow, type WorkflowStep } from '../domain/workflow.js';
 
 const separator = ' │ ';
 const dot = '● ';
@@ -32,8 +32,7 @@ function railWindow(
       full: review.label + suffix,
       short: (review.label.split('/').at(-1) ?? review.label) + suffix,
       number: (review.label.match(/#\d+$/)?.[0] ?? review.label) + suffix,
-      stage: reviewStage(review),
-      progress: workflow.length ? `${Math.floor((100 * done) / workflow.length)}%` : '',
+      progress: `${workflow.length ? Math.floor((100 * done) / workflow.length) : 0}%`.padStart(4),
     };
   });
   const shortCounts = countLabels(details.map((detail) => detail.short));
@@ -51,18 +50,10 @@ function railWindow(
       (after ? after.length + 1 : 0);
     const variants = details
       .slice(start, start + count)
-      .map(({ full, short, number, stage, progress }) => {
+      .map(({ full, short, number, progress }) => {
         const shortLabel = shortCounts.get(short) === 1 ? short : full;
         const prNumber = numberCounts.get(number) === 1 ? number : shortLabel;
-        const stageAndProgress = [stage, progress].filter(Boolean).join(' · ');
-        const percent = progress ? ` ${progress}` : '';
-        return [
-          `${full} · ${stageAndProgress}`,
-          `${shortLabel} · ${stageAndProgress}`,
-          shortLabel + percent,
-          prNumber + percent,
-          prNumber,
-        ];
+        return [`${shortLabel} ${progress}`, `${prNumber} ${progress}`, prNumber];
       });
     for (let variant = 0; variant < variants[0].length; variant++) {
       const labels = variants.map((options) => options[variant]);

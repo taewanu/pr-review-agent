@@ -1,5 +1,12 @@
 import { agentLabel, type Agent, type Phase, type Review } from './review.js';
-import { normalizedMaxParallel, stepModelKeys, type ModelStep, type Settings } from './setup.js';
+import {
+  effortSteps,
+  type EffortStep,
+  normalizedMaxParallel,
+  stepModelKeys,
+  type ModelStep,
+  type Settings,
+} from './setup.js';
 
 export type WorkflowStep = {
   id: string;
@@ -8,6 +15,7 @@ export type WorkflowStep = {
   condition: string;
   editable: boolean;
   status?: string;
+  error?: string;
   agent?: Agent;
   phase?: Phase;
 };
@@ -134,15 +142,28 @@ export function trimUnusedCouncilMembers(settings: Settings): Settings {
   return { ...settings, council: members.slice(0, codeFinderModelLimit).join(',') };
 }
 
+export function workflowModelName(settings: Settings, defaultModel: string) {
+  return (
+    settings.model ||
+    (settings.harness === 'claude' ? defaultModel || '(daemon default)' : '(choose a model)')
+  );
+}
+
 export function codeModels(settings: Settings, defaultModel: string): string[] {
   const members = councilMembers(settings);
   return members.length
     ? members
-    : [modelTarget(settings.model || defaultModel || '(default)', settings.harness)];
+    : [modelTarget(workflowModelName(settings, defaultModel), settings.harness)];
 }
 
 export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowStep[] {
-  const reviewModel = modelTarget(settings.model || defaultModel || '(default)', settings.harness);
+  const reviewModel = modelTarget(workflowModelName(settings, defaultModel), settings.harness);
+  const smallStepModels: Record<string, string> = {
+    claude: 'claude:haiku',
+    codex: 'codex:gpt-5.6-luna',
+    agy: 'agy:gemini-4-neon',
+  };
+  const smallStepModel = smallStepModels[settings.harness] ?? reviewModel;
   const step = (id: ModelStep, condition: string, fallback = reviewModel): WorkflowStep => ({
     id,
     label: agentLabel(id),
@@ -152,11 +173,7 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
   });
   const codeSteps = codeModels(settings, defaultModel).slice(0, codeFinderModelLimit);
   return [
-    step(
-      'risk-check',
-      'when path/Semgrep risk is absent; not tidying',
-      settings.harness === 'claude' ? 'claude:haiku' : reviewModel,
-    ),
+    step('risk-check', 'on non-tidying changes with no path or Semgrep risk', smallStepModel),
     {
       id: 'router',
       label: 'Router',
@@ -168,14 +185,14 @@ export function workflowSteps(settings: Settings, defaultModel = ''): WorkflowSt
       id: i ? `code-${i + 1}` : 'code',
       label: codeSteps.length > 1 ? `Code Finder ${i + 1}` : 'Code Finder',
       model,
-      condition: i ? 'behavior changes or mixed PRs; skipped for tidying' : 'every PR',
+      condition: i ? 'when risk is detected' : 'every PR',
       editable: true,
     })),
     step('intent', 'when description or linked issue exists'),
-    step('security', 'when risk is detected'),
-    step('verifier-code', 'when Code Finder has findings'),
-    step('verifier-intent', 'when Intent Finder has findings'),
-    step('verifier-security', 'when Security Finder has findings'),
+    step('security', 'when risk is detected or the diff exceeds the Risk Check limit'),
+    step('verifier-code', 'when Code Finder has findings', smallStepModel),
+    step('verifier-intent', 'when Intent Finder has findings', smallStepModel),
+    step('verifier-security', 'when Security Finder has findings', smallStepModel),
     {
       id: 'publish',
       label: 'Publish',
@@ -194,6 +211,20 @@ export type SettingChange = {
   before: string;
   after: string;
 };
+
+export function inheritedEffort(settings: Settings, step: Pick<WorkflowStep, 'id' | 'model'>) {
+  const small = step.id === 'risk-check' || step.id.startsWith('verifier-');
+  if (small && !settings.steps?.[step.id as ModelStep]) return 'low';
+  if (step.id !== 'risk-check') return settings.effort;
+  if (step.model.startsWith('claude:')) return 'low';
+  return step.model.split(':').slice(1).join(':') === workflowModelName(settings, '')
+    ? settings.effort
+    : 'auto';
+}
+
+export function stepEffort(settings: Settings, step: Pick<WorkflowStep, 'id' | 'model'>) {
+  return settings.stepEfforts?.[step.id as EffortStep] || inheritedEffort(settings, step);
+}
 
 export function workflowModelSettings(settings: Settings, defaultModel = '') {
   const steps = workflowSteps(settings, defaultModel);
@@ -249,8 +280,8 @@ export function draftChanges(saved: Settings, draft: Settings, defaultModel = ''
     changes.push({
       id: 'model',
       label: 'Default model',
-      before: saved.model || defaultModel || '(daemon default)',
-      after: draft.model || defaultModel || '(daemon default)',
+      before: workflowModelName(saved, defaultModel),
+      after: workflowModelName(draft, defaultModel),
     });
   if (saved.effort !== draft.effort)
     changes.push({ id: 'effort', label: 'Effort', before: saved.effort, after: draft.effort });
@@ -281,6 +312,17 @@ export function draftChanges(saved: Settings, draft: Settings, defaultModel = ''
         after: after ? modelTarget(after, draft.harness) : '(default)',
       });
   }
+  for (const step of effortSteps) {
+    const before = saved.stepEfforts?.[step] || '(inherit)';
+    const after = draft.stepEfforts?.[step] || '(inherit)';
+    if (before !== after)
+      changes.push({
+        id: `${step}-effort`,
+        label: `${step === 'code' ? 'Code Finder 1' : agentLabel(step)} effort`,
+        before,
+        after,
+      });
+  }
   return changes;
 }
 
@@ -292,6 +334,12 @@ export function stepDraftDiff(
 ): { before: string; after: string } | undefined {
   const before = workflowModelSettings(saved, defaultModel).find((s) => s.id === stepId)?.model;
   const after = workflowModelSettings(draft, defaultModel).find((s) => s.id === stepId)?.model;
+  const prev = saved.stepEfforts?.[stepId as EffortStep] || '(inherit)';
+  const next = draft.stepEfforts?.[stepId as EffortStep] || '(inherit)';
+  if (prev !== next)
+    return before === after
+      ? { before: prev, after: next }
+      : { before: `${before ?? '(none)'} [${prev}]`, after: `${after ?? '(removed)'} [${next}]` };
   if (before === after) return undefined;
   return { before: before ?? '(none)', after: after ?? '(removed)' };
 }
@@ -335,7 +383,7 @@ export function cycleStepModel(
   if (isCouncil) {
     const members = councilMembers(current);
     if (id === 'code' && members.length <= 1) {
-      const fallback = modelTarget(current.model || defaultModel || '(default)', current.harness);
+      const fallback = modelTarget(workflowModelName(current, defaultModel), current.harness);
       const options = ['', ...ring.filter((model) => model !== fallback)];
       if (options.length < 2) return { settings: current, changed: false };
       const currentValue = members.length === 1 && members[0] !== fallback ? members[0] : '';
@@ -392,10 +440,11 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
     .map((agent) => ({
       id: known.has(agent.id) ? `${agent.name}:${agent.id}` : agent.id,
       label: agentLabel(agent.name),
-      model: agent.model,
+      model: agent.retry ? `${agent.model} · ${agent.retry}` : agent.model,
       condition: '',
       editable: false,
       agent,
+      error: agent.error,
       status: agent.status,
     }));
   const preparation: WorkflowStep[] = review.phases?.length
@@ -421,7 +470,14 @@ export function liveWorkflow(steps: WorkflowStep[], review: Review): WorkflowSte
       const normalized =
         step.id === 'code' && multipleCode ? { ...step, label: 'Code Finder 1' } : step;
       const agent = review.agents.find((agent) => agent.name === normalized.id);
-      if (agent) return { ...normalized, agent, model: agent.model, status: agent.status };
+      if (agent)
+        return {
+          ...normalized,
+          agent,
+          model: agent.retry ? `${agent.model} · ${agent.retry}` : agent.model,
+          status: agent.status,
+          error: agent.error,
+        };
       if (normalized.id === 'router')
         return {
           ...normalized,

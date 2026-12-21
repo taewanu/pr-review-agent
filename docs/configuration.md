@@ -24,6 +24,7 @@ For the other keys, a shell variable overrides `.env`.
 | `MAX_FINDINGS` | `10` | findings per review |
 | `REVIEW_HARNESS` | `claude` | default agent CLI, `claude`, [`codex`](running.md#codex), or [`agy`](running.md#antigravity-cli) |
 | `REVIEW_MODEL` | built in under `claude`; `bash bin/setup-model.sh --check` prints it | default model; required with `codex` and `agy` |
+| `REVIEW_FALLBACK_MODELS` | unset | Ordered list of `codex:model` or `agy:gemini-model` targets for [quota fallback](running.md#quota-fallback). Separate entries with commas. |
 | `CODE_FINDER_COUNCIL_MODELS` | unset: one Code Finder on `REVIEW_MODEL` | Ordered, comma-separated Code Finder models as `model` (inherits `REVIEW_HARNESS`) or `harness:model`; the router uses up to the first one or two. |
 | `REVIEW_EFFORT` | `high` | `low`, `medium`, `high`, `xhigh`, or `max` |
 
