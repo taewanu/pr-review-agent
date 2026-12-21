@@ -87,7 +87,7 @@ def fenced(data: object) -> str:
     return f"```json\n{json.dumps(data)}\n```\n"
 
 
-def finder_checkpoint(checkpoints: list[str], note: str) -> str:
+def finder_checkpoint(checkpoints: list[str], note: str) -> str | None:
     for raw in reversed(checkpoints):
         try:
             payload = parse_payload(f"```json\n{raw}\n```", validate_style=False)
@@ -95,7 +95,7 @@ def finder_checkpoint(checkpoints: list[str], note: str) -> str:
             continue
         payload.summary = f"{payload.summary}\n\n{note}".strip()
         return fenced(payload.model_dump())
-    return fenced({"summary": note, "comments": []})
+    return None
 
 
 def verifier_checkpoint(checkpoints: list[str], prompt: str, note: str) -> str:
@@ -215,7 +215,10 @@ def main() -> int:
                     if args.role.endswith("-verifier")
                     else finder_checkpoint(checkpoints, note)
                 )
-                args.recovery.write_text(payload)
+                if payload is None:
+                    print(f"{note} No valid checkpoint was recovered.", file=sys.stderr)
+                else:
+                    args.recovery.write_text(payload)
                 return CAP_EXIT
         rc = proc.wait()
         return rc if rc >= 0 else 128 - rc

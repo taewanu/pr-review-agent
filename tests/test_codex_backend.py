@@ -393,6 +393,22 @@ def test_codex_verifier_cap_preserves_decisions_and_drops_unreviewed_candidates(
     assert [(d["index"], d["action"]) for d in payload["decisions"]] == [(3, "keep"), (5, "drop")]
 
 
+def test_capped_only_code_finder_without_checkpoint_fails_the_role(base):
+    clone = base / "clone"
+    clone.mkdir()
+    result = _bash(
+        base,
+        _FAN_OUT,
+        [str(clone), "30", *_write_roles(clone, ("code",))],
+        env={"REVIEW_CODEX_CODE_FINDER_TOOL_CAP": "1", "FAKE_CODEX_HANG_AFTER_TOOL": "1"},
+    )
+    assert result.returncode == 75, result.stderr
+    assert "code role exited 75" in result.stderr
+    raw = clone / ".pr-review-raw-code.txt"
+    assert raw.read_text() == ""
+    assert "No valid checkpoint was recovered." in raw.with_suffix(".txt.stderr").read_text()
+
+
 def test_empty_effort_uses_the_codex_model_default(base):
     bindir = _install_fake(base)
     argv = codex_exec.build_argv(

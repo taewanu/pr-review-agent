@@ -49,15 +49,13 @@ def test_finder_salvage_uses_last_valid_checkpoint_and_never_invents_findings():
         "body": "The lookup skips empty strings.",
     }
     good = json.dumps({"summary": "Impact", "comments": [finding]})
-    payload = parse_payload(
-        finder_checkpoint([good, '{"summary":42}', "invalid"], "Budget reached."),
-        validate_style=False,
-    )
+    recovered = finder_checkpoint([good, '{"summary":42}', "invalid"], "Budget reached.")
+    assert recovered is not None
+    payload = parse_payload(recovered, validate_style=False)
     assert [comment.body for comment in payload.comments] == [finding["body"]]
     assert payload.summary == "Impact\n\nBudget reached."
-    assert (
-        parse_payload(finder_checkpoint([], "Budget reached."), validate_style=False).comments == []
-    )
+    assert finder_checkpoint([], "Budget reached.") is None
+    assert finder_checkpoint(['{"summary":42}', "invalid"], "Budget reached.") is None
 
 
 @pytest.mark.parametrize("role", ["code", "security", "intent"])

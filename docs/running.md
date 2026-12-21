@@ -150,9 +150,9 @@ Finders running on Codex. Use `CLAUDE`, `CODEX`, or `AGY` for the CLI and
 role. Set a budget to `0` to disable it.
 
 A capped role keeps valid checkpoints it already emitted. A Finder with no
-checkpoint contributes no findings; a Verifier drops candidates it has not
-reached. A stopped CLI may not return its token count, so reported totals can
-exclude capped calls.
+valid checkpoint follows the failed Finder path, not a clean review; a
+Verifier drops candidates it has not reached. A stopped CLI may not return its
+token count, so reported totals can exclude capped calls.
 
 ## The `review` check
 
