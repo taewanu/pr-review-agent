@@ -393,6 +393,24 @@ def test_head_quote_preserves_diff_evidence_inside_original_span(tmp_path):
     }
 
 
+def test_file_type_change_does_not_count_old_and_new_line_as_two_lines(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    path = tmp_path / "entry.py"
+    path.symlink_to("target.py")
+    subprocess.run(["git", "add", "entry.py"], cwd=tmp_path, check=True)
+    path.unlink()
+    path.write_text("regular_file()\n")
+    patch = subprocess.check_output(["git", "diff", "--no-ext-diff"], cwd=tmp_path, text=True)
+    diff = verifier_prompt.Diff.parse(patch)
+    finding = _finding(path="entry.py", line=1, end_line=2, index=0)
+
+    assert verifier_prompt.cited_changes(diff, finding) == set()
+    assert verifier_prompt.cited_changes(diff, _finding(path="entry.py", line=1)) == {
+        ("entry.py", "new", 1),
+        ("entry.py", "old", 1),
+    }
+
+
 # --- End-to-end: merge -> verifier_prompt CLI -> apply_edits CLI -------------
 
 

@@ -57,8 +57,7 @@ def citation_evidence(
                 end += matches[0] - line
                 line = matches[0]
     cites = []
-    endpoints = set()
-    covered = 0
+    covered = set()
     for i, hunk in enumerate(diff.snippet_hunks.get(path, ())):
         positions = [
             (j, number)
@@ -68,8 +67,7 @@ def citation_evidence(
         ]
         if positions:
             first, last = positions[0], positions[-1]
-            endpoints.update((first[1], last[1]))
-            covered += len(positions)
+            covered.update(number for _, number in positions)
             cites.append(
                 Cite(
                     i,
@@ -77,11 +75,11 @@ def citation_evidence(
                     min(len(hunk.rows), last[0] + 1 + CONTEXT_ROWS),
                 )
             )
-    if covered == end - line + 1:
+    if len(covered) == end - line + 1:
         return cites, None
     if excerpt is None and head is not None:
         excerpt = head.excerpt(comment)
-    if excerpt is not None or {line, end} <= endpoints:
+    if excerpt is not None or {line, end} <= covered:
         return cites, excerpt
     return [], None
 
