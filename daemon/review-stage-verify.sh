@@ -143,6 +143,7 @@ log_degradation_warnings "$EDIT_ERR"
 log_step "anchoring findings"
 python3 "$SCRIPT_DIR/anchor_findings.py" split \
   "$FINDINGS_FILE" "$DIFF_FILE" \
+  --checkout "$SCRATCH" \
   --anchored "$ANCHORED_FILE" \
   --file-level "$FILE_LEVEL_FILE" \
   --unanchored "$UNANCHORED_FILE" \

@@ -21,6 +21,7 @@ note the degradation in the posted review body.
 import argparse
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -286,7 +287,56 @@ def _anchor_at(
     return INLINE, result
 
 
-def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
+CONTEXT_ROWS = 3
+
+
+class HeadSource:
+    def __init__(self, checkout: Path) -> None:
+        self.checkout = checkout
+        self.files: dict[str, list[str]] = {}
+
+    def excerpt(self, comment: dict) -> tuple[int, list[str]] | None:
+        path, line = comment.get("path", ""), comment.get("line")
+        end = comment.get("end_line")
+        end = line if end is None else end
+        if (
+            not path
+            or "\0" in path
+            or type(line) is not int
+            or type(end) is not int
+            or not 0 < line <= end
+        ):
+            return None
+        if path not in self.files:
+            result = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.checkout),
+                    "--no-replace-objects",
+                    "cat-file",
+                    "blob",
+                    f"HEAD:{path}",
+                ],
+                capture_output=True,
+            )
+            source = result.stdout
+            self.files[path] = (
+                source.decode("utf-8", errors="replace").removesuffix("\n").split("\n")
+                if result.returncode == 0 and source and b"\0" not in source
+                else []
+            )
+        rows = self.files[path]
+        if end > len(rows) or (comment.get("quote") or "").strip() not in {
+            "",
+            rows[line - 1].strip(),
+        }:
+            return None
+        start = max(0, line - 1 - CONTEXT_ROWS)
+        return start + 1, rows[start : end + CONTEXT_ROWS]
+
+
+def resolve_finding(finding: dict, diff: Diff, head: HeadSource | None = None) -> tuple[str, dict]:
     """Route a finding by content, the ADR 0018 confidence gate as ADR 0040 amends it.
 
     Returns `(surface, finding)`. On INLINE the finding comes back with its
@@ -307,6 +357,8 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
     if quote and quote.strip():
         matches = diff.match_quote(path, quote)
         if len(matches) == 1:
+            if line != matches[0] and head is not None and head.excerpt(finding) is not None:
+                return _demote(finding, diff, path)
             # The quote pins the start line. Shift a range's end by the same
             # delta (the miscount is a constant offset), then require the
             # corrected span to stay in one hunk, else demote.
@@ -321,11 +373,13 @@ def resolve_finding(finding: dict, diff: Diff) -> tuple[str, dict]:
     return _demote(finding, diff, path)
 
 
-def split_findings(findings: list[dict], diff: Diff) -> tuple[list[dict], list[dict], list[dict]]:
+def split_findings(
+    findings: list[dict], diff: Diff, head: HeadSource | None = None
+) -> tuple[list[dict], list[dict], list[dict]]:
     """Findings grouped by surface, as (inline, file_level, body)."""
     routed: dict[str, list[dict]] = {INLINE: [], FILE_LEVEL: [], BODY: []}
     for f in findings:
-        surface, finding = resolve_finding(f, diff)
+        surface, finding = resolve_finding(f, diff, head)
         routed[surface].append(finding)
     return routed[INLINE], routed[FILE_LEVEL], routed[BODY]
 
@@ -347,7 +401,8 @@ def _cmd_split(args: argparse.Namespace) -> int:
     findings = payload.get("comments", [])
     kept, dropped = drop_forbidden_combos(findings)
     diff = Diff.parse(args.diff.read_text())
-    anchored, file_level, unanchored = split_findings(kept, diff)
+    head = HeadSource(args.checkout) if args.checkout else None
+    anchored, file_level, unanchored = split_findings(kept, diff, head)
 
     args.anchored.write_text(json.dumps(anchored, indent=2) + "\n")
     args.file_level.write_text(json.dumps(file_level, indent=2) + "\n")
@@ -369,6 +424,7 @@ def main() -> int:
     p_split = sub.add_parser("split", help="route findings to inline, file-level, or the body")
     p_split.add_argument("payload", type=Path, help="path to extract_json.py output")
     p_split.add_argument("diff", type=Path, help="path to gh pr diff output")
+    p_split.add_argument("--checkout", type=Path)
     p_split.add_argument("--anchored", type=Path, required=True)
     p_split.add_argument("--file-level", type=Path, required=True, dest="file_level")
     p_split.add_argument("--unanchored", type=Path, required=True)

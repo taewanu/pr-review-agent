@@ -293,7 +293,7 @@ def test_rename_and_removed_rows_use_the_old_path_and_line():
 
 def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_source(tmp_path):
     source = tmp_path / "head.py"
-    source.write_text("".join(f"committed_{line}\n" for line in range(1, 15)))
+    source.write_text("".join(f"committed_{line}\n" for line in (*range(1, 14), 7)))
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "add", "head.py"], cwd=tmp_path, check=True)
     subprocess.run(
@@ -311,7 +311,9 @@ def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_
         check=True,
     )
     source.write_text("uncommitted_content\n")
-    diff = verifier_prompt.Diff.parse(SAMPLE_PATCH)
+    diff = verifier_prompt.Diff.parse(
+        "--- a/head.py\n+++ b/head.py\n@@ -14 +14 @@\n-old\n+committed_7\n"
+    )
     author = {
         "comments": [
             _finding("intent", path="head.py", line=7, quote="committed_7"),
@@ -323,6 +325,7 @@ def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_
     [(finder, batch)] = verifier_prompt.partition_batches(author)
     prompt = verifier_prompt.build_prompt(finder, batch, diff, head=head, intent_text=SAMPLE_INTENT)
     assert 'HEAD: "head.py"\n4│committed_4' in prompt
+    assert "14│+committed_7" not in prompt
     assert "10│committed_10" in prompt
     assert not any(s in prompt for s in ("3│committed_3", "11│committed_11", "uncommitted_content"))
     assert "No cited code or file metadata available for indices: 1, 2" in prompt
@@ -343,6 +346,10 @@ def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_
         author, decisions, diff=diff, intent_text=SAMPLE_INTENT, head=head
     )
     assert finalized["comments"] == author["comments"][:1]
+    finding = author["comments"][0]
+    assert not verifier_prompt.cited_changes(diff, finding, head)
+    anchor = _load("anchor_findings")
+    assert anchor.resolve_finding(finding, diff, head) == (anchor.FILE_LEVEL, finding)
 
 
 # --- End-to-end: merge -> verifier_prompt CLI -> apply_edits CLI -------------

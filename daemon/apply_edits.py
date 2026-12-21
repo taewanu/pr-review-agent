@@ -60,12 +60,14 @@ class ChangedPath(BaseModel):
     line: StrictInt | None = Field(default=None, gt=0)
     reason: str
 
-    def matches(self, diff: Diff, comment: dict) -> bool:
+    def matches(
+        self, diff: Diff, comment: dict, head: verifier_prompt.HeadSource | None = None
+    ) -> bool:
         return bool(self.reason.strip()) and (
             self.path,
             self.side,
             self.line,
-        ) in verifier_prompt.cited_changes(diff, comment)
+        ) in verifier_prompt.cited_changes(diff, comment, head)
 
 
 class EditDecision(BaseModel):
@@ -263,12 +265,12 @@ def apply_edits(
                 and bool(requirement)
                 and requirement in intent_claims
                 and (
-                    verifier_prompt.cited_range(diff, comment) is not None
+                    verifier_prompt.cited_range(diff, comment, head) is not None
                     or (head is not None and head.excerpt(comment) is not None)
                 )
             )
             if not has_intent_evidence and (
-                evidence is None or not evidence.matches(diff, comment)
+                evidence is None or not evidence.matches(diff, comment, head)
             ):
                 print(
                     f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr

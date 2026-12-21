@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -28,10 +27,9 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
-from anchor_findings import LINE_NUM_SEP, Diff  # noqa: E402
+from anchor_findings import CONTEXT_ROWS, LINE_NUM_SEP, Diff, HeadSource  # noqa: E402
 
 INTENT_FINDER = "intent"
-CONTEXT_ROWS = 3
 
 
 class Cite(NamedTuple):
@@ -40,53 +38,7 @@ class Cite(NamedTuple):
     stop: int
 
 
-class HeadSource:
-    def __init__(self, checkout: Path) -> None:
-        self.checkout = checkout
-        self.files: dict[str, list[str]] = {}
-
-    def excerpt(self, comment: dict) -> tuple[int, list[str]] | None:
-        path, line = comment.get("path", ""), comment.get("line")
-        end = comment.get("end_line")
-        end = line if end is None else end
-        if (
-            not path
-            or "\0" in path
-            or type(line) is not int
-            or type(end) is not int
-            or not 0 < line <= end
-        ):
-            return None
-        if path not in self.files:
-            result = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(self.checkout),
-                    "--no-replace-objects",
-                    "cat-file",
-                    "blob",
-                    f"HEAD:{path}",
-                ],
-                capture_output=True,
-            )
-            source = result.stdout
-            self.files[path] = (
-                source.decode("utf-8", errors="replace").removesuffix("\n").split("\n")
-                if result.returncode == 0 and source and b"\0" not in source
-                else []
-            )
-        rows = self.files[path]
-        if end > len(rows) or (comment.get("quote") or "").strip() not in {
-            "",
-            rows[line - 1].strip(),
-        }:
-            return None
-        start = max(0, line - 1 - CONTEXT_ROWS)
-        return start + 1, rows[start : end + CONTEXT_ROWS]
-
-
-def cited_range(diff: Diff, comment: dict) -> Cite | None:
+def cited_range(diff: Diff, comment: dict, head: HeadSource | None = None) -> Cite | None:
     path, line = comment.get("path"), comment.get("line")
     end = comment.get("end_line")
     end = line if end is None else end
@@ -95,6 +47,8 @@ def cited_range(diff: Diff, comment: dict) -> Cite | None:
     if quote := (comment.get("quote") or "").strip():
         matches = diff.match_quote(path, quote)
         if len(matches) == 1:
+            if line != matches[0] and head is not None and head.excerpt(comment) is not None:
+                return None
             end += matches[0] - line
             line = matches[0]
         elif line not in matches:
@@ -115,12 +69,14 @@ def cited_range(diff: Diff, comment: dict) -> Cite | None:
     return None
 
 
-def cited_changes(diff: Diff, comment: dict) -> set[tuple[str, str, int | None]]:
+def cited_changes(
+    diff: Diff, comment: dict, head: HeadSource | None = None
+) -> set[tuple[str, str, int | None]]:
     path = comment.get("path", "")
     changes: set[tuple[str, str, int | None]] = set()
     if path in diff.metadata:
         changes.add((path, "file", None))
-    if cite := cited_range(diff, comment):
+    if cite := cited_range(diff, comment, head):
         hunk = diff.snippet_hunks[path][cite.hunk]
         for row in hunk.rows[cite.start : cite.stop]:
             if row.raw.startswith("+") and hunk.new_path is not None:
@@ -150,7 +106,7 @@ def cited_snippets(diff: Diff, comments: list[dict], head: HeadSource | None = N
         has_metadata = path in diff.metadata
         if has_metadata:
             metadata.add(path)
-        if cite := cited_range(diff, comment):
+        if cite := cited_range(diff, comment, head):
             ranges.setdefault((path, cite.hunk), []).append((cite.start, cite.stop))
         elif head is not None and (excerpt := head.excerpt(comment)) is not None:
             start, rows = excerpt
