@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
-from anchor_findings import Diff  # noqa: E402
+from anchor_findings import INLINE, Diff, resolve_location  # noqa: E402
 
 INTENT_FINDER = "intent"
 
@@ -50,9 +50,16 @@ def intent_source_evidence(comment: dict, diff: Diff) -> dict:
         not isinstance(path, str)
         or type(line) is not int
         or (end_line is not None and type(end_line) is not int)
-        or not diff.is_anchored(path, line, end_line)
     ):
         return {}
+    if not diff.is_anchored(path, line, end_line):
+        quote = comment.get("quote")
+        if not isinstance(quote, str) or not quote.strip():
+            return {}
+        surface, resolved = resolve_location(comment, diff)
+        if surface != INLINE:
+            return {}
+        line, end_line = resolved["line"], resolved.get("end_line")
     for number, source in diff.lines.get(path, []):
         if number == line:
             evidence = {"path": path, "line": line, "source": source}

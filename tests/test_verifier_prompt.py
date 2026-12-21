@@ -123,6 +123,30 @@ def test_intent_batch_never_forwards_a_copied_or_paraphrased_claim(paraphrase):
     )
 
 
+@pytest.mark.parametrize("description_only", [False, True])
+def test_intent_evidence_reanchors_a_miscounted_line_without_exposing_the_quote(description_only):
+    comment = _finding(
+        "intent",
+        line=100,
+        end_line=100,
+        quote="query = f'SELECT * FROM users WHERE id = {uid}'",
+        description_only=description_only,
+    )
+    finder, batch = verifier_prompt.partition_batches({"comments": [comment]})[0]
+    prompt = verifier_prompt.build_prompt(finder, batch, PACK, DIFF)
+    candidates = json.loads(prompt.split("=== CANDIDATE FINDINGS ===\n", 1)[1].split("\n\n", 1)[0])
+    assert candidates["comments"] == [
+        {
+            "index": 0,
+            "finder": "intent",
+            "path": "src/db.py",
+            "line": 10,
+            "end_line": 10,
+            "source": "    query = f'SELECT * FROM users WHERE id = {uid}'",
+        }
+    ]
+
+
 def test_prompt_lists_voice_violations_for_the_batch_at_original_indices():
     author = {
         "summary": "The draft summary fails voice but is not a finding.",
