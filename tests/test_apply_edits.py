@@ -99,10 +99,11 @@ def test_merge_cannot_use_a_finding_from_another_finder():
         apply_edits.apply_edits(author, edits)
 
 
-def test_merge_preserves_description_routing_if_only_duplicate_was_marked():
+def test_blind_intent_decisions_do_not_inherit_description_routing_from_a_duplicate():
     author = _author("**Stale claim.**", "**Same stale claim.**", "**Unrelated bug.**")
     author["comments"][0].update(finder="intent", type="intent", description_only=True)
-    author["comments"][1].update(finder="intent", type="intent")
+    claim = "Expected behavior."
+    author["comments"][1].update(finder="intent", type="intent", intent_claim=claim)
     edits = apply_edits.EditorPayload.model_validate(
         {
             "summary": "Two findings stand.",
@@ -113,22 +114,25 @@ def test_merge_preserves_description_routing_if_only_duplicate_was_marked():
             ],
         }
     )
-    assert apply_edits.apply_edits(author, edits)["comments"] == [
-        {**author["comments"][1], "description_only": True},
+    assert apply_edits.apply_edits(author, edits, intent_text=claim)["comments"] == [
+        author["comments"][1],
         author["comments"][2],
     ]
 
 
-def test_description_classification_can_only_be_overridden_for_intent_findings():
+def test_blind_verifier_cannot_override_description_classification():
     author = _author("**Code needs changing.**", "**Other code needs changing.**")
-    author["comments"][0].update(finder="intent", type="intent", description_only=True)
+    claim = "Expected behavior."
+    author["comments"][0].update(
+        finder="intent", type="intent", description_only=True, intent_claim=claim
+    )
     decisions = [
         {"index": 0, "action": "keep", "description_only": False},
         {"index": 1, "action": "keep", "description_only": True},
     ]
     edits = apply_edits._parse_edits(_fence({"summary": "Two code fixes.", "decisions": decisions}))
-    assert apply_edits.apply_edits(author, edits)["comments"] == [
-        {**author["comments"][0], "description_only": False},
+    assert apply_edits.apply_edits(author, edits, intent_text=claim)["comments"] == [
+        author["comments"][0],
         author["comments"][1],
     ]
 
@@ -266,6 +270,7 @@ def test_multi_batch_merges_decisions_and_keeps_original_order():
                 "type": "intent",
                 "body": "**Intent A.** PR says parameterized queries.",
                 "finder": "intent",
+                "intent_claim": "Queries use bind parameters.",
             },
             {
                 "path": "a.py",
@@ -294,7 +299,9 @@ def test_multi_batch_merges_decisions_and_keeps_original_order():
             ],
         }
     )
-    final = apply_edits.apply_edits(author, [code_batch, intent_batch])
+    final = apply_edits.apply_edits(
+        author, [code_batch, intent_batch], intent_text="Queries use bind parameters."
+    )
     assert [(c["finder"], c["body"]) for c in final["comments"]] == [
         ("code", "**Code A.** SQL injection."),
         ("intent", "**Intent A.** PR says parameterized queries."),
@@ -512,7 +519,8 @@ def test_finalize_does_not_include_summary_from_batch_with_voice_drop(
     intent_action, expected_summary
 ):
     author = _author("**The check misses null.**", "**Missing fallback.**", "**Intent mismatch.**")
-    author["comments"][2]["finder"] = "intent"
+    claim = "Null inputs are handled."
+    author["comments"][2].update(finder="intent", intent_claim=claim)
     code_edits = _fence(
         {
             "summary": "Null bypasses validation.",
@@ -525,7 +533,7 @@ def test_finalize_does_not_include_summary_from_batch_with_voice_drop(
             "decisions": [{"index": 2, "action": intent_action}],
         }
     )
-    final = apply_edits.finalize(author, [code_edits, intent_edits])
+    final = apply_edits.finalize(author, [code_edits, intent_edits], intent_text=claim)
     assert final["summary"] == expected_summary
     assert final["comments"] == author["comments"][1 : 3 if intent_action == "keep" else 2]
 
@@ -830,7 +838,7 @@ def test_cli_keeps_file_level_evidence_only_for_metadata_changes(tmp_path, diff,
     assert "editor-drop: finding 1 has no valid changed-path evidence" in result.stderr
 
 
-def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
+def test_cli_drops_intent_omissions_without_a_finder_claim_even_if_verifier_quotes_one(tmp_path):
     claim = "Authenticated users can export CSV."
     intent = tmp_path / "intent.txt"
     intent.write_text(f"## PR description\n\n{claim}\n")
@@ -848,8 +856,43 @@ def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
     )
     result = _run_main(tmp_path, author, edits, "--intent", str(intent))
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
-    assert result.stderr.count("has no valid changed-path evidence") == 2
+    assert json.loads(result.stdout) == {"summary": "", "comments": []}
+    assert result.stderr.count("has no valid intent evidence") == 2
+    assert result.stderr.count("has no valid changed-path evidence") == 1
+
+
+@pytest.mark.parametrize("finder", ["intent", None])
+def test_valid_verifier_evidence_does_not_replace_a_missing_intent_claim(tmp_path, finder):
+    intent = tmp_path / "intent.txt"
+    intent.write_text("Users can export CSV.\n")
+    author = _author("**CSV export is missing.**")
+    comment = author["comments"][0]
+    comment.update(type="intent", path="trigger.py", line=8)
+    if finder is not None:
+        comment["finder"] = finder
+    else:
+        del comment["finder"]
+    keep = _fence(
+        {
+            "summary": "CSV export is missing.",
+            "decisions": [
+                {
+                    "index": 0,
+                    "action": "keep",
+                    "changed_path": {
+                        "path": "trigger.py",
+                        "side": "new",
+                        "line": 8,
+                        "reason": "No export.",
+                    },
+                }
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, keep, "--intent", str(intent))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": []}
+    assert "has no valid intent evidence" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -910,12 +953,13 @@ def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path
 def test_author_only_paths_still_check_private_intent_claims(tmp_path, bypass_editor):
     intent = tmp_path / "intent.txt"
     intent.write_text("Users can export CSV.\n")
-    author = _author("**CSV export is missing.**", "**Invented mismatch.**")
+    author = _author("**CSV export is missing.**", "**Invented mismatch.**", "**No claim.**")
     for comment, claim in zip(
-        author["comments"], ["Users can export CSV.", "Invented promise."], strict=True
+        author["comments"][:2], ["Users can export CSV.", "Invented promise."], strict=True
     ):
         comment.update(finder="intent", type="intent", intent_claim=claim)
-    edits = _miscounting_edits(2) if bypass_editor else None
+    author["comments"][2].update(finder="intent", type="intent")
+    edits = _miscounting_edits(3) if bypass_editor else None
     result = _run_main(
         tmp_path, author, edits, "--intent", str(intent), "--on-editor-error", "post-author"
     )

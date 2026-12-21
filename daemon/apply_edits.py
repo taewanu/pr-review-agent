@@ -28,7 +28,6 @@ from typing import Literal
 from pydantic import (
     BaseModel,
     Field,
-    StrictBool,
     StrictInt,
     ValidationError,
     field_validator,
@@ -74,8 +73,6 @@ class EditDecision(BaseModel):
     body: str | None = None
     merge_indices: list[StrictInt] = Field(default_factory=list)
     changed_path: ChangedPath | None = None
-    missing_requirement: str | None = None
-    description_only: StrictBool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -88,15 +85,10 @@ class EditDecision(BaseModel):
             return {**value, "changed_path": {**path, "reason": reason}}
         return value
 
-    @field_validator("body", "missing_requirement", mode="before")
+    @field_validator("body", mode="before")
     @classmethod
     def ignore_non_string(cls, value: object) -> str | None:
         return value if isinstance(value, str) else None
-
-    @field_validator("description_only", mode="before")
-    @classmethod
-    def ignore_non_boolean(cls, value: object) -> bool | None:
-        return value if isinstance(value, bool) else None
 
     @field_validator("changed_path", mode="before")
     @classmethod
@@ -253,8 +245,8 @@ def apply_edits(
         if decision.action == "drop":
             dropped.append(i)
             continue
-        private_intent = _has_private_claim(comment)
-        if private_intent:
+        is_intent = verifier_prompt.finder_of(comment) == verifier_prompt.INTENT_FINDER
+        if is_intent:
             if not _matches_intent_claim(comment, intent_claims):
                 print(f"editor-drop: finding {i} has no valid intent evidence", file=sys.stderr)
                 gate_dropped.add(i)
@@ -265,15 +257,7 @@ def apply_edits(
                 continue
         if diff is not None:
             evidence = decision.changed_path
-            requirement = " ".join((decision.missing_requirement or "").split())
-            has_intent_evidence = (
-                comment.get("finder") == "intent"
-                and comment.get("type") == "intent"
-                and not private_intent
-                and bool(requirement)
-                and requirement in intent_claims
-            )
-            if not has_intent_evidence and (evidence is None or not evidence.matches(diff)):
+            if evidence is None or not evidence.matches(diff):
                 print(
                     f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
                 )
@@ -282,19 +266,10 @@ def apply_edits(
         checked = _voice_checked_comment(
             comment,
             i,
-            None if private_intent else decision.body,
+            None if is_intent else decision.body,
             merged=bool(decision.merge_indices),
         )
         if checked is not None:
-            if not private_intent and checked.get("finder") == checked.get("type") == "intent":
-                if decision.description_only is not None:
-                    checked = {**checked, "description_only": decision.description_only}
-                elif any(
-                    comments[duplicate].get("type") == "intent"
-                    and comments[duplicate].get("description_only") is True
-                    for duplicate in decision.merge_indices
-                ):
-                    checked = {**checked, "description_only": True}
             survivors.append(checked)
         else:
             gate_dropped.add(i)
@@ -322,14 +297,11 @@ def _check_summary(summary: str, *, check_fidelity: bool) -> None:
         print(f"voice-warning: posting despite {'; '.join(style)}", file=sys.stderr)
 
 
-def _has_private_claim(comment: dict) -> bool:
-    return (
-        verifier_prompt.finder_of(comment) == "intent" and comment.get("intent_claim") is not None
-    )
-
-
 def _matches_intent_claim(comment: dict, intent_claims: str) -> bool:
-    claim = " ".join((comment.get("intent_claim") or "").split())
+    provided = comment.get("intent_claim")
+    if not isinstance(provided, str):
+        return False
+    claim = " ".join(provided.split())
     return bool(claim) and claim in intent_claims
 
 
@@ -353,7 +325,8 @@ def finalize(
         survivors = [
             checked
             for i, comment in enumerate(comments)
-            if not _has_private_claim(comment) or _matches_intent_claim(comment, intent_claims)
+            if verifier_prompt.finder_of(comment) != verifier_prompt.INTENT_FINDER
+            or _matches_intent_claim(comment, intent_claims)
             if (checked := _voice_checked_comment(comment, i)) is not None
         ]
         summary = author["summary"] if len(survivors) == len(comments) else ""
