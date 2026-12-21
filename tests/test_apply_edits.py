@@ -878,6 +878,22 @@ def test_cli_rejects_a_keep_borrowing_evidence_from_another_candidate(tmp_path):
     assert "editor-drop: finding 1 has no valid changed-path evidence" in result.stderr
 
 
+def test_cli_accepts_changed_evidence_at_the_end_of_a_cross_hunk_citation(tmp_path):
+    author = _author("**Guard no longer prevents requests.**")
+    author["comments"][0].update(path="trigger.py", line=8, end_line=83)
+    edits = _fence(
+        {
+            "summary": "Guard no longer prevents requests.",
+            "decisions": [{"index": 0, "action": "keep", "changed_path": _changed_path(line=83)}],
+        }
+    )
+    patch = "--- a/trigger.py\n+++ b/trigger.py\n@@ -8 +8 @@\n-check()\n+prepare()\n"
+    patch += "@@ -83 +83 @@\n-return early()\n+run_request()\n"
+    result = _run_main(tmp_path, author, edits, diff_text=patch)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["comments"] == author["comments"]
+
+
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):
     author = _author("**A.** one", "**B.** two")
     result = _run_main(tmp_path, author, _miscounting_edits(2), "--on-editor-error", "post-author")

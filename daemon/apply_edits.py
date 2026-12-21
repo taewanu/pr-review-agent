@@ -265,7 +265,7 @@ def apply_edits(
                 and bool(requirement)
                 and requirement in intent_claims
                 and (
-                    verifier_prompt.cited_range(diff, comment, head) is not None
+                    verifier_prompt.cited_ranges(diff, comment, head)
                     or (head is not None and head.excerpt(comment) is not None)
                 )
             )

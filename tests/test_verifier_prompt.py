@@ -291,6 +291,24 @@ def test_rename_and_removed_rows_use_the_old_path_and_line():
     }
 
 
+def test_cross_hunk_citation_keeps_changed_evidence_from_both_hunks():
+    diff = verifier_prompt.Diff.parse(
+        SAMPLE_PATCH + "@@ -79 +83 @@\n-second_old\n+second_new\n"
+        "@@ -109 +113 @@\n-unrelated_old\n+unrelated_new\n"
+    )
+    finding = _finding(line=10, end_line=83, index=0)
+    excerpt = verifier_prompt.cited_snippets(diff, [finding])
+    assert SAMPLE_DIFF in excerpt
+    assert "79│-second_old\n83│+second_new" in excerpt
+    assert "unrelated" not in excerpt
+    assert verifier_prompt.cited_changes(diff, finding) == {
+        ("src/db.py", "old", 6),
+        ("src/db.py", "new", 10),
+        ("src/db.py", "old", 79),
+        ("src/db.py", "new", 83),
+    }
+
+
 def test_head_excerpt_for_intent_citations_outside_the_diff_uses_only_committed_source(tmp_path):
     source = tmp_path / "head.py"
     source.write_text("".join(f"committed_{line}\n" for line in (*range(1, 14), 7)))
