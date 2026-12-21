@@ -229,25 +229,33 @@ def _run_review(
                             "confidence": 95,
                             "verification_gap": "Checked the supplied claims against HEAD.",
                             "body": body,
+                            "intent_claim": claim,
+                            "code_assertion": assertion,
                             **classification,
                         }
-                        for line, quote, body, classification in [
+                        for line, quote, body, claim, assertion, classification in [
                             (
                                 42,
                                 "landing_hold()",
                                 "**Hold only arms on landing.** Correct the PR description.",
+                                "Hold arms on all releases.",
+                                "Hold arms on landing.",
                                 {"description_only": True},
                             ),
                             (
                                 43,
                                 "pen_owner()",
                                 "**Pen ownership is already isolated.** Update the PR description.",
-                                {},
+                                "Pen isolation is unfixed.",
+                                "Pen ownership is isolated.",
+                                {"description_only": True},
                             ),
                             (
                                 44,
                                 "pick_last()",
                                 "**Picking reuses a stale target.** Pick the current target.",
+                                "Always pick the current target.",
+                                "Picking can reuse a stale target.",
                                 {"description_only": False},
                             ),
                         ]
@@ -269,7 +277,6 @@ def _run_review(
                                 "line": 42 + index,
                                 "reason": "HEAD behavior contradicts the cited PR claim here.",
                             },
-                            **({"description_only": True} if index == 1 else {}),
                         }
                         for index in range(3)
                     ],
@@ -312,6 +319,7 @@ REVIEW_MODEL=test SKIP_EDITOR=0
 CODE_FINDER_MODELS=1
 CODE_FINDER_COUNCIL_MODELS=
 GUIDANCE_BASENAME=""
+CONTEXT_BASENAME=".pr-review-context.txt"
 INTENT_DIR="" INTENT_FILE=""
 LENS_LABELS=(code)
 LENS_RAW_FILES=("$SCRATCH/code.raw")

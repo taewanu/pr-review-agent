@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""Build per-Finder-type Verifier prompts from the merged candidate payload (#353).
-
-Each Finder type (`code`, `intent`, `security`, ...) is verified in its own
-fresh Verifier batch so that:
-- The PR description (`=== WHAT THE CHANGE SAYS IT DOES ===`) reaches the
-  Verifier ONLY when checking `intent` findings, never for `code` or other
-  Finders.
-- Duplicates within one Finder type arrive together so the Verifier keeps one
-  and drops the rest, while findings from different Finder types are judged
-  separately.
-
-Each finding retains its original 0-based `index` from the merged author file
-so `apply_edits.py` can reassemble decisions from all batches in one pass.
-"""
+"""Build separate, code-only Verifier prompts for each Finder type."""
 
 from __future__ import annotations
 
@@ -26,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import index_findings  # noqa: E402
 import voice  # noqa: E402
-from anchor_findings import numbered_diff  # noqa: E402
+from anchor_findings import Diff  # noqa: E402
 
 INTENT_FINDER = "intent"
 
@@ -54,37 +41,78 @@ def partition_batches(author: dict) -> list[tuple[str, dict]]:
     groups: dict[str, list[dict]] = {}
     for comment in indexed.get("comments", []):
         groups.setdefault(finder_of(comment), []).append(comment)
-    summary = indexed.get("summary", "")
-    # Non-intent batches must not inherit PR-description claims through the summary.
-    return [
-        (finder, {"summary": summary if finder == INTENT_FINDER else "", "comments": group})
-        for finder, group in groups.items()
-    ]
+    return [(finder, {"summary": "", "comments": group}) for finder, group in groups.items()]
+
+
+def intent_source_evidence(comment: dict, diff: Diff) -> dict:
+    path, line, end_line = (comment.get(key) for key in ("path", "line", "end_line"))
+    if (
+        not isinstance(path, str)
+        or type(line) is not int
+        or (end_line is not None and type(end_line) is not int)
+        or not diff.is_anchored(path, line, end_line)
+    ):
+        return {}
+    for number, source in diff.lines.get(path, []):
+        if number == line:
+            evidence = {"path": path, "line": line, "source": source}
+            if end_line is not None:
+                evidence["end_line"] = end_line
+            return evidence
+    return {}
 
 
 def build_prompt(
     finder: str,
     batch_payload: dict,
-    numbered_diff: str,
-    *,
-    intent_text: str | None = None,
+    context_pack: str,
+    diff: Diff,
 ) -> str:
-    """Render one Verifier batch prompt.
-
-    `intent_text` (PR title, description, commit messages, linked issues) is
-    included ONLY when `finder == "intent"` and the text is non-empty. Every
-    other Finder type verifies strictly against the diff and the code at HEAD.
-    """
+    """Render one Verifier batch without the Finder summary or private intent fields."""
+    comments = batch_payload["comments"]
+    if finder == INTENT_FINDER:
+        candidates = [
+            {
+                "index": comment["index"],
+                "finder": INTENT_FINDER,
+                **intent_source_evidence(comment, diff),
+            }
+            for comment in comments
+        ]
+    else:
+        keys = (
+            "index",
+            "finder",
+            "type",
+            "path",
+            "line",
+            "end_line",
+            "body",
+            "quote",
+            "severity",
+            "confidence",
+            "verification_gap",
+        )
+        candidates = [{key: comment[key] for key in keys if key in comment} for comment in comments]
+    candidate_payload = json.dumps({"summary": "", "comments": candidates}, indent=2)
     parts = [
         (
             "Verify these candidate findings and emit your keep/drop decisions "
             "JSON per your instructions."
         ),
-        f"=== CANDIDATE FINDINGS ===\n{json.dumps(batch_payload, indent=2)}",
+        f"Read the shared review context pack at: {context_pack}. "
+        "Use it first; open specific source files only to resolve a material gap.",
+        f"=== CANDIDATE FINDINGS ===\n{candidate_payload}",
     ]
+    if finder == INTENT_FINDER:
+        parts.append(
+            "Verify only what the validated source location and code show. Drop candidates "
+            "without a location or without a concrete change to cite; do not infer a requirement."
+        )
     violations = [
         violation
-        for comment in batch_payload["comments"]
+        for comment in candidates
+        if "body" in comment
         for violation in voice.check_artifact(
             voice.INLINE_COMMENT,
             comment.get("body", ""),
@@ -93,25 +121,22 @@ def build_prompt(
     ]
     if violations:
         parts.append("=== INLINE COMMENT VOICE VIOLATIONS ===\n" + "\n".join(violations))
-    parts.append(f"=== DIFF (line-numbered) ===\n{numbered_diff}")
-    if finder == INTENT_FINDER and intent_text and intent_text.strip():
-        parts.append(f"=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===\n{intent_text}")
     return "\n\n".join(parts) + "\n"
 
 
 def write_batch_prompts(
     author: dict,
-    numbered_diff: str,
+    context_pack: str,
     out_dir: Path,
+    diff: Diff,
     *,
     prefix: str = ".pr-review-verifier-prompt",
-    intent_text: str | None = None,
 ) -> list[tuple[str, Path]]:
     written: list[tuple[str, Path]] = []
     for i, (finder, batch_payload) in enumerate(partition_batches(author)):
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", finder).strip("-") or "batch"
         path = out_dir / f"{prefix}-{i}-{safe}.txt"
-        path.write_text(build_prompt(finder, batch_payload, numbered_diff, intent_text=intent_text))
+        path.write_text(build_prompt(finder, batch_payload, context_pack, diff))
         written.append((finder, path))
     return written
 
@@ -119,12 +144,9 @@ def write_batch_prompts(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, type=Path, help="merged author payload JSON")
-    parser.add_argument("--diff", required=True, type=Path, help="unified diff file")
+    parser.add_argument("--context-pack", required=True, help="path in the agent workspace")
     parser.add_argument(
-        "--intent",
-        type=Path,
-        default=None,
-        help="optional intent file (PR description / linked issues); used only for intent findings",
+        "--diff", required=True, type=Path, help="raw diff for validating locations"
     )
     parser.add_argument("--out-dir", required=True, type=Path, help="directory for prompt files")
     parser.add_argument(
@@ -135,15 +157,12 @@ def main() -> int:
     args = parser.parse_args()
 
     author = json.loads(args.author.read_text())
-    numbered = numbered_diff(args.diff.read_text(), include_removed=True)
-    intent_text: str | None = None
-    if args.intent is not None and args.intent.is_file():
-        raw_intent = args.intent.read_text()
-        if raw_intent.strip():
-            intent_text = raw_intent
-
     for finder, path in write_batch_prompts(
-        author, numbered, args.out_dir, prefix=args.prefix, intent_text=intent_text
+        author,
+        args.context_pack,
+        args.out_dir,
+        Diff.parse(args.diff.read_text()),
+        prefix=args.prefix,
     ):
         print(f"{finder}\t{path}")
     return 0

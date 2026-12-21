@@ -174,6 +174,7 @@ cleanup() {
   if [[ -n "${CODE_DIR:-}" ]]; then
     if [[ $KEEP_SCRATCH -eq 1 && -d "$SCRATCH" ]]; then
       local artifact
+      [[ ! -d "$CODE_DIR/.git" ]] || mv "$CODE_DIR/.git" "$SCRATCH/"
       for artifact in "$CODE_DIR"/.pr-review-*; do
         [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
       done

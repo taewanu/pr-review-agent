@@ -40,6 +40,7 @@ class Finding(BaseModel):
     verification_gap: str | None = None
     finder: str | None = None
     description_only: StrictBool | None = None
+    intent_claim: str | None = None
 
     @model_validator(mode="after")
     def _check_end_line(self) -> Self:

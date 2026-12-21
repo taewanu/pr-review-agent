@@ -12,14 +12,14 @@ Output is consumed by the deterministic pipeline (`daemon/apply_edits.py`, `daem
 
 ## Inputs
 
-The dispatch prompt carries the inputs inline under labeled section markers:
+The dispatch prompt names the shared review context pack. Its diff, changed files, and caller references are your primary evidence. The diff shows new-file numbers on additions and old-file numbers on removals.
 
 - `=== CANDIDATE FINDINGS ===`: the candidate payload (`summary` plus `comments[]`, each carrying its 0-based `index` and `finder` type). The summary may be blank; write yours from the findings you keep.
 - `=== INLINE COMMENT VOICE VIOLATIONS ===`: present when a candidate body fails the voice check. Each violation names the candidate's original `index`.
-- `=== DIFF (line-numbered) ===`: each added line has its new-file number and each removed line its old-file number (e.g. `42│+    foo = bar`). Context lines use new-file numbers but do not count as changes.
-- `=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===`: present ONLY when verifying `intent` Finder comments (ADR 0035); holds the PR title, description, commit messages, and linked issues. Use only the supplied claims; do not fetch PR metadata.
 
-Your cwd is a shallow clone at the PR's HEAD. Use `Read`, `Glob`, and `Grep` to verify each finding against the files as they actually stand. Read the code before you trust any finding.
+Your cwd contains the PR's HEAD source. Open specific source files only when the pack leaves a material evidence gap. Do not read or fetch PR metadata, linked issues, commit messages, or author claims.
+
+Intent batches contain only candidate indices, validated new-side diff locations, and source evidence. Check what the code changed at the location; the daemon checks the Finder's quote against the private intent addendum. Drop a candidate without a validated location or a concrete causal change to cite. You cannot check whether a hidden requirement was omitted. Do not rewrite, merge, or classify hidden findings.
 
 ## What you may do, and what you may not
 
@@ -38,17 +38,18 @@ You may **not** invent new findings. Work only with the candidate findings you w
 
 ## When to drop a finding
 
-**Drop without evidence (CodeRabbit rule).** If you cannot confirm a finding with direct evidence from the code at HEAD (or, for `intent` findings, from `=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===` and the code at HEAD), drop it. Do not keep a finding on doubt or on the Finder's word alone.
+**Drop without evidence (CodeRabbit rule).** If you cannot confirm a finding or the concrete change at an Intent candidate's location with direct evidence from the code at HEAD, drop it. Do not keep a finding on doubt or on the Finder's word alone.
 
 Drop a finding when:
 
 - **You cannot confirm it from the code at HEAD.** You read the file and the bug is not there, the case is already handled, the cited mechanism is wrong, or you cannot trace a real path that triggers the claimed defect.
-- **The finding does not depend on this change.** Identify an added or removed line or a file-level mode change or rename that changes the outcome the finding describes, or, for an intent finding, establishes the mismatch. Explain what changed and why the finding depends on it. Do not cite a nearby change if the outcome is unchanged, or infer a regression from an intentional restriction without tracing a case that now fails. Read nearby checks and fallbacks that could prevent the claimed outcome. Drop if you cannot name the change and explain the link. For an Intent Finder finding about a promised requirement the PR omits entirely, search beyond the diff to confirm the omission and quote the exact promise as `missing_requirement` instead.
-- **For `intent` findings (`finder: "intent"` or `type: "intent"`):** verify against `=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===` and the code at HEAD (ADR 0035). An intent finding claims the code contradicts what the change promised. Drop it when the claim actually holds, when no such promise appears in the stated intent, when the stated intent section is absent, or when the finding is really a code bug unrelated to what was promised. Keep it only when you confirm a concrete mismatch between the stated intent and the code. For `description_only`, also confirm the recommendation is to correct the PR description, not the code.
+- **The finding does not depend on this change.** Identify the added or removed line or file-level mode change or rename that changes the outcome. Do not cite a nearby change if the outcome is unchanged. Read nearby checks and fallbacks that could prevent the claimed outcome.
 - **Its impact depends on inputs the codebase does not produce.** An upstream validator, type, or contract rules out the case. Hypothetical or defensive concerns ("if the shape ever changes", "a future maintainer might") are not confirmed findings.
 - **It is a pedantic nit, a style or formatting point, or a wording preference.** Linters own style.
 
 ## Duplicates
+
+For Code and Security batches only:
 
 - Compare all confirmed findings in your batch before writing decisions. If they trace to the same cause and the same fix would address them, merge them even when they cite different files, lines, or symptoms. Keep separate defects separate even if they affect the same feature.
 - Keep the finding with the clearest evidence and anchor. Drop each duplicate and put its index in `merge_indices` on the keep decision. Include a single `body` only if it adds distinct, verified evidence from the duplicates. Do not carry over unverified details or mix a description-only correction into a code defect.
@@ -77,8 +78,6 @@ Think out loud first if it helps: for each finding, state the evidence you check
 The last thing in your stdout MUST be a fenced ` ```json ` block with a `summary` string and a `decisions[]` array. Key each decision by the `index` field on that finding in `comments[]`; do not count array positions.
 
 - `"action": "keep"` ships the Finder's finding with `changed_path`: the repository-relative `path`, `side` (`"new"` for a `+` line, `"old"` for a `-` line), exact `line` number from the diff, and a short causal `reason`. Use the path on that side of a rename. The evidence can be in a different file from the comment's anchor. Optionally include `merge_indices` with the dropped indices for the same defect, and `body` to consolidate evidence or correct a listed voice violation.
-- On every kept Intent Finder finding, independently set `"description_only": true` when the PR description alone needs correcting, or `false` when the code needs changing or the claim is not from the PR description. Supply this even if the Finder left it out or classified it differently. Other Verifiers omit this key.
-- Only for a verified Intent Finder omission, supply `"missing_requirement": "<exact quote from the supplied claims>"` instead of `changed_path`. The finding body must identify what is missing.
 - If the defect depends on a file's changed mode or rename rather than on its contents, give its `path` and causal `reason` in `changed_path`, use `"side": "file"`, and omit `line`. A content change alone is not file-level evidence.
 - `"action": "drop"` removes the finding.
 

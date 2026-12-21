@@ -1,8 +1,7 @@
 """Tests for daemon/verifier_prompt.py and the Verifier batching pipeline (#353).
 
 Covers the acceptance criteria for #353:
-- PR description reaches the Verifier ONLY for Intent finder comments (never for
-  Code or Security findings, even when an intent file exists on the same PR).
+- Neither PR metadata nor Intent Finder claim text reaches a Verifier.
 - Duplicates within one Finder type arrive in the same batch and collapse to one
   when the Verifier keeps one and drops the rest.
 - The same issue from two Finder types lands in separate batches so each Finder
@@ -15,6 +14,8 @@ import importlib.util
 import json
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DAEMON = REPO_ROOT / "daemon"
@@ -34,6 +35,12 @@ merge_findings = _load("merge_findings")
 apply_edits = _load("apply_edits")
 
 SAMPLE_DIFF = "10│+    query = f'SELECT * FROM users WHERE id = {uid}'\n"
+RAW_DIFF = (
+    "--- a/src/db.py\n+++ b/src/db.py\n@@ -6 +10 @@\n"
+    "-    query = bound_sql(uid)\n" + SAMPLE_DIFF.split("│", 1)[1]
+)
+DIFF = verifier_prompt.Diff.parse(RAW_DIFF)
+PACK = ".pr-review-context.txt"
 SAMPLE_INTENT = (
     "# PR Title: Use parameterized queries\n\n## Description\nSwitches all SQL to bound params.\n"
 )
@@ -67,7 +74,7 @@ def test_pr_description_is_omitted_for_code_findings():
     assert len(batches) == 1
     finder, payload = batches[0]
     assert payload["summary"] == ""
-    prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
+    prompt = verifier_prompt.build_prompt(finder, payload, PACK, DIFF)
     assert "WHAT THE CHANGE SAYS IT DOES" not in prompt
     assert "Use parameterized queries" not in prompt
     assert "Switches all SQL to bound params." not in prompt
@@ -77,53 +84,88 @@ def test_pr_description_is_omitted_for_code_findings():
 def test_pr_description_is_omitted_for_security_findings():
     author = {"summary": "s", "comments": [_finding("security")]}
     finder, payload = verifier_prompt.partition_batches(author)[0]
-    prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
+    prompt = verifier_prompt.build_prompt(finder, payload, PACK, DIFF)
     assert "WHAT THE CHANGE SAYS IT DOES" not in prompt
     assert "Switches all SQL to bound params." not in prompt
 
 
-def test_pr_description_is_included_for_intent_findings():
-    author = {"summary": "s", "comments": [_finding("intent")]}
+@pytest.mark.parametrize("paraphrase", [False, True])
+def test_intent_batch_never_forwards_a_copied_or_paraphrased_claim(paraphrase):
+    claim = "Our payment rollout guarantees a refund in seven days."
+    assertion = (
+        "The author promised customers a refund within one week, but refund() never runs."
+        if paraphrase
+        else claim
+    )
+    author = {
+        "summary": "s",
+        "comments": [
+            _finding(
+                "intent",
+                intent_claim=claim,
+                code_assertion=assertion,
+            ),
+            _finding("intent", path=assertion, end_line=999, body=assertion),
+        ],
+    }
     finder, payload = verifier_prompt.partition_batches(author)[0]
-    prompt = verifier_prompt.build_prompt(finder, payload, SAMPLE_DIFF, intent_text=SAMPLE_INTENT)
-    assert "=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===" in prompt
-    assert "Switches all SQL to bound params." in prompt
+    prompt = verifier_prompt.build_prompt(finder, payload, PACK, DIFF)
+    assert "WHAT THE CHANGE SAYS IT DOES" not in prompt
+    assert claim not in prompt
+    assert assertion not in prompt
+    candidates = json.loads(prompt.split("=== CANDIDATE FINDINGS ===\n", 1)[1].split("\n\n", 1)[0])
+    assert candidates["comments"][1] == {"index": 1, "finder": "intent"}
+    assert (
+        "code_assertion"
+        not in json.loads(prompt.split("=== CANDIDATE FINDINGS ===\n", 1)[1].split("\n\n", 1)[0])[
+            "comments"
+        ][0]
+    )
 
 
 def test_prompt_lists_voice_violations_for_the_batch_at_original_indices():
     author = {
         "summary": "The draft summary fails voice but is not a finding.",
         "comments": [
+            _finding("intent", body="**The first finding fails voice.**"),
             _finding("code", body="**The first finding fails voice.**"),
-            _finding("intent"),
-            _finding("intent", body="**The last finding fails voice.**"),
+            _finding("code"),
+            _finding("code", body="**The last finding fails voice.**"),
         ],
     }
     batches = dict(verifier_prompt.partition_batches(author))
-    prompt = verifier_prompt.build_prompt("intent", batches["intent"], SAMPLE_DIFF)
+    prompt = verifier_prompt.build_prompt("code", batches["code"], PACK, DIFF)
     section = prompt.split("=== INLINE COMMENT VOICE VIOLATIONS ===\n")[1].split("\n\n===")[0]
-    assert section == "comments[2].body opens with forbidden prefix 'The'"
+    assert section.splitlines() == [
+        "comments[1].body opens with forbidden prefix 'The'",
+        "comments[3].body opens with forbidden prefix 'The'",
+    ]
 
 
-def test_mixed_pr_sends_pr_description_only_to_intent_batch(tmp_path):
-    # A PR with both Code and Intent findings: the Code Verifier batch must not
-    # see the PR description, while the Intent Verifier batch receives it.
+def test_mixed_pr_sends_only_code_evidence_to_verifier_batches(tmp_path):
+    private_markers = ["private-title", "private-description", "private-issue", "private-commit"]
     author = {
-        "summary": "s",
+        "summary": " ".join(private_markers),
         "comments": [
             _finding("code", body="**SQL injection.** Raw f-string query."),
-            _finding("intent", body="**Description mismatch.** PR claims bound params."),
+            _finding("security"),
+            _finding(
+                "intent",
+                body=" ".join(private_markers),
+                quote="private-commit",
+                intent_claim="private-description",
+                code_assertion="Raw f-string query.",
+            ),
         ],
     }
-    written = verifier_prompt.write_batch_prompts(
-        author, SAMPLE_DIFF, tmp_path, intent_text=SAMPLE_INTENT
-    )
+    written = verifier_prompt.write_batch_prompts(author, PACK, tmp_path, DIFF)
     by_finder = {finder: path.read_text() for finder, path in written}
-    assert set(by_finder) == {"code", "intent"}
-    assert "WHAT THE CHANGE SAYS IT DOES" not in by_finder["code"]
-    assert "Switches all SQL to bound params." not in by_finder["code"]
-    assert "=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===" in by_finder["intent"]
-    assert "Switches all SQL to bound params." in by_finder["intent"]
+    assert set(by_finder) == {"code", "security", "intent"}
+    for prompt in by_finder.values():
+        assert PACK in prompt
+        assert all(marker not in prompt for marker in private_markers)
+    assert "query = f'SELECT * FROM users WHERE id = {uid}'" in by_finder["intent"]
+    assert "Raw f-string query." not in by_finder["intent"]
 
 
 # --- Finder-type batching and duplicate handling -----------------------------
@@ -170,14 +212,10 @@ def test_legacy_finding_without_finder_falls_back_by_type():
     }
     batches = dict(verifier_prompt.partition_batches(author))
     assert set(batches) == {"default", "intent"}
-    default_prompt = verifier_prompt.build_prompt(
-        "default", batches["default"], SAMPLE_DIFF, intent_text=SAMPLE_INTENT
-    )
-    intent_prompt = verifier_prompt.build_prompt(
-        "intent", batches["intent"], SAMPLE_DIFF, intent_text=SAMPLE_INTENT
-    )
+    default_prompt = verifier_prompt.build_prompt("default", batches["default"], PACK, DIFF)
+    intent_prompt = verifier_prompt.build_prompt("intent", batches["intent"], PACK, DIFF)
     assert "WHAT THE CHANGE SAYS IT DOES" not in default_prompt
-    assert "WHAT THE CHANGE SAYS IT DOES" in intent_prompt
+    assert "WHAT THE CHANGE SAYS IT DOES" not in intent_prompt
 
 
 # --- End-to-end: merge -> verifier_prompt CLI -> apply_edits CLI -------------
@@ -210,7 +248,11 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
             "summary": "Intent mismatch.",
             "comments": [
                 _finding(
-                    None, type="intent", body="**Description mismatch.** Bound params missing."
+                    None,
+                    type="intent",
+                    body="**Description mismatch.** Bound params missing.",
+                    code_assertion="The query is interpolated.",
+                    intent_claim="Switches all SQL to bound params.",
                 )
             ],
         }
@@ -226,10 +268,7 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
     diff_file = tmp_path / ".pr-review-diff.txt"
     intent_file = tmp_path / ".pr-review-intent.md"
     author_file.write_text(merged.model_dump_json())
-    diff_file.write_text(
-        "--- a/src/db.py\n+++ b/src/db.py\n@@ -6 +10 @@\n"
-        "-    query = bound_sql(uid)\n" + SAMPLE_DIFF.split("│", 1)[1]
-    )
+    diff_file.write_text(RAW_DIFF)
     intent_file.write_text(SAMPLE_INTENT)
 
     prompt_run = subprocess.run(
@@ -238,10 +277,10 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
             str(DAEMON / "verifier_prompt.py"),
             "--author",
             str(author_file),
+            "--context-pack",
+            PACK,
             "--diff",
             str(diff_file),
-            "--intent",
-            str(intent_file),
             "--out-dir",
             str(tmp_path),
         ],
@@ -252,15 +291,13 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
     batch_rows = [line.split("\t") for line in prompt_run.stdout.strip().splitlines()]
     assert [r[0] for r in batch_rows] == ["code", "security", "intent"]
 
-    # PR description reaches ONLY the intent prompt.
     for finder, prompt_path in batch_rows:
         text = Path(prompt_path).read_text()
-        assert "6│-    query = bound_sql(uid)" in text
-        assert SAMPLE_DIFF in text
+        assert PACK in text
+        assert "Switches all SQL to bound params." not in text
         if finder == "intent":
-            assert "Switches all SQL to bound params." in text
-        else:
-            assert "Switches all SQL to bound params." not in text
+            assert "query = f'SELECT * FROM users WHERE id = {uid}'" in text
+            assert "The query is interpolated." not in text
 
     # Simulated Verifier outputs:
     # - code batch collapses duplicate (keeps 0, drops 1)
@@ -311,6 +348,8 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
             str(author_file),
             "--diff",
             str(diff_file),
+            "--intent",
+            str(intent_file),
             "--edits",
             str(code_edit),
             "--edits",
@@ -329,3 +368,4 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
         ("security", "**SQL injection.** OWASP A03."),
         ("intent", "**Description mismatch.** Bound params missing."),
     ]
+    assert all("code_assertion" not in c and "intent_claim" not in c for c in final["comments"])

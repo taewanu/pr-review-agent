@@ -234,12 +234,23 @@ def apply_edits(
         if decision.action == "drop":
             dropped.append(i)
             continue
+        private_intent = _has_private_claim(comment)
+        if private_intent:
+            if not _matches_intent_claim(comment, intent_claims):
+                print(f"editor-drop: finding {i} has no valid intent evidence", file=sys.stderr)
+                gate_dropped.add(i)
+                continue
+            if diff is not None and not verifier_prompt.intent_source_evidence(comment, diff):
+                print(f"editor-drop: finding {i} has no validated source location", file=sys.stderr)
+                gate_dropped.add(i)
+                continue
         if diff is not None:
             evidence = decision.changed_path
             requirement = " ".join((decision.missing_requirement or "").split())
             has_intent_evidence = (
                 comment.get("finder") == "intent"
                 and comment.get("type") == "intent"
+                and not private_intent
                 and bool(requirement)
                 and requirement in intent_claims
             )
@@ -250,10 +261,13 @@ def apply_edits(
                 gate_dropped.add(i)
                 continue
         checked = _voice_checked_comment(
-            comment, i, decision.body, merged=bool(decision.merge_indices)
+            comment,
+            i,
+            None if private_intent else decision.body,
+            merged=bool(decision.merge_indices),
         )
         if checked is not None:
-            if checked.get("finder") == "intent" and checked.get("type") == "intent":
+            if not private_intent and checked.get("finder") == checked.get("type") == "intent":
                 if decision.description_only is not None:
                     checked = {**checked, "description_only": decision.description_only}
                 elif any(
@@ -289,6 +303,17 @@ def _check_summary(summary: str, *, check_fidelity: bool) -> None:
         print(f"voice-warning: posting despite {'; '.join(style)}", file=sys.stderr)
 
 
+def _has_private_claim(comment: dict) -> bool:
+    return (
+        verifier_prompt.finder_of(comment) == "intent" and comment.get("intent_claim") is not None
+    )
+
+
+def _matches_intent_claim(comment: dict, intent_claims: str) -> bool:
+    claim = " ".join((comment.get("intent_claim") or "").split())
+    return bool(claim) and claim in intent_claims
+
+
 def finalize(
     author: dict,
     edits_raw: str | list[str] | None,
@@ -305,9 +330,11 @@ def finalize(
     """
     if edits_raw is None or edits_raw == []:
         comments = author.get("comments", [])
+        intent_claims = " ".join(intent_text.split())
         survivors = [
             checked
             for i, comment in enumerate(comments)
+            if not _has_private_claim(comment) or _matches_intent_claim(comment, intent_claims)
             if (checked := _voice_checked_comment(comment, i)) is not None
         ]
         summary = author["summary"] if len(survivors) == len(comments) else ""
@@ -363,7 +390,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, help="path to the author payload JSON")
     parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
-    parser.add_argument("--intent", type=Path, help="claims used to check missing requirements")
+    parser.add_argument("--intent", type=Path, help="private claims used to check Intent findings")
     parser.add_argument(
         "--edits",
         action="append",
@@ -396,7 +423,7 @@ def main() -> int:
     author = json.loads(Path(args.author).read_text())
     edits_raw = [Path(p).read_text() for p in args.edits] if args.edits else None
     diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
-    intent_text = args.intent.read_text() if edits_raw and args.intent else ""
+    intent_text = args.intent.read_text() if args.intent else ""
 
     def emit(payload: dict) -> int:
         truncated = args.truncated_count
@@ -405,6 +432,9 @@ def main() -> int:
             truncated += merge_findings.truncate_to_cap(candidates)
             payload = candidates.model_dump()
         payload = append_truncation_note(payload, truncated)
+        for comment in payload["comments"]:
+            comment.pop("code_assertion", None)
+            comment.pop("intent_claim", None)
         print(json.dumps(payload))
         return 0
 
@@ -415,7 +445,7 @@ def main() -> int:
         if args.on_editor_error == "post-author" and edits_raw is not None:
             print(f"warning=editor-bypassed category={exc.category}", file=sys.stderr)
             print(f"apply_edits: {exc}", file=sys.stderr)
-            return emit(append_editor_bypass_note(finalize(author, None)))
+            return emit(append_editor_bypass_note(finalize(author, None, intent_text=intent_text)))
         print(f"category={exc.category}", file=sys.stderr)
         print(f"apply_edits: {exc}", file=sys.stderr)
         return 1

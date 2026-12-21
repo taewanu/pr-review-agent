@@ -32,7 +32,7 @@ log_info "head: ${HEAD_REPO}@${HEAD_REF} (${HEAD_OID:0:12})"
 if [[ -n "$AT_SHA" ]]; then
   HEAD_OID="$AT_SHA"
   log_info "pinned to ${AT_SHA:0:12} (--at-sha, dry-run)"
-  log_info "pin covers the code only: the PR description is read live, not as of ${AT_SHA:0:12}; if it was rewritten since, the intent lens and the editor read the newer text"
+  log_info "pin covers the code only: the Intent Finder reads the live PR description, not as of ${AT_SHA:0:12}"
 fi
 
 # A concurrently dispatched review can set the quota pause after polling starts.

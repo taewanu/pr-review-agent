@@ -32,8 +32,10 @@ fi
 log_degradation_warnings "$EXTRACT_ERR"
 TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 
-# Do not leak the PR description into non-Intent verification.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --truncated-count "$TRUNCATED_COUNT")
+if [[ -s "$INTENT_FILE" ]]; then
+  EDIT_ARGS+=(--intent "$INTENT_FILE")
+fi
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   EDIT_ARGS+=(--cap-findings)
 fi
@@ -44,14 +46,11 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   VERIFIER_BATCHES_FILE="$INTENT_DIR/.pr-review-verifier-batches.tsv"
   verifier_prompt_args=(
     --author "$AUTHOR_FILE"
+    --context-pack "$CONTEXT_BASENAME"
     --diff "$DIFF_FILE"
     --out-dir "$INTENT_DIR"
     --prefix ".pr-review-verifier-prompt"
   )
-  if [[ -s "$INTENT_FILE" ]]; then
-    verifier_prompt_args+=(--intent "$INTENT_FILE")
-    EDIT_ARGS+=(--intent "$INTENT_FILE")
-  fi
   python3 "$SCRIPT_DIR/verifier_prompt.py" "${verifier_prompt_args[@]}" >"$VERIFIER_BATCHES_FILE"
   EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"
   batch_idx=0

@@ -829,6 +829,49 @@ def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
     assert result.stderr.count("has no valid changed-path evidence") == 2
 
 
+@pytest.mark.parametrize(
+    ("claim", "path", "changed_path", "kept"),
+    [
+        ("Users can export CSV.", "trigger.py", True, True),
+        ("Users can export CSV.", "trigger.py", False, False),
+        ("Users can export CSV.", "invalid.py", True, False),
+        ("Invented promise.", "trigger.py", True, False),
+    ],
+)
+def test_private_intent_requires_validated_location_causal_change_and_quoted_claim(
+    tmp_path, claim, path, changed_path, kept
+):
+    intent = tmp_path / "intent.txt"
+    intent.write_text("## PR description\n\nUsers can export CSV.\n")
+    author = _author("**CSV export is missing.**")
+    author["comments"][0].update(
+        finder="intent", type="intent", intent_claim=claim, path=path, line=8
+    )
+    decision = {"index": 0, "action": "keep"}
+    if changed_path:
+        decision["changed_path"] = {
+            "path": "trigger.py",
+            "side": "new",
+            "line": 8,
+            "reason": "The added path does not support exports.",
+        }
+    else:
+        decision["missing_requirement"] = claim
+    edits = _fence(
+        {
+            "summary": "CSV export is missing.",
+            "decisions": [decision],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--intent", str(intent))
+    assert result.returncode == 0, result.stderr
+    comments = json.loads(result.stdout)["comments"]
+    assert bool(comments) is kept
+    if kept:
+        assert comments[0]["body"] == author["comments"][0]["body"]
+        assert "intent_claim" not in comments[0]
+
+
 def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path):
     author = _author("**A.** one", "**B.** two")
     result = _run_main(tmp_path, author, _miscounting_edits(2), "--on-editor-error", "post-author")
@@ -838,6 +881,25 @@ def test_post_author_fallback_posts_the_draft_when_the_editor_miscounts(tmp_path
     assert "editorial" in posted["summary"].lower()
     assert "warning=editor-bypassed category=edit-coverage" in result.stderr
     assert "edit-coverage" not in posted["summary"]
+
+
+@pytest.mark.parametrize("bypass_editor", [False, True])
+def test_author_only_paths_still_check_private_intent_claims(tmp_path, bypass_editor):
+    intent = tmp_path / "intent.txt"
+    intent.write_text("Users can export CSV.\n")
+    author = _author("**CSV export is missing.**", "**Invented mismatch.**")
+    for comment, claim in zip(
+        author["comments"], ["Users can export CSV.", "Invented promise."], strict=True
+    ):
+        comment.update(finder="intent", type="intent", intent_claim=claim)
+    edits = _miscounting_edits(2) if bypass_editor else None
+    result = _run_main(
+        tmp_path, author, edits, "--intent", str(intent), "--on-editor-error", "post-author"
+    )
+    assert result.returncode == 0, result.stderr
+    assert [c["body"] for c in json.loads(result.stdout)["comments"]] == [
+        "**CSV export is missing.**"
+    ]
 
 
 def test_discard_is_the_default_and_still_fails(tmp_path):

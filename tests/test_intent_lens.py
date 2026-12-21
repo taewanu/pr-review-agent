@@ -63,6 +63,10 @@ def _intent_setup_source(source: str) -> str:
     )
 
 
+def _pack_source(source: str) -> str:
+    return source[source.index("CONTEXT_BASENAME=") : source.index("# Post (or reuse)")]
+
+
 def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
     source = review_script_text(REVIEW_PR)
     intent = _intent_setup_source(source)
@@ -82,6 +86,9 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     NUMBERED_BASENAME=diff.txt
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
+    git -C "$SCRATCH" init -q
+    git -C "$SCRATCH" -c user.name=Tester -c user.email=test@example.com \
+      commit --allow-empty -m private-commit-message >/dev/null
     printf '%s\n' 'diff --git a/src/auth.py b/src/auth.py' >"$DIFF_FILE"
     INTENT_DIR=""
     INTENT_FILE=""
@@ -90,23 +97,27 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
     PRA_APP_ID=1
     PRA_INSTALLATION_ID=2
-    meta='{{"body":"private-pr-description","closingIssuesReferences":[
+    meta='{{"body":"private-pr-description","title":"private-pr-title",
+      "commits":[{{"oid":"1234567890","messageHeadline":"private-commit-message"}}],
+      "closingIssuesReferences":[
       {{"number":123,"repository":{{"name":"repo","owner":{{"login":"owner"}}}}}}
     ]}}'
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
     run_agent() {{
+      [[ ! -e .git && -f .pr-review-context.txt ]] || return 1
+      grep -qF .pr-review-context.txt "$3" || return 1
       case "$6" in
         review-agent-code)
           [[ "$4" == "$CODE_DIR/"* && "$3" == "$PWD/"* ]] || return 1
           [[ "$5:$REVIEW_MODEL" == code:first || "$5:$REVIEW_MODEL" == code-2:second ]] || return 1
-          if grep -rqE 'private-pr-description|private-linked-issue' .; then
+          if grep -rqE 'private-(pr-title|commit-message|pr-description|linked-issue)' .; then
             return 1
           fi
           printf '%s' "$5" >"$4"
           ;;
         review-agent-security)
           [[ "$5:$REVIEW_MODEL" == security:test && "$4" == "$CODE_DIR/"* ]] || return 1
-          if grep -rqE 'private-pr-description|private-linked-issue' .; then
+          if grep -rqE 'private-(pr-title|commit-message|pr-description|linked-issue)' .; then
             return 1
           fi
           printf '%s' "$5" >"$4"
@@ -116,11 +127,13 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
             return 1
           fi
           grep -q private-pr-description "$3" && grep -q private-linked-issue "$3" || return 1
+          grep -q private-pr-title "$3" && grep -q private-commit-message "$3" || return 1
           printf '%s' intent >"$4"
           ;;
       esac
     }}
     {intent}
+    {_pack_source(source)}
     {dispatch}
     [[ "$(<"$RAW_FILE")" == code && "$(<"${{LENS_RAW_FILES[1]}}")" == intent ]]
     [[ "$(<"$CODE_DIR/.pr-review-raw-security.txt")" == security ]]
@@ -136,7 +149,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     assert result.returncode == 0, result.stderr
 
 
-def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_path):
+def test_editor_never_receives_pr_claims_even_for_intent_findings(tmp_path):
     source = review_script_text(REVIEW_PR)
     intent = _intent_setup_source(source)
     dispatch = source[
@@ -152,10 +165,12 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     SCRATCH="$(make_clone_dir pr-review-test)"
     trap 'rm -rf "$(dirname "$SCRATCH")" "${{INTENT_DIR:-}}"' EXIT
     RAW_FILE="$SCRATCH/.pr-review-raw.txt"
+    CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
+    trap 'rm -rf "$(dirname "$SCRATCH")" "$CODE_DIR" "${{INTENT_DIR:-}}"' EXIT
     NUMBERED_BASENAME=diff.txt
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
-    touch "$DIFF_FILE"
+    printf '%s\n' '--- a/main.py' '+++ b/main.py' '@@ -1 +1 @@' '-old()' '+new()' >"$DIFF_FILE"
     GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
     REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
@@ -179,25 +194,24 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
           elif [[ "$?" -ne 1 ]]; then
             return 1
           fi
-          case "$finding_type" in
-            intent)
-              grep -qF 'WHAT THE CHANGE SAYS IT DOES' "$3" || return 1
-              grep -qF private-pr-description "$3" || return 1
-              ;;
-            *)
-              if grep -qF private-pr-description "$3"; then return 1; fi
-              ;;
-          esac
+          grep -qF .pr-review-context.txt "$3" || return 1
+          if grep -qF private-pr-description "$3"; then return 1; fi
+          if [[ "$finding_type" == intent ]]; then
+            grep -qF '"source": "new()"' "$3" || return 1
+          fi
           printf '%s' decisions >"$4"
           ;;
       esac
     }}
     {intent}
+    {_pack_source(source)}
     {dispatch}
     [[ -f "$SCRATCH/.pr-review-raw-intent.txt.cost" ]]
     for finding_type in bug intent; do
       jq -n --arg type "$finding_type" \
-        '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
+        '{{summary: "private-pr-description", comments: [{{type: $type, path: "main.py",
+          line: 1, intent_claim: "private-pr-description"}}]}}' \
+        >"$AUTHOR_FILE"
       {editor}
       [[ "$(<"$INTENT_DIR/.pr-review-edit-raw-0.txt")" == decisions ]]
     done
@@ -224,7 +238,7 @@ def _run_routing(
     """Run the actual dispatch block with the metadata and diff of a single PR."""
     scripts = tmp_path / "daemon"
     scripts.mkdir(parents=True)
-    for name in ("route_diff.py", "anchor_findings.py"):
+    for name in ("route_diff.py", "anchor_findings.py", "review_context.py"):
         (scripts / name).symlink_to(REPO_ROOT / "daemon" / name)
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(
@@ -413,8 +427,8 @@ def test_intent_file_carries_the_commit_messages_rung():
     )
 
 
-def test_editor_verifies_intent_findings_against_the_intent_file():
+def test_editor_verifies_source_evidence_without_access_to_intent_file():
     editor = (AGENTS / "review-agent-editor.md").read_text()
-    assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
-        "the Verifier's drop rule would delete every intent finding (ADR 0035)"
-    )
+    assert "validated new-side diff locations" in editor
+    assert "cannot check whether a hidden requirement was omitted" in editor
+    assert "WHAT THE CHANGE SAYS IT DOES" not in editor

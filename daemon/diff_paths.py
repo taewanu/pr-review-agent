@@ -187,7 +187,7 @@ def paths_in_diff(text: str) -> list[str]:
     return list(seen)
 
 
-def changed_files(text: str) -> list[str]:
+def changed_files(text: str, *, include_metadata: bool = False) -> list[str]:
     """One entry per file the diff touches, named as it is after the change.
 
     A rename is one file, listed under its new name; a deletion is one file,
@@ -195,11 +195,13 @@ def changed_files(text: str) -> list[str]:
     wants, and it is what GitHub's own file count agrees with.
     """
     files: dict[str, None] = {}
-    for block in _file_blocks(text):
+    for header, *block in _file_blocks(text):
         rename_to: str | None = None
         post: str | None = None
         pre: str | None = None
         for line in block:
+            if line.startswith("@@"):
+                break
             if line.startswith("rename to "):
                 rename_to = parse_rename_path(line)
             elif post is None:
@@ -207,6 +209,8 @@ def changed_files(text: str) -> list[str]:
             if pre is None:
                 pre = parse_diff_path(line, "a/")
         chosen = rename_to or post or pre
+        if chosen is None and include_metadata:
+            chosen = _same_name_header_path(header)
         if chosen is not None:
             files.setdefault(chosen, None)
     return list(files)

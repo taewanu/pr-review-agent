@@ -75,11 +75,12 @@ def test_only_applicable_base_guidance_reaches_each_finder(base_repo, tmp_path, 
     shell = f"""
 set -euo pipefail
 SCRIPT_DIR=$1 SCRATCH=$2 BASE_OID=$3 DIFF_FILE=$4 REVIEW_HARNESS=$5 INTENT_DIR=$6
+CODE_DIR="$INTENT_DIR"
 source "$SCRIPT_DIR/lib.sh"
 run_with_app_token() {{ shift 4; "$@"; }}
 run_role_agents() {{ printf '%s\n' "$REVIEW_HARNESS" >"$SCRATCH/harness"; }}
 BASE_OWNER=base BASE_REPO=repo PRA_APP_ID=1 PRA_INSTALLATION_ID=2
-NUMBERED_BASENAME=diff-numbered.txt INTENT_FILE="$INTENT_DIR/intent.md" REVIEW_AGENT_TIMEOUT=10
+INTENT_FILE="$INTENT_DIR/intent.md" REVIEW_AGENT_TIMEOUT=10
 CODE_FINDER_MODELS=2 REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
 LENS_LABELS=(code intent)
 LENS_RAW_FILES=("$SCRATCH/code.txt" "$SCRATCH/intent.txt")
