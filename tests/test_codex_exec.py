@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,40 @@ def test_bounded_risk_check_has_no_source_access():
     flags = codex_exec.bounded_options("state", "repo", "diff", "head", "risk-check")
     assert "shell_tool" in flags and "shell_snapshot" in flags
     assert "mcp_servers" not in str(flags)
+
+
+def test_caller_locations_requires_sidecar_role_and_explicit_audit_flag(tmp_path):
+    state = tmp_path / "budget.sqlite"
+    state.with_suffix(".callers").write_text("[]\n")
+    code = codex_exec.bounded_options(str(state), "repo", "diff", "head", "code")
+    intent = codex_exec.bounded_options(str(state), "repo", "diff", "head", "intent")
+
+    def enabled(flags):
+        return tomllib.loads(flags[-1])["mcp_servers"]["review"]["enabled_tools"]
+
+    assert "caller_locations" in enabled(code)
+    assert "caller_locations" not in enabled(intent)
+    verifier = codex_exec.bounded_options(str(state), "repo", "diff", "head", "verifier-code")
+    assert "mcp_servers" not in str(verifier)
+    in_repo = tmp_path / "repo"
+    in_repo.mkdir()
+    in_repo_state = in_repo / "budget.sqlite"
+    in_repo_state.with_suffix(".callers").write_text("[]\n")
+    assert "caller_locations" not in enabled(
+        codex_exec.bounded_options(str(in_repo_state), str(in_repo), "diff", "head", "code")
+    )
+
+    item = {
+        "type": "mcp_tool_call",
+        "server": "review",
+        "tool": "caller_locations",
+        "status": "completed",
+    }
+    assert not codex_exec.allowed_item(item, "code", True)
+    assert codex_exec.allowed_item(item, "code", True, caller_locations=True)
+    assert codex_exec.allowed_item(item, "code-2", True, caller_locations=True)
+    assert not codex_exec.allowed_item(item, "verifier-code", True, caller_locations=True)
+    assert not codex_exec.allowed_item(item, "intent", True, caller_locations=True)
 
 
 def test_only_bare_exec_events_can_wrap_bounded_mcp_calls(tmp_path):

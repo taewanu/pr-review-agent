@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from agent_isolation import github_cli_paths
+from caller_locations import caller_path, caller_role
 from stream_format import (
     ToolUsage,
     clone_roots,
@@ -208,14 +209,23 @@ def bounded_options(
         role,
     ]
     encoded = ",".join(map(_toml_string, args))
+    tools = list(REVIEW_TOOLS[patch_mode])
+    if caller_path(Path(state), Path(repo), role):
+        tools.append("caller_locations")
     config = (
         f"mcp_servers.review={{command={_toml_string(python)},args=[{encoded}],"
-        f"required=true,enabled_tools={json.dumps(REVIEW_TOOLS[patch_mode])}}}"
+        f"required=true,enabled_tools={json.dumps(tools)}}}"
     )
     return [*flags, "-c", config]
 
 
-def allowed_item(item: dict, role: str, completed: bool, patch_mode: str = "per-file") -> bool:
+def allowed_item(
+    item: dict,
+    role: str,
+    completed: bool,
+    patch_mode: str = "per-file",
+    caller_locations: bool = False,
+) -> bool:
     # Codex wraps parallel MCP requests in a sparse exec event and reports each tool separately.
     if item.get("type") == "tool_call":
         return (
@@ -243,7 +253,10 @@ def allowed_item(item: dict, role: str, completed: bool, patch_mode: str = "per-
         _allows_review_tools(role)
         and item.get("type") == "mcp_tool_call"
         and item.get("server") == "review"
-        and item.get("tool") in REVIEW_TOOLS[patch_mode]
+        and (
+            item.get("tool") in REVIEW_TOOLS[patch_mode]
+            or (caller_locations and caller_role(role) and item.get("tool") == "caller_locations")
+        )
         and (not completed or item.get("status") == "completed")
         and not item.get("error")
     )
@@ -453,6 +466,7 @@ def format_stream(
     quota_out: Path | None = None,
     bounded_role: str | None = None,
     patch_mode: str = "per-file",
+    caller_locations: bool = False,
 ) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
@@ -482,7 +496,11 @@ def format_stream(
             bounded_role
             and str(event_type).startswith("item.")
             and not allowed_item(
-                event.get("item") or {}, bounded_role, event_type == "item.completed", patch_mode
+                event.get("item") or {},
+                bounded_role,
+                event_type == "item.completed",
+                patch_mode,
+                caller_locations,
             )
         ):
             invalid_tool = True
@@ -572,6 +590,7 @@ def main() -> int:
     fmt_p.add_argument("--usage-out", type=Path)
     fmt_p.add_argument("--quota-out", type=Path)
     fmt_p.add_argument("--bounded-role")
+    fmt_p.add_argument("--caller-locations", action="store_true")
     for command in (argv_p, fmt_p):
         command.add_argument("--patch-mode", choices=REVIEW_TOOLS, default="per-file")
     sub.add_parser("check").add_argument("--bounded", action="store_true")
@@ -586,6 +605,7 @@ def main() -> int:
             quota_out=args.quota_out,
             bounded_role=args.bounded_role,
             patch_mode=args.patch_mode,
+            caller_locations=args.caller_locations,
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":

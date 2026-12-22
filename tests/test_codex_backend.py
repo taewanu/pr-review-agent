@@ -1236,6 +1236,7 @@ def test_bounded_run_isolates_workspace_and_rejects_shell_events(base, mode):
 def test_bounded_verifier_has_no_source_tools(base, finder):
     clone = base / "clone"
     clone.mkdir()
+    (clone / "budget.callers").write_text("[]\n")
     prompt = clone / "prompt.txt"
     prompt.write_text(PROMPT)
     result = _bash(

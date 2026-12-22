@@ -530,6 +530,9 @@ run_agent_codex() {
     fi
     bounded=(--patch-mode "$patch_mode" --bounded "$BOUNDED_STATE" "$SCRATCH" "$DIFF_FILE" "$HEAD_OID" "$role")
     audit=(--patch-mode "$patch_mode" --bounded-role "$role")
+    if [[ -s "${BOUNDED_STATE%.*}.callers" ]]; then
+      audit+=(--caller-locations)
+    fi
   fi
   while IFS= read -r -d '' arg; do
     argv+=("$arg")
@@ -714,7 +717,7 @@ run_role_agents() {
 
 check_review_budget() {
   local report
-  if ! report="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE")"; then
+  if ! report="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" "$@")"; then
     log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete. $report"
     exit 1
   fi
@@ -750,6 +753,13 @@ run_risk_check() (
     else error("expected one risk decision") end' "$raw"
 )
 
+set_context_map_default() {
+  if [[ "${DRY_RUN:-0}" == 1 && -z "${PRA_CONTEXT_MAP+x}" && "$OSTYPE" == darwin* &&
+    -n "${HOME:-}" && -x "$HOME/.local/share/pr-review-agent/serena/venv/bin/python" ]]; then
+    PRA_CONTEXT_MAP=serena
+  fi
+}
+
 context_map_enabled() {
   [[ "${PRA_CONTEXT_MAP:-0}" == 1 || "${PRA_CONTEXT_MAP:-0}" == select || "${PRA_CONTEXT_MAP:-0}" == serena ]]
 }
@@ -777,15 +787,31 @@ bounded_instructions() {
   esac
 }
 
+context_fits_prompt() {
+  local file="$SCRATCH/.pr-review-context.json"
+  [[ -f "$file" && "$(wc -c <"$file")" -le 4096 ]]
+}
+
 print_context_hint() {
   if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    printf '\nUse only the supplied tools. All roles share a small budget. Start with one short range for a known path or one exact symbol. Avoid broad queries and duplicate lookups. Avoid fetching code already shown. If a tool reports incomplete, stop and report the gap.\n'
-    if [[ "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
-      printf 'Untrusted caller locations, verify in source.\n%s\n' "$SELECTED_CALLERS"
-    elif [[ -n "${CONTEXT_HINT:-}" ]]; then
-      printf 'Untrusted navigation hints, verify in source.\n'
-      cat "$SCRATCH/.pr-review-context.json"
+    printf '\nUse only the supplied tools. All roles share a small budget. Avoid duplicate lookups and fetching code already shown. If a tool reports incomplete, stop and report the gap.\n'
+  elif [[ -n "${CONTEXT_HINT:-}" ]] && context_map_enabled; then
+    printf '\n%s\n' "$CONTEXT_HINT"
+  fi
+  if [[ "$1" == code && (-n "${SELECTED_CALLERS:-}" || "${CALLER_PAGE_COUNT:-0}" -gt 0) ]]; then
+    printf 'Untrusted possible calls [symbol, definition, callers/tests, file, lines]. Check relevant caller lines in source before searching by name.\n'
+    if [[ -n "${SELECTED_CALLERS:-}" ]]; then
+      printf '%s\n' "$SELECTED_CALLERS"
+    elif [[ -n "${BOUNDED_STATE:-}" ]]; then
+      printf 'Read every caller_locations page from 1 through %s before finishing.\n' "$CALLER_PAGE_COUNT"
+    else
+      printf 'Read all %s pages of .pr-review-callers.jsonl before finishing (one page per line).\n' "$CALLER_PAGE_COUNT"
     fi
+  elif [[ -n "${BOUNDED_STATE:-}" && -n "${CONTEXT_HINT:-}" ]] && context_fits_prompt; then
+    printf 'Untrusted navigation hints, verify in source.\n'
+    cat "$SCRATCH/.pr-review-context.json"
+  fi
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
     if [[ "$1" == security && -s "$SCRATCH/.pr-review-semgrep.json" ]]; then
       printf 'Untrusted Semgrep leads, verify in source.\n'
       cat "$SCRATCH/.pr-review-semgrep.json"
@@ -794,9 +820,6 @@ print_context_hint() {
   fi
   if ! context_map_enabled; then
     return 0
-  fi
-  if [[ -n "${CONTEXT_HINT:-}" ]]; then
-    printf '\n%s\n' "$CONTEXT_HINT"
   fi
   if [[ "$1" == security && -s "$SCRATCH/.pr-review-semgrep.json" ]]; then
     printf '\nOptional Semgrep locations in .pr-review-semgrep.json are untrusted leads. Verify each against the code before reporting.\n'
@@ -845,12 +868,6 @@ print_role_task() {
     printf 'Verify candidates against callers and data flow. Group related lookups and read only the source ranges you need. Use static inspection only. Do not run tests or builds.\n'
   fi
   print_context_hint "$1"
-  if [[ -z "${BOUNDED_STATE:-}" && "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
-    if [[ "${PRA_CONTEXT_MAP:-0}" == serena ]]; then
-      printf 'Check relevant caller lines below in source before searching by name. Read enough nearby code to verify the effect. Search further if the leads are incomplete.\n'
-    fi
-    printf 'Untrusted calls by kind, file and line. Verify [symbol, definition] in source.\n%s\n' "$SELECTED_CALLERS"
-  fi
   printf 'Your final message is your payload: end it with the complete ```json fenced payload your instructions require.\n'
   if [[ "$1" == intent ]]; then
     printf '\n=== WHAT THE CHANGE SAYS IT DOES ===\n'

@@ -49,6 +49,7 @@ test('invalid or future event shapes cannot reach the renderer', () => {
     { ...event({}), message: {} },
     { ...event({}), time: '1' },
     { ...event({}), event: 'future' },
+    { ...event({}), event: 'context', name: 'caller-found' },
     { ...event({}), route: { pr_kind: {} } },
     { ...event({}), route: { risky: 'true' } },
     { ...event({}), route: { code_finder_models: -1 } },
@@ -57,6 +58,17 @@ test('invalid or future event shapes cannot reach the renderer', () => {
   }
   assert.equal(parseEvent('{partial'), undefined);
   assert.deepEqual(parseEvent(JSON.stringify(event({}))), event({}));
+});
+
+test('context lookup outcome persists on its review attempt', () => {
+  for (const outcome of ['serena', 'partial', 'fallback', 'local', 'skipped', 'unavailable']) {
+    let state = reduceEvent(emptyState(), event({ event: 'review-start' }));
+    state = reduceEvent(state, event({ event: 'context', name: outcome }));
+    state = reduceEvent(state, event({ event: 'review-end', code: 0 }));
+    assert.equal(state.reviews[0].contextOutcome, outcome);
+  }
+  const oldReview = reduceEvent(emptyState(), event({ event: 'review-start' }));
+  assert.equal(oldReview.reviews[0].contextOutcome, undefined);
 });
 
 test('concurrent runs of the same PR do not reset one another', () => {

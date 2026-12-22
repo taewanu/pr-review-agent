@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MAX_SYMBOLS = 12
-MAX_REFS = 128
 TIMEOUT = 6
 
 
@@ -39,7 +38,7 @@ def _lookup(root, command, queries):
         for query in queries:
             refs = server.request_references(*query)
             hits = []
-            for ref in refs[:MAX_REFS]:
+            for ref in refs:
                 start = ref["range"]["start"]
                 hits.append((ref["relativePath"], start["line"], start["character"]))
             yield hits
@@ -96,34 +95,42 @@ def _run(home, root, queries, *, sandbox):
         "GOMEMLIMIT": "384MiB",
         "GOMAXPROCS": "2",
     }
-    with subprocess.Popen(
-        cmd,
-        env=env,
-        cwd=home,
-        start_new_session=True,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    ) as proc:
+    with (
+        tempfile.TemporaryFile(dir=home) as output,
+        subprocess.Popen(
+            cmd,
+            env=env,
+            cwd=home,
+            start_new_session=True,
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+        ) as proc,
+    ):
         try:
-            raw, _ = proc.communicate(json.dumps(queries).encode(), timeout=TIMEOUT)
+            proc.communicate(json.dumps(queries).encode(), timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             raise
         if proc.returncode:
             raise subprocess.CalledProcessError(proc.returncode, cmd)
-    return json.loads(raw)
+        output.seek(0)
+        return json.load(output)
+
+
+def eligible_source(path, extensions=(".py", ".ts", ".tsx")):
+    return (
+        path.endswith(extensions)
+        and not Path(path).is_absolute()
+        and not any(part.startswith(".") for part in Path(path).parts)
+    )
 
 
 def _snapshot(root, sources, python):
     extensions = (".py",) if python else (".ts", ".tsx")
     exported = set()
     for path, source in sources.items():
-        if (
-            not path.endswith(extensions)
-            or Path(path).is_absolute()
-            or any(p.startswith(".") for p in Path(path).parts)
-        ):
+        if not eligible_source(path, extensions):
             continue
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -208,4 +215,10 @@ if __name__ == "__main__":
         _, hard = resource.getrlimit(kind)
         cap = limit if hard == resource.RLIM_INFINITY else min(hard, limit)
         resource.setrlimit(kind, (cap, cap))
-    print(json.dumps(list(_lookup(Path(sys.argv[1]), sys.argv[2:], json.load(sys.stdin)))))
+    # Redirecting stdout to a file makes the size limit apply to the worker response.
+    sys.stdout.write("[")
+    for i, hits in enumerate(_lookup(Path(sys.argv[1]), sys.argv[2:], json.load(sys.stdin))):
+        if i:
+            sys.stdout.write(",")
+        json.dump(hits, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("]")

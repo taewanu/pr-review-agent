@@ -7,6 +7,8 @@ import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from caller_locations import caller_role, page_text, read_pages
+
 if TYPE_CHECKING:
     from review_tools import ReviewTools
 
@@ -45,6 +47,11 @@ def create(path: Path, max_calls: int, max_bytes: int) -> None:
                 role TEXT PRIMARY KEY,
                 calls INTEGER NOT NULL DEFAULT 0,
                 text_bytes INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE caller_pages (
+                role TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                PRIMARY KEY (role, page)
             );
             """
         )
@@ -134,6 +141,11 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
             _mark(connection, "byte_limit")
         elif result.get("truncated") or result.get("incomplete"):
             _mark(connection, "truncated")
+        elif tool == "caller_locations" and caller_role(role):
+            connection.execute(
+                "INSERT OR IGNORE INTO caller_pages(role, page) VALUES (?, ?)",
+                (role, result["page"]),
+            )
         connection.commit()
         result = dict(result)
         result["text"] = text
@@ -166,6 +178,41 @@ def status(path: Path) -> dict:
         connection.close()
 
 
+def require_callers(
+    path: Path, roles: list[str], report: dict, *, plan=False, numbered: Path | None = None
+) -> dict:
+    if not roles or report["incomplete"]:
+        return report
+    pages = read_pages(path.with_suffix(".callers"))
+    connection = _connect(path)
+    try:
+        if plan:
+            limits = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
+            size = sum(len(page_text(pages, n)) for n in range(1, len(pages) + 1))
+            patch_reads = len(roles) if numbered else 0
+            calls = len(roles) * len(pages) + patch_reads
+            required_bytes = len(roles) * size + (
+                patch_reads * numbered.stat().st_size if numbered else 0
+            )
+            if (
+                calls > limits["max_calls"] - limits["calls"]
+                or required_bytes > limits["max_bytes"] - limits["text_bytes"]
+            ):
+                return dict(report, incomplete=True, reason="caller_pages_exceed_budget")
+            return report
+        missing = 0
+        for role in dict.fromkeys(roles):
+            read = connection.execute(
+                "SELECT COUNT(*) FROM caller_pages WHERE role = ?", (role,)
+            ).fetchone()[0]
+            missing += len(pages) - read
+    finally:
+        connection.close()
+    if missing:
+        return dict(report, incomplete=True, reason="unread_callers", missing_callers=missing)
+    return report
+
+
 def main() -> int:
     import argparse
     import json
@@ -182,6 +229,8 @@ def main() -> int:
     parser.add_argument("--init", type=Path, metavar="DIFF")
     parser.add_argument("--numbered", type=Path)
     parser.add_argument("--head")
+    parser.add_argument("--plan-callers", action="store_true")
+    parser.add_argument("--require-callers", action="append", default=[])
     args = parser.parse_args()
     try:
         if args.init:
@@ -224,7 +273,13 @@ def main() -> int:
             create(args.state, calls, size)
             print(json.dumps(dict(patch_mode=mode, max_calls=calls, max_bytes=size)))
             return 0
-        report = status(args.state)
+        report = require_callers(
+            args.state,
+            args.require_callers,
+            status(args.state),
+            plan=args.plan_callers,
+            numbered=args.numbered,
+        )
         print(json.dumps(report, separators=(",", ":")))
         return int(report["incomplete"])
     except (ValueError, OSError, OverflowError, sqlite3.Error, subprocess.SubprocessError) as exc:
