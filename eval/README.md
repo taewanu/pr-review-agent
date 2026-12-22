@@ -1,4 +1,4 @@
-# eval — recall/precision/cost harness fixtures (#209 A1)
+# Review evaluation
 
 Labeled PRs used to measure whether a review config still catches real bugs
 (recall, `fixtures.jsonl`), how often it flags clean code (false positives,
@@ -7,8 +7,40 @@ ships. "Measure, do not guess" (the CodeRabbit eval-harness
 discipline); one fixture passing once is not confidence, so the corpus grows to a
 handful of independent cases.
 
-Not run in CI: each case drives a real `claude -p` review and costs tokens. The
+The fixture harness runs outside CI because each case drives a real `claude -p` review and costs tokens. The
 harness (A1c) is invoked manually against this manifest.
+
+## Replay review tools offline
+
+Use the replay command to check what a fixed set of queries returns from two local commits.
+It runs without a provider or GitHub and leaves the live review workflow unchanged.
+Pass full commit IDs for the two endpoints. For a PR, use the merge base and the reviewed head.
+
+```sh
+mise exec -- python3 eval/replay_review_tools.py \
+  --base "$(git rev-parse HEAD^)" --head "$(git rev-parse HEAD)" <<'REQUESTS'
+{"tool":"file_find","query":"context_map.py"}
+{"tool":"file_read","path":"daemon/context_map.py","start":1,"end":15}
+{"tool":"code_search","query":"MAX_MAP_BYTES"}
+{"tool":"file_read_diff","path":"daemon/context_map.py"}
+REQUESTS
+```
+
+Send one JSON object per line, up to 4 KiB each. Paths refer to regular files in the
+commits. Searches are literal and case sensitive. File reads use one-based inclusive
+lines. Path lookup and search consider up to 1,000 files and return up to 100 matches.
+Search reads up to 8 MiB across files and skips binaries. Individual reads are limited
+to 256 KiB blobs and 200 lines. Symlinks, role files and common credential paths are
+excluded. Use a trusted local repository. These filters cannot detect secrets in ordinary code.
+
+Each result includes the text returned, its UTF-8 byte count and whether it was truncated.
+One result can contain up to 8 KiB of text. The defaults for a replay are eight calls
+and 16 KiB of total text. Set `--max-calls` and `--max-bytes` to compare other limits.
+The final JSON object records total calls, text bytes and any incomplete result.
+Exit 0 means the requested tool sequence completed. Exit 1 means a partial, invalid or
+empty sequence. Exit 2 means invalid startup arguments or unavailable revisions.
+These measurements cover returned text only. They cannot establish review quality,
+model token usage or the cost of a live review.
 
 ## fixtures.jsonl
 
