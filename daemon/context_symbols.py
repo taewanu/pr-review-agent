@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import PurePath
 from typing import NamedTuple
 
 _TS_LANGS = {"typescript", "tsx"}
+
+
+@dataclass
+class Positions:
+    definitions: dict[tuple[int, str], tuple[int, int]] = field(default_factory=dict)
+    calls: set[tuple[int, int]] = field(default_factory=set)
 
 
 class Definition(NamedTuple):
@@ -64,11 +71,11 @@ def _name(node, field: str, types: set[str]) -> str | None:
     return child.text.decode("utf-8", "replace")
 
 
-def analyze(lang: str, source: bytes):
+def analyze(lang: str, source: bytes, *, positions: Positions | None = None):
     if lang not in {"python", "typescript", "tsx", "bash"}:
         return [], [], [], set()
     root = _parser(lang).parse(source).root_node
-    if root.has_error:
+    if root.has_error and positions is None:
         return [], [], [], set()
 
     # Reading native Point objects can crash on large trees, so map byte offsets instead.
@@ -76,6 +83,13 @@ def analyze(lang: str, source: bytes):
 
     def line(offset):
         return bisect_left(newlines, offset) + 1
+
+    def coordinate(token):
+        # LSP columns count UTF-16 units, while Tree-sitter returns byte offsets.
+        offset = token.start_byte
+        row = line(offset) - 1
+        prefix = source[newlines[row - 1] + 1 if row else 0 : offset]
+        return row, len(prefix.decode("utf-8", "replace").encode("utf-16-le")) // 2
 
     definitions: list[Definition] = []
     calls = []
@@ -157,6 +171,8 @@ def analyze(lang: str, source: bytes):
             selection_start = start
             if lang == "python" and node.parent and node.parent.type == "decorated_definition":
                 selection_start = line(node.parent.start_byte)
+            if positions is not None and not root.has_error:
+                positions.definitions[start, name] = coordinate(node.child_by_field_name("name"))
             definitions.append(Definition(name, start, line(node.end_byte - 1), selection_start))
 
         call_name = None
@@ -190,7 +206,19 @@ def analyze(lang: str, source: bytes):
                 if child is not None and child.type == "word":
                     call_name = child.text.decode("utf-8", "replace")
         if call_name:
+            if positions is not None and lang != "bash" and not node.has_error:
+                token = node.child_by_field_name(
+                    "name" if node.type.startswith("jsx_") else "function"
+                )
+                if member:
+                    token = token.child_by_field_name(
+                        "attribute" if lang == "python" else "property"
+                    )
+                positions.calls.add(coordinate(token))
             calls.append((call_name, line(node.start_byte), member))
+    # Keep intact call coordinates for LSP matches when another subtree failed to parse.
+    if root.has_error:
+        return [], [], [], set()
     # A method cannot reference a same-named import through its receiver.
     references = [
         (name, row) for name, row, member in calls if not member or name not in imported_bindings

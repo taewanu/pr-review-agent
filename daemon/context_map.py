@@ -12,7 +12,7 @@ from io import BytesIO
 from pathlib import Path
 
 from anchor_findings import Diff, change_positions
-from context_symbols import analyze, language
+from context_symbols import Positions, analyze, language
 
 MAX_FILE_BYTES = 256 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -176,7 +176,9 @@ def _select_callers(candidates, diff):
     return selected
 
 
-def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False, serena=False) -> str:
+def build_map(
+    repo: Path, diff: str, revision: str = "HEAD", *, select=False, serena=False, sandbox=False
+) -> str:
     changed = defaultdict(set)
     for path, line in change_positions(diff):
         if language(path):
@@ -187,12 +189,16 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False, se
     paths, selected = _source_tree(repo, changed, revision)
     if not selected or selected[0][0] not in changed:
         return ""
-    python_sources = {}
+    sources = {}
+    coordinates = {}
     parsed = []
     for path, lang, source in _sources(repo, selected):
-        if serena and lang == "python":
-            python_sources[path] = source
-        functions, calls, file_imports, imported_bindings = analyze(lang, source)
+        if serena and path.endswith((".py", ".ts", ".tsx")):
+            sources[path] = source
+            coordinates[path] = Positions()
+        functions, calls, file_imports, imported_bindings = analyze(
+            lang, source, positions=coordinates.get(path)
+        )
         parsed.append((path, lang, functions, calls, file_imports, imported_bindings))
 
     definitions = defaultdict(list)
@@ -235,17 +241,15 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False, se
                 touched.append((family, path, function, outgoing[function]))
 
     semantic = {}
-    if python_sources:
+    if sources:
         from serena_context import lookup
 
-        semantic = lookup(
-            python_sources,
-            [
-                (path, fn.start)
-                for family, path, fn, _ in touched
-                if family == "python" and len(definitions_by_path[path, fn.name]) == 1
-            ],
-        )
+        queries = {}
+        for _, path, fn, _ in touched:
+            if path in coordinates and len(definitions_by_path[path, fn.name]) == 1:
+                location = coordinates[path].definitions[fn.start, fn.name]
+                queries[path, fn.start, fn.name] = (path, *location)
+        semantic = lookup(sources, queries, coordinates, sandbox=sandbox)
 
     records = []
     extra_locations = []
@@ -257,7 +261,7 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False, se
         if len(locations) != 1:
             continue
         callers, tests = [], []
-        hits = semantic.get((source_path, function.start), [])
+        hits = semantic.get((source_path, function.start, name), [])
         candidates = [*hits, *references[family, name, source_path]]
         if select:
             direct_callers.extend(
@@ -331,8 +335,9 @@ def main() -> int:
         "--select", action="store_true", help="also select imported callers outside the diff"
     )
     parser.add_argument(
-        "--serena", action="store_true", help="include Python call sites from Serena"
+        "--serena", action="store_true", help="include Python and TypeScript call sites from Serena"
     )
+    parser.add_argument("--sandbox", action="store_true", help="require OS isolation for Serena")
     args = parser.parse_args()
     try:
         output = build_map(
@@ -340,6 +345,7 @@ def main() -> int:
             args.diff.read_text(errors="replace"),
             select=args.select or args.serena,
             serena=args.serena,
+            sandbox=args.sandbox,
         )
     except (ImportError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Context map unavailable ({type(exc).__name__})", file=sys.stderr)

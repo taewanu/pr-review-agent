@@ -441,6 +441,7 @@ def test_only_opted_in_reviews_share_locations_when_available(
         show = flag in ("select", "serena") and expected and prompt == "finder-input"
         assert ('"caller.py":{"2":["refresh","src/main.py:41"]}' in text) is show
         assert "private value" not in text
+        assert ("Check relevant caller lines" in text) is (flag == "serena" and show)
     if expected:
         assert json.loads((tmp_path / name).read_text()) == [
             {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:2"]}
@@ -466,15 +467,17 @@ def test_serena_merges_calls_without_exporting_project_settings(tmp_path, monkey
     caller.write_text("worktree edit")
     monkeypatch.setenv("PRA_SERENA_PATHS", "lib:../outside:/tmp:missing")
 
-    def lookup(home, root, queries):
+    def lookup(home, root, queries, *, sandbox):
+        assert not sandbox
         assert home != tmp_path
-        assert queries == [("lib/api.py", 1)]
+        assert queries == [("lib/api.py", 0, 4)]
         assert not (root / ".serena").exists()
         assert not (root / ".hidden").exists()
         assert "api.run()" in (root / "client.py").read_text()
         assert json.loads((root / "pyrightconfig.json").read_text()) == {"extraPaths": ["lib"]}
         return [
-            [("client.py", 2), ("outside.py", 1)] + [("tests/test_api.py", i) for i in range(2, 9)]
+            [("client.py", 1, 4), ("outside.py", 0, 0), ("client.py", 0, 16)]
+            + [("tests/test_api.py", i, 4) for i in range(1, 8)]
         ]
 
     monkeypatch.setattr(sc, "_run", lookup)
@@ -491,15 +494,15 @@ def test_serena_merges_calls_without_exporting_project_settings(tmp_path, monkey
 
 
 def test_serena_matches_call_columns_and_skips_imports_and_values(tmp_path):
-    import serena_context as sc
 
     file = tmp_path / "caller.py"
     file.write_text(
         "from lib import run\nasync def update():\n    label='🌿'; lib.run(); value=run\n"
     )
-    definitions, calls = sc._positions(file)
-    assert definitions == {2: (1, 10)}
-    assert calls == {(2, 20)}
+    positions = cm.Positions()
+    cm.analyze("python", file.read_bytes(), positions=positions)
+    assert positions.definitions == {(2, "update"): (1, 10)}
+    assert positions.calls == {(2, 20)}
 
 
 @pytest.mark.parametrize("error", [ValueError(), OSError(), subprocess.TimeoutExpired("worker", 6)])
@@ -509,7 +512,7 @@ def test_lookup_failure_preserves_local_callers(tmp_path, monkeypatch, error):
     commit(tmp_path, {"api.py": "def run(): pass\n", "client.py": "from api import run\nrun()\n"})
     patch = diff("api.py", 1)
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(sc, "_run", fail)
@@ -527,7 +530,7 @@ def test_partial_results_keep_name_based_test_candidates(tmp_path, monkeypatch):
             "tests/test_api.py": "import api\napi.run()\n",
         },
     )
-    monkeypatch.setattr(sc, "_run", lambda *_: [[("lib/api.py", 2)]])
+    monkeypatch.setattr(sc, "_run", lambda *_, **kw: [[("lib/api.py", 1, 0)]])
     record = json.loads(cm.build_map(tmp_path, diff("lib/api.py", 1), serena=True))[0]
     assert record["callers"] == ["lib/api.py:2"]
     assert record["tests"] == ["tests/test_api.py:2"]
@@ -535,8 +538,6 @@ def test_partial_results_keep_name_based_test_candidates(tmp_path, monkeypatch):
 
 def test_installed_serena_locates_module_call_despite_an_unrelated_same_name(tmp_path, monkeypatch):
     import shutil
-
-    from test_review_check_outcome import _run_review
 
     tools = Path.home() / ".local/share/pr-review-agent/serena"
     if not (
@@ -546,7 +547,6 @@ def test_installed_serena_locates_module_call_despite_an_unrelated_same_name(tmp
     ):
         pytest.skip("requires the optional Serena and Pyright installation")
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
-    monkeypatch.setenv("PRA_CONTEXT_MAP", "serena")
     monkeypatch.setenv("PRA_SERENA_PATHS", "src")
     commit(
         tmp_path,
@@ -556,11 +556,117 @@ def test_installed_serena_locates_module_call_despite_an_unrelated_same_name(tmp
             "unrelated.py": "def refresh(row): pass\nrefresh(1)\n",
         },
     )
-    result = _run_review(tmp_path, "codex", "council", dry_run=True)
+    output = cm.build_map(tmp_path, diff("src/main.py", 42), select=True, serena=True)
+    payload = json.loads(output)
+    assert payload["map"][0]["callers"] == ["client.py:2"]
+    assert "client.py" in payload["selected"]["caller"]
+    assert "private value" not in output
+
+
+def test_tsx_preserves_call_coordinates_across_unrelated_parse_errors():
+    positions = cm.Positions()
+    source = 'const icon = "🌿"; api.check();\nconst x = <span>text & more</span>;\n'
+    cm.analyze("tsx", source.encode(), positions=positions)
+    assert positions.calls == {(0, 23)}
+
+
+def test_typescript_positions_distinguish_same_line_declarations_and_jsx():
+    positions = cm.Positions()
+    source = "const Foo = () => 1; const Bar = () => <Foo />;\n"
+    cm.analyze("tsx", source.encode(), positions=positions)
+    assert positions.definitions == {(1, "Foo"): (0, 6), (1, "Bar"): (0, 27)}
+    assert positions.calls == {(0, 40)}
+
+
+def test_snapshot_ignores_project_configuration_and_dependencies(tmp_path):
+    import serena_context as sc
+
+    exported = sc._snapshot(
+        tmp_path,
+        {
+            "api.ts": b"export const run = () => 1",
+            ".secret.ts": b"",
+            "../outside.ts": b"",
+            "tsconfig.json": b"bad",
+            "plugins.js": b"bad",
+        },
+        False,
+    )
+    assert exported == {"api.ts"}
+    assert json.loads((tmp_path / "tsconfig.json").read_text())["compilerOptions"]["types"] == []
+
+
+def test_serena_partitions_mixed_changes_and_keeps_successful_lookup(tmp_path, monkeypatch):
+    import serena_context as sc
+
+    commit(
+        tmp_path,
+        {
+            "op.py": "def run(): pass\n",
+            "api.ts": "export function get() {}\n",
+            "client.tsx": "import * as api from './api';\napi.get();\n",
+            "other.ts": "function get() {}\n",
+        },
+    )
+
+    def run(home, root, queries, *, sandbox):
+        assert sandbox and home.parent == root.parent and not root.is_relative_to(home)
+        if (root / "op.py").exists():
+            raise OSError
+        assert queries == [("api.ts", 0, 16)]
+        return [[("client.tsx", 0, 12), ("client.tsx", 1, 4)]]
+
+    monkeypatch.setattr(sc, "_run", run)
+    output = cm.build_map(tmp_path, diff("op.py", 1) + diff("api.ts", 1), serena=True, sandbox=True)
+    assert json.loads(output)[0]["callers"] == ["client.tsx:2"]
+
+
+def test_native_typescript_server_excludes_unrelated_same_name(tmp_path):
+    modules = Path.home() / ".local/share/pr-review-agent/serena/node_modules"
+    if not list(modules.glob("@typescript/typescript-*/lib/tsc")):
+        pytest.skip("requires the optional native TypeScript server")
+    commit(
+        tmp_path,
+        {
+            "api.ts": "export function run() { return 1; }\n",
+            "caller.ts": "import * as api from './api';\napi.run();\nfunction run() {}\nrun();\n",
+            "view.tsx": "import {run as read} from './api';\nconst x = <span>{read()}</span>;\n",
+        },
+    )
+    output = cm.build_map(tmp_path, diff("api.ts", 1), serena=True)
+    assert json.loads(output)[0]["callers"] == ["caller.ts:2", "view.tsx:2"]
+
+
+def test_sandbox_launch_requires_exact_runtime_and_separate_writable_state(tmp_path, monkeypatch):
+    import serena_context as sc
+
+    monkeypatch.setattr(sc.sys, "platform", "darwin")
+    home, root = tmp_path / "state", tmp_path / "source"
+    cmd = [tmp_path / "runtime/bin/python", "-I", "worker.py", root, tmp_path / "bin/server"]
+    args = sc._sandbox(cmd, tmp_path / "tools", home, root)
+    assert args[0] == "/usr/bin/sandbox-exec"
+    assert f"-DSTATE={home}" in args
+    assert f"-DSOURCE={root}" in args
+    assert Path(args[args.index("-f") + 1]).is_file()
+    monkeypatch.setattr(sc.sys, "platform", "unsupported")
+    with pytest.raises(OSError):
+        sc._sandbox(cmd, tmp_path / "tools", home, root)
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_all_reviews_require_isolation_for_semantic_lookup(tmp_path, monkeypatch, dry):
+    from test_review_check_outcome import _run_review
+
+    monkeypatch.setenv("PRA_CONTEXT_MAP", "serena")
+    launcher = tmp_path / "python3"
+    launcher.write_text(
+        '#!/bin/sh\ncase "$1" in */context_map.py) printf "%s\\n" "$@" > "$LOG_ARGS" ;; esac\n'
+        'exec "$TEST_PYTHON" "$@"\n'
+    )
+    launcher.chmod(0o700)
+    monkeypatch.setenv("TEST_PYTHON", sys.executable)
+    monkeypatch.setenv("LOG_ARGS", str(tmp_path / "args"))
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    result = _run_review(tmp_path, "codex", "council", dry_run=dry)
     assert result.returncode == 0, result.stderr
-    record = json.loads((tmp_path / ".pr-review-context.json").read_text())[0]
-    assert record["callers"] == ["client.py:2"]
-    for name in ("finder-input", "verifier-input"):
-        prompt = (tmp_path / name).read_text()
-        assert ("client.py" in prompt) == (name == "finder-input")
-        assert "private value" not in prompt
+    assert (tmp_path / "args").read_text().splitlines()[-2:] == ["--serena", "--sandbox"]

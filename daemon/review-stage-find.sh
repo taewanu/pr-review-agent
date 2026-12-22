@@ -155,7 +155,7 @@ if context_map_enabled; then
   context_args=("$SCRATCH" "$DIFF_FILE")
   case "$PRA_CONTEXT_MAP" in
     select) context_args+=(--select) ;;
-    serena) context_args+=(--serena) ;;
+    serena) context_args+=(--serena --sandbox) ;;
   esac
   if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "${context_args[@]}")"; then
     log_info "context map unavailable, continuing without it"

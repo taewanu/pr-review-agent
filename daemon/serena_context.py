@@ -1,15 +1,14 @@
-"""Ask Serena's SolidLSP for Python call sites in a disposable source snapshot."""
+"""Resolve references through Serena's SolidLSP against committed source snapshots."""
 
-import ast
 import json
 import os
-import re
+import resource
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-from functools import cache
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MAX_SYMBOLS = 12
@@ -17,44 +16,18 @@ MAX_REFS = 128
 TIMEOUT = 6
 
 
-def _position(lines, row, offset):
-    # Python AST offsets count UTF-8 bytes. Pyright columns count UTF-16 code units.
-    prefix = lines[row - 1][:offset].decode()
-    return row - 1, len(prefix.encode("utf-16-le")) // 2
-
-
-def _positions(path):
-    source = path.read_bytes()
-    lines = source.split(b"\n")
-    definitions, calls = {}, set()
-    try:
-        tree = ast.parse(source.decode())
-    except (SyntaxError, UnicodeError, RecursionError):
-        return definitions, calls
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            line = lines[node.lineno - 1]
-            match = re.match(rb"(?:async\s+)?def\s+", line[node.col_offset :])
-            if match:
-                definitions[node.lineno] = _position(
-                    lines, node.lineno, node.col_offset + match.end()
-                )
-        if isinstance(node, ast.Call):
-            fn = node.func
-            if isinstance(fn, ast.Name):
-                calls.add(_position(lines, fn.lineno, fn.col_offset))
-            elif isinstance(fn, ast.Attribute):
-                offset = fn.end_col_offset - len(fn.attr.encode())
-                calls.add(_position(lines, fn.end_lineno, offset))
-    return definitions, calls
-
-
 def _lookup(root, command, queries):
     from solidlsp.ls import SolidLanguageServer
     from solidlsp.ls_config import LanguageServerConfig, LanguageServerId
     from solidlsp.settings import SolidLSPSettings
 
-    language = LanguageServerId.PYTHON
+    language = (
+        LanguageServerId.PYTHON
+        if queries[0][0].endswith(".py")
+        else LanguageServerId.TYPESCRIPT_TSGO
+    )
+    if language == LanguageServerId.PYTHON:
+        command.insert(1, "--max-old-space-size=384")
     settings = SolidLSPSettings(ls_specific_settings={language: {"ls_base_cmd": command}})
     server = SolidLanguageServer.create(
         LanguageServerConfig(language, is_project_trusted=False),
@@ -62,31 +35,67 @@ def _lookup(root, command, queries):
         timeout=3,
         solidlsp_settings=settings,
     )
-    files = {str(p.relative_to(root)) for p in root.rglob("*.py")}
-    positions = cache(_positions)
     with server.start_server_context():
-        for path, line in queries:
-            definition = positions(root / path)[0].get(line)
-            hits = set()
-            if definition is not None:
-                for ref in server.request_references(path, *definition):
-                    target = ref["relativePath"]
-                    start = ref["range"]["start"]
-                    pos = start["line"], start["character"]
-                    if target in files and pos in positions(root / target)[1]:
-                        hits.add((target, pos[0] + 1))
-            yield sorted(hits)[:MAX_REFS]
+        for query in queries:
+            refs = server.request_references(*query)
+            hits = []
+            for ref in refs[:MAX_REFS]:
+                start = ref["range"]["start"]
+                hits.append((ref["relativePath"], start["line"], start["character"]))
+            yield hits
 
 
-def _run(home, root, queries):
+def _sandbox(cmd, tools, home, root):
+    if sys.platform != "darwin":
+        raise OSError("unsupported sandbox")
+    python = Path(cmd[0]).resolve()
+    if python.parents[1] == Path("/"):
+        raise OSError("unbounded Python runtime path")
+    profile = Path(__file__).with_suffix(".sb").resolve()
+    params = {
+        "PYTHON": python,
+        "SERVER": Path(cmd[4]).resolve(),
+        "RUNTIME": python.parents[1],
+        "TOOLS": tools.resolve(),
+        "SOURCE": root,
+        "WORKER": cmd[2],
+        "STATE": home,
+    }
+    return [
+        "/usr/bin/sandbox-exec",
+        *[f"-D{k}={v}" for k, v in params.items()],
+        "-f",
+        str(profile),
+        *cmd,
+    ]
+
+
+def _run(home, root, queries, *, sandbox):
     tools = Path.home() / ".local/share/pr-review-agent/serena"
     python = tools / "venv/bin/python"
-    pyright = tools / "node_modules/pyright/langserver.index.js"
-    node = shutil.which("node")
-    if not python.is_file() or not pyright.is_file() or not node or not os.path.isabs(node):
+    modules = tools / "node_modules"
+    if queries[0][0].endswith(".py"):
+        node = shutil.which("node")
+        if not node or not os.path.isabs(node):
+            raise FileNotFoundError("missing Node")
+        command = [Path(node).resolve(), modules / "pyright/langserver.index.js"]
+    else:
+        command = list(modules.glob("@typescript/typescript-*/lib/tsc"))
+        if len(command) != 1:
+            raise FileNotFoundError("expected one native TypeScript server")
+    if not all(p.is_file() for p in (python, *command)):
         raise FileNotFoundError("missing tools")
-    cmd = [python, "-I", str(Path(__file__).resolve()), str(root), node, pyright]
-    env = {"HOME": str(home), "TMPDIR": str(home), "PATH": str(home), "UV_OFFLINE": "1"}
+    cmd = [python, "-I", str(Path(__file__).resolve()), root, *command]
+    if sandbox:
+        cmd = _sandbox(cmd, tools, home, root)
+    env = {
+        "HOME": str(home),
+        "TMPDIR": str(home),
+        "PATH": str(home),
+        "UV_OFFLINE": "1",
+        "GOMEMLIMIT": "384MiB",
+        "GOMAXPROCS": "2",
+    }
     with subprocess.Popen(
         cmd,
         env=env,
@@ -102,56 +111,101 @@ def _run(home, root, queries):
             os.killpg(proc.pid, signal.SIGKILL)
             raise
         if proc.returncode:
-            raise ValueError("lookup failed")
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
     return json.loads(raw)
 
 
-def lookup(sources, queries):
-    if not queries:
-        return {}
-    try:
-        with tempfile.TemporaryDirectory(prefix="review-refs-") as directory:
-            home = Path(directory).resolve()
-            root = home / "src"
-            exported = set()
-            for path, source in sources.items():
-                parts = Path(path).parts
-                if (
-                    not path.endswith(".py")
-                    or Path(path).is_absolute()
-                    or any(p.startswith(".") for p in parts)
-                ):
-                    continue
-                target = root / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open("xb") as stream:
-                    stream.write(source)
-                exported.add(path)
-            paths = os.environ.get("PRA_SERENA_PATHS", "").split(os.pathsep)
-            extra = [
-                p
-                for p in paths
-                if p
-                and not Path(p).is_absolute()
-                and ".." not in Path(p).parts
-                and (root / p).is_dir()
-            ]
-            selected = [q for q in queries if q[0] in exported][:MAX_SYMBOLS]
-            if not selected:
-                return {}
-            (root / "pyrightconfig.json").write_text(json.dumps({"extraPaths": extra}))
-            results = _run(home, root, selected)
-            links = {}
-            for query, hits in zip(selected, results, strict=True):
-                links[query] = [
-                    (p, n) for p, n in hits if p in exported and type(n) is int and n > 0
-                ]
-    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired) as exc:
-        print(f"Serena unavailable ({type(exc).__name__}), using local index", file=sys.stderr)
-        return {}
-    print(f"Serena checked {len(links)}/{len(queries)} Python definitions", file=sys.stderr)
-    return links
+def _snapshot(root, sources, python):
+    extensions = (".py",) if python else (".ts", ".tsx")
+    exported = set()
+    for path, source in sources.items():
+        if (
+            not path.endswith(extensions)
+            or Path(path).is_absolute()
+            or any(p.startswith(".") for p in Path(path).parts)
+        ):
+            continue
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(source)
+        exported.add(path)
+    if python:
+        paths = os.environ.get("PRA_SERENA_PATHS", "").split(os.pathsep)
+        extra = [
+            p
+            for p in paths
+            if p and not Path(p).is_absolute() and ".." not in Path(p).parts and (root / p).is_dir()
+        ]
+        (root / "pyrightconfig.json").write_text(json.dumps({"extraPaths": extra}))
+    else:
+        (root / "tsconfig.json").write_text(
+            json.dumps(
+                {
+                    "compilerOptions": {
+                        "noEmit": True,
+                        "jsx": "preserve",
+                        "module": "preserve",
+                        "types": [],
+                    },
+                    "include": ["**/*.ts", "**/*.tsx"],
+                }
+            )
+        )
+    return exported
+
+
+def lookup(sources, queries, positions, *, sandbox):
+    def resolve(group):
+        python, items = group
+        label = "Python" if python else "TypeScript"
+        try:
+            with tempfile.TemporaryDirectory(prefix="review-refs-") as directory:
+                base = Path(directory).resolve()
+                home, root = base / "state", base / "src"
+                home.mkdir()
+                root.mkdir()
+                exported = _snapshot(root, sources, python)
+                selected = {k: q for k, q in items if q[0] in exported}
+                if not selected:
+                    return {}
+                results = _run(home, root, list(selected.values()), sandbox=sandbox)
+                links = {}
+                for key, hits in zip(selected, results, strict=True):
+                    links[key] = sorted(
+                        {
+                            (p, row + 1)
+                            for p, row, col in hits
+                            if p in exported and (row, col) in positions[p].calls
+                        }
+                    )
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+            reason = (
+                f"exit {exc.returncode}"
+                if isinstance(exc, subprocess.CalledProcessError)
+                else type(exc).__name__
+            )
+            print(
+                f"Serena {label} unavailable ({reason}), using local index",
+                file=sys.stderr,
+            )
+            return {}
+        print(f"Serena checked {len(links)} {label} definitions", file=sys.stderr)
+        return links
+
+    groups = {}
+    for key, query in list(queries.items())[:MAX_SYMBOLS]:
+        groups.setdefault(query[0].endswith(".py"), []).append((key, query))
+    if len(queries) > MAX_SYMBOLS:
+        print(f"Serena lookup limited to {MAX_SYMBOLS}/{len(queries)} definitions", file=sys.stderr)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return {k: v for result in pool.map(resolve, groups.items()) for k, v in result.items()}
 
 
 if __name__ == "__main__":
+    # Set limits inside the worker so its server inherits them without a threaded preexec hook.
+    for kind, limit in ((resource.RLIMIT_CPU, TIMEOUT), (resource.RLIMIT_FSIZE, 8 * 1024 * 1024)):
+        _, hard = resource.getrlimit(kind)
+        cap = limit if hard == resource.RLIM_INFINITY else min(hard, limit)
+        resource.setrlimit(kind, (cap, cap))
     print(json.dumps(list(_lookup(Path(sys.argv[1]), sys.argv[2:], json.load(sys.stdin)))))

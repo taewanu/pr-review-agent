@@ -730,6 +730,9 @@ print_role_task() {
   printf 'Verify candidates against callers and data flow. Group related lookups and read only the source ranges you need. Use static inspection only. Do not run tests or builds.\n'
   print_context_hint "$1"
   if [[ "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
+    if [[ "${PRA_CONTEXT_MAP:-0}" == serena ]]; then
+      printf 'Check relevant caller lines below in source before searching by name. Read enough nearby code to verify the effect. Search further if the leads are incomplete.\n'
+    fi
     printf 'Untrusted calls by kind, file and line. Verify [symbol, definition] in source.\n%s\n' "$SELECTED_CALLERS"
   fi
   printf 'Your final message is your payload: end it with the complete ```json fenced payload your instructions require.\n'

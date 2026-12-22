@@ -262,7 +262,7 @@ Set `PRA_CONTEXT_MAP=select` to also give each Code Finder possible call sites o
 
 Selection keeps one location per changed function and groups calls by file within 512 bytes of JSON. Each line maps to a symbol and its definition location. The index has a separate size limit, so a short call site can still appear when its full index entry would be too large. Verifiers get only the index path when available. Add `--select` to the preview command to inspect both outputs.
 
-Set `PRA_CONTEXT_MAP=serena` to include Python references from Serena's SolidLSP in the same selection. A local Pyright server runs once per review, before the Finders. A Python syntax check filters out references that are not calls. The local index still supplies possible calls, including aliases that Pyright can report only at their import. Both sources can miss calls or match unrelated symbols. Check the source even when the index is empty.
+Set `PRA_CONTEXT_MAP=serena` to add Python and TypeScript call sites from Serena's SolidLSP. Pyright handles Python and TypeScript's native language server handles TS and TSX. Tree-sitter checks that each reference points at a call or JSX component before it enters the index. The local index still supplies possible calls, including aliases that Pyright can report only at their import. Both sources can miss calls or match unrelated symbols. Check the source even when the index is empty.
 
 Install the tools outside any checkout under review. The commands below use a dedicated directory, a local Node executable on PATH and an active project environment with the context parsers. Set `PRA_SERENA_PATHS` to a colon-separated list of repository-relative import roots. This project's tests import modules from `daemon`. Omit the setting for projects that resolve imports from the root.
 
@@ -270,16 +270,18 @@ Install the tools outside any checkout under review. The commands below use a de
 tools="$HOME/.local/share/pr-review-agent/serena"
 uv venv "$tools/venv"
 uv pip install --python "$tools/venv/bin/python" serena-agent
-npm install --prefix "$tools" --ignore-scripts pyright
+npm install --prefix "$tools" --ignore-scripts pyright typescript
 export PRA_SERENA_PATHS=daemon
-python3 daemon/context_map.py . <(git diff HEAD^ HEAD) --serena
+python3 daemon/context_map.py . <(git diff HEAD^ HEAD) --serena --sandbox
 ```
 
-Previewing the index calls no model. To use it for one review, prefix the usual review command with `PRA_CONTEXT_MAP=serena`. The worker copies only committed, non-hidden Python sources into a temporary directory and supplies its own Pyright configuration. It starts with a clean environment and no package installation. The worker has no OS sandbox of its own. Use a sandboxed host for untrusted repositories.
+Previewing the index calls no model. The worker copies only committed, non-hidden Python, TS and TSX sources into temporary directories. It supplies its own configuration and runs preinstalled tools with a clean environment. Project-specific path aliases, dependency types and generated modules can therefore be missing.
 
-The worker queries up to 12 changed Python definitions, keeps up to 128 matching locations each and has six seconds within the index timeout. Missing tools, worker errors and worker timeouts fall back to local selection. Extra references use remaining index space after the first pass. The Code Finder prompt still gets at most 512 bytes of selected locations.
+Both dry and live reviews require the macOS sandbox for these workers. On unsupported hosts, failed launches or timeouts the affected language falls back to local selection. Check stderr for the number of definitions queried or an unavailable notice. A standalone preview without `--sandbox` starts the language servers with your account's permissions. Use that preview only on trusted code.
 
-Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors are skipped.
+The two language workers run concurrently, with a shared limit of 12 changed definitions and up to 128 references per definition before syntax filtering. Each worker gets six seconds within the index timeout. Node limits its old generation to 384 MiB and Go targets 384 MiB of runtime memory. Neither sets a hard cap on total memory. Extra references use remaining index space after the first pass. The Code Finder prompt still gets at most 512 bytes of selected locations.
+
+Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors contribute no local definitions. Intact call sites in such files can still corroborate language server references.
 
 The index is limited to 4 KiB. The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
 
