@@ -19,6 +19,7 @@ def _lookup(root, command, queries):
     from solidlsp.ls import SolidLanguageServer
     from solidlsp.ls_config import LanguageServerConfig, LanguageServerId
     from solidlsp.settings import SolidLSPSettings
+    from solidlsp.util.subprocess_util import ManagedSubprocess, ManagedSubprocessLauncher
 
     language = (
         LanguageServerId.PYTHON
@@ -27,9 +28,32 @@ def _lookup(root, command, queries):
     )
     if language == LanguageServerId.PYTHON:
         command.insert(1, "--max-old-space-size=384")
-    settings = SolidLSPSettings(ls_specific_settings={language: {"ls_base_cmd": command}})
+        args = ["--stdio"]
+    else:
+        args = ["--lsp", "--stdio"]
+    expected = [*command, *args]
+
+    # SolidLSP uses a shell by default. This single-use worker can launch only its chosen server.
+    def launch(process_launch_info, name, start_new_session):
+        if process_launch_info.cmd != expected or start_new_session:
+            raise ValueError("unexpected language server launch")
+        process = subprocess.Popen(
+            expected,
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        return ManagedSubprocess(process, name, start_new_session)
+
+    ManagedSubprocessLauncher.get_instance().launch = launch
+    settings = SolidLSPSettings(
+        ls_specific_settings={language: {"ls_base_cmd": command, "ls_args": args}}
+    )
     server = SolidLanguageServer.create(
-        LanguageServerConfig(language, is_project_trusted=False),
+        LanguageServerConfig(
+            language, is_project_trusted=False, start_independent_lsp_process=False
+        ),
         str(root),
         timeout=3,
         solidlsp_settings=settings,
