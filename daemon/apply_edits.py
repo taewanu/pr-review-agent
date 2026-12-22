@@ -71,7 +71,7 @@ class ChangedPath(BaseModel):
 
 
 class EditDecision(BaseModel):
-    index: int
+    index: StrictInt = Field(ge=0)
     action: Literal["keep", "drop"]
     body: str | None = None
     merge_indices: list[StrictInt] = Field(default_factory=list)

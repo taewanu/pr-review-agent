@@ -1,5 +1,6 @@
 (version 1)
 (deny default)
+(import "dyld-support.sb")
 (allow process-fork sysctl-read)
 (allow process-exec (literal (param "PYTHON")) (literal (param "SERVER")))
 (allow file-read*

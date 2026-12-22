@@ -134,11 +134,14 @@ CLAUDE_MIN_VERSION=2.1.281
 _checked_harnesses=" "
 require_review_harness() {
   if [[ -n "${BOUNDED_STATE:-}" && "$1" != codex ]]; then
-    log_err "Bounded review cannot use $1"
-    return 1
+    if [[ "$1" != agy || "${2:-}" != --bounded-risk-check || ! "${3:-}" =~ ^gemini- ]]; then
+      log_err "Bounded review cannot use $1"
+      return 1
+    fi
   fi
   local key="$1"
   [[ "${2:-}" != --bounded ]] || key="$1:bounded"
+  [[ "${2:-}" != --bounded-risk-check ]] || key="$1:bounded-risk-check"
   [[ "$_checked_harnesses" != *" $key "* ]] || return 0
   case "$1" in
     claude)
@@ -288,7 +291,8 @@ run_agent() (
   fi
   local primary="$harness:$model" pool deadline earliest="" attempted=" " prior="" fallback="" ran=0
   local targets="$primary" note=()
-  if [[ -n "${REVIEW_FALLBACK_TARGETS:-}" && "$harness" != claude ]]; then
+  if [[ -n "${REVIEW_FALLBACK_TARGETS:-}" && "$harness" != claude &&
+    "${PRA_BOUNDED_RISK_CHECK:-0}" != 1 ]]; then
     case "$step" in
       code | code-*)
         if ((${code_member_count:-1} <= 1)) || [[ "${retry_council:-0}" == 1 ]]; then
@@ -303,8 +307,12 @@ run_agent() (
   rm -rf -- "$4.quota" "$4.codex-quota"
   while IFS=: read -r harness model; do
     if [[ -n "${BOUNDED_STATE:-}" && "$harness" != codex ]]; then
-      log_err "Bounded review incomplete. Cannot run $step with $harness."
-      return 1
+      if [[ "${PRA_BOUNDED_RISK_CHECK:-0}" != 1 || "$step" != risk-check ||
+        "$harness" != agy || ! "$model" =~ ^gemini- || "${6:-}" != review-agent-risk-check ||
+        "$harness:$model" != "$primary" ]]; then
+        log_err "Bounded review incomplete. Cannot run $step with $harness."
+        return 1
+      fi
     fi
     if [[ "$harness:$model" != "$primary" && " ${tried_council_targets:-} " == *" $harness:$model "* ]]; then
       continue
@@ -571,7 +579,8 @@ strip_agy_customizations() {
 # A private HOME exposes only the login keychain, not the operator's settings or hooks.
 run_agent_agy() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
-  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
+  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS" bounded_risk=0
+  local agy_audit=()
   rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
   if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
     log_err "run_agent: cannot write ${raw}"
@@ -592,6 +601,15 @@ run_agent_agy() {
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
   fi
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
+    if [[ "$phase" != risk-check || "$agent" != review-agent-risk-check || ! "$REVIEW_MODEL" =~ ^gemini- ]]; then
+      log_err "Bounded review cannot use agy for $phase"
+      return 1
+    fi
+    bounded_risk=1
+    agy_audit=(--bounded-risk-check)
+    settings="$(jq -c '.permissions.deny += ["run_command(*)", "read_file(*)", "view_file(*)", "list_directory(*)", "search_files(*)", "mcp(*)"] | .permissions.deny |= unique' <<<"$settings")" || return 1
+  fi
   if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor || "$agent" == review-agent-risk-check ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
@@ -610,7 +628,13 @@ run_agent_agy() {
   traps="$(trap -p INT TERM)"
   trap 'rm -rf "$run"; exit 130' INT
   trap 'rm -rf "$run"; exit 143' TERM
-  if ! { cp -RP "$workdir" "$run/workspace" && strip_agy_customizations "$run/workspace"; }; then
+  if ! {
+    if ((bounded_risk)); then
+      mkdir "$run/workspace"
+    else
+      cp -RP "$workdir" "$run/workspace" && strip_agy_customizations "$run/workspace"
+    fi
+  }; then
     log_err "run_agent: could not prepare the private agy workspace"
     rm -rf "$run"
     trap - INT TERM
@@ -619,6 +643,7 @@ run_agent_agy() {
   fi
   here="$(dirname "${BASH_SOURCE[0]}")"
   local argv=(agy --print= --model "$REVIEW_MODEL")
+  ((bounded_risk == 0)) || argv+=(--no-server)
   if [[ -n "$REVIEW_EFFORT" ]]; then
     argv+=(--effort "$REVIEW_EFFORT")
   fi
@@ -631,7 +656,8 @@ run_agent_agy() {
   pid=$!
   python3 "$here/agy_exec.py" format --events "$raw.events" --while-pid "$pid" \
     --prefix "$(log_agent_prefix "$phase")" --raw-out "$raw" --tokens-out "$raw.tokens" \
-    --stderr-out "$raw.stderr" --usage-out "$raw.usage.json" || format_rc=$?
+    --stderr-out "$raw.stderr" --usage-out "$raw.usage.json" \
+    ${agy_audit[@]+"${agy_audit[@]}"} || format_rc=$?
   wait "$pid" || rc=$?
   rm -rf "$run"
   trap - INT TERM
@@ -739,15 +765,22 @@ run_risk_check() (
   local diff="$1" outputs="$2" model="$3"
   local workdir target harness slot="" effort="${REVIEW_EFFORT:-}" raw="$outputs/.pr-review-raw-risk-check.txt"
   target="$(resolve_step_settings risk-check "$(dirname "${BASH_SOURCE[0]}")/../.env" "$REVIEW_HARNESS" "$model" "$effort")" || return 1
-  [[ "${target%%:*}" == "$REVIEW_HARNESS" ]] || require_review_harness "${target%%:*}" || return 1
   IFS=: read -r harness effort model <<<"$target"
+  if [[ "$harness" != "$REVIEW_HARNESS" ]]; then
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
+      require_review_harness "$harness" --bounded-risk-check "$model" || return 1
+    else
+      require_review_harness "$harness" || return 1
+    fi
+  fi
   workdir="$(make_clone_dir pr-review-risk-check)" || return 1
   trap 'release_claude_slot "$slot"; rm -rf -- "${workdir%/*}"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   cd "$workdir" || return 1
   slot="$(REVIEW_HARNESS="$harness" acquire_claude_slot "risk check")" || return 1
-  REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
+  PRA_BOUNDED_RISK_CHECK="${BOUNDED_STATE:+1}" \
+    REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" run_agent read-only 60 \
     "$diff" "$raw" risk-check review-agent-risk-check >&2 || return 1
   jq -rs 'if length == 1 and (.[0].risky | type == "boolean") then .[0].risky
     else error("expected one risk decision") end' "$raw"
@@ -799,7 +832,7 @@ print_context_hint() {
     printf '\n%s\n' "$CONTEXT_HINT"
   fi
   if [[ "$1" == code && (-n "${SELECTED_CALLERS:-}" || "${CALLER_PAGE_COUNT:-0}" -gt 0) ]]; then
-    printf 'Untrusted possible calls [symbol, definition, callers/tests, file, lines]. Check relevant caller lines in source before searching by name.\n'
+    printf 'Untrusted possible calls [symbol, definition, callers/tests, file, lines]. Check relevant caller lines in source before searching by name. Include nearby guards and uses in the same short read.\n'
     if [[ -n "${SELECTED_CALLERS:-}" ]]; then
       printf '%s\n' "$SELECTED_CALLERS"
     elif [[ -n "${BOUNDED_STATE:-}" ]]; then

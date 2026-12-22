@@ -175,6 +175,42 @@ def test_one_lens_parse_failure_does_not_sink_the_others(capsys):
     assert "merge-skip: lens 1 payload failed (no-fence)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("invalid", ["", "invalid", _lens().replace("comments", "other")])
+def test_strict_council_requires_a_complete_response_from_each_member(invalid):
+    with pytest.raises(ExtractError):
+        merge_findings.merge(
+            [invalid, _lens()],
+            labels=["code", "code"],
+            require_each_lens=True,
+            strict_findings=True,
+        )
+
+
+def test_strict_findings_rejects_a_partly_valid_lens():
+    raw = _lens(_finding(confidence=90), _finding(line="not-a-line"))
+
+    with pytest.raises(ExtractError) as exc:
+        merge_findings.merge([raw], labels=["code"], strict_findings=True)
+
+    assert exc.value.category == "schema-invalid"
+    assert "comments[1] failed validation" in str(exc.value)
+
+
+def test_strict_findings_validates_a_failed_council_member_before_discarding_it():
+    malformed = _lens(_finding(line="not-a-line"))
+
+    with pytest.raises(ExtractError) as exc:
+        merge_findings.merge(
+            [malformed, _lens()],
+            labels=["code", "code"],
+            require_each_lens=True,
+            failed_indices={0},
+            strict_findings=True,
+        )
+
+    assert exc.value.category == "schema-invalid"
+
+
 @pytest.mark.parametrize("failed_indices", [None, {0}])
 def test_short_council_payload_quoting_session_limit_is_not_a_sentinel(failed_indices):
     summary = "Quotes the message: You've hit your session limit · resets 5pm"

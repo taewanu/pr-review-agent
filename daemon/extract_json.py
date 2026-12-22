@@ -53,10 +53,13 @@ class ReviewPayload(BaseModel):
     comments: list[Finding] = []
 
 
-def parse_payload(raw: str, *, validate_style: bool = True) -> ReviewPayload:
+def parse_payload(
+    raw: str, *, validate_style: bool = True, strict_findings: bool = False
+) -> ReviewPayload:
     """Fence-extract, JSON-parse, and schema-validate a single agent payload.
 
-    Each finding in `comments` validates independently (ADR 0024 follow-up): one
+    Strict mode requires an explicit comments list and rejects any broken entry.
+    By default, each finding in `comments` validates independently (ADR 0024 follow-up): one
     finding with a bad field (a stray `severity: "minor"`, observed live sharing
     a payload with an otherwise-valid, high-confidence finding) is dropped and
     logged, not treated as invalidating every other finding the same lens
@@ -85,7 +88,7 @@ def parse_payload(raw: str, *, validate_style: bool = True) -> ReviewPayload:
     summary = data.get("summary")
     if not isinstance(summary, str):
         raise ExtractError("schema-invalid", "'summary' must be a string")
-    raw_comments = data.get("comments", [])
+    raw_comments = data.get("comments", None if strict_findings else [])
     if not isinstance(raw_comments, list):
         raise ExtractError(
             "schema-invalid", f"'comments' must be a list, got {type(raw_comments).__name__}"
@@ -93,8 +96,12 @@ def parse_payload(raw: str, *, validate_style: bool = True) -> ReviewPayload:
     findings: list[Finding] = []
     for i, item in enumerate(raw_comments):
         try:
-            findings.append(Finding.model_validate(item))
+            findings.append(Finding.model_validate(item, strict=True if strict_findings else None))
         except ValidationError as exc:
+            if strict_findings:
+                raise ExtractError(
+                    "schema-invalid", f"comments[{i}] failed validation: {exc}"
+                ) from exc
             print(f"finding-skip: comments[{i}] failed validation: {exc}", file=sys.stderr)
     payload = ReviewPayload(summary=summary, comments=findings)
     if validate_style:

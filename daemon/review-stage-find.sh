@@ -206,6 +206,9 @@ if context_map_enabled; then
   elif [[ "$PRA_CONTEXT_MAP" == serena ]]; then
     context_status=unavailable
   fi
+  if [[ -n "${WORKFLOW_MODE:-}" ]]; then
+    log_info "context lookup: $context_status, caller pages: $CALLER_PAGE_COUNT"
+  fi
   ui_event context --name "$context_status"
 fi
 
@@ -279,7 +282,7 @@ fi
 
 # Preserve only accounting sidecars from the Intent finder in the clone.
 if [[ -n "$INTENT_DIR" ]]; then
-  for artifact in "${LENS_RAW_FILES[1]}.cost" "${LENS_RAW_FILES[1]}.tokens"; do
+  for artifact in "${LENS_RAW_FILES[1]}.cost" "${LENS_RAW_FILES[1]}.tokens" "${LENS_RAW_FILES[1]}.usage.json"; do
     [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
   done
 fi

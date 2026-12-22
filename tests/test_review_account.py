@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import pty
+import select
 import shutil
 import subprocess
 from pathlib import Path
@@ -30,10 +31,8 @@ def _run_review(command, env, *, terminal, answer):
         result = subprocess.run(
             command, stdin=slave, stdout=slave, stderr=slave, env=env, timeout=5
         )
-        os.close(slave)
-        slave = -1
         chunks = []
-        while True:
+        while select.select([master], [], [], 0)[0]:
             try:
                 chunk = os.read(master, 4096)
             except OSError as exc:
@@ -43,6 +42,8 @@ def _run_review(command, env, *, terminal, answer):
             if not chunk:
                 break
             chunks.append(chunk)
+        os.close(slave)
+        slave = -1
         return result, b"".join(chunks).decode()
     finally:
         os.close(master)

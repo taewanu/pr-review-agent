@@ -12,6 +12,9 @@ log_step "merging role findings"
 # Keep duplicates together until the Verifier can compare them.
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
+if [[ -n "${BOUNDED_STATE:-}" ]]; then
+  merge_args+=(--strict-findings)
+fi
 if ((code_member_count > 1)) && [[ -n "${FAILED_FINDER_RAWS[0]:-}" ]]; then
   review_rc=0
   for role_i in "${!FAILED_FINDER_RAWS[@]}"; do
@@ -54,6 +57,9 @@ if [[ -n "${BOUNDED_STATE:-}" ]]; then
   if [[ "$PRA_BOUNDED_REVIEW" == selective ]]; then
     plan="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
     log_info "Selective verification $plan"
+    if [[ "${WORKFLOW_MODE:-}" == test ]]; then
+      printf '%s\n' "$plan" >"$SCRATCH/.pr-review-reflection.json"
+    fi
     jq --argjson plan "$plan" '
       if ($plan.contradicted_indices | length) > 0 then .summary = "" else . end |
       .comments |= [. as $all | $plan.verify_indices[] as $i | $all[$i]]' \
@@ -121,7 +127,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
 
   # A failed batch must not discard the cost of its completed peers.
   for batch_raw in "${batch_raw_files[@]}"; do
-    for artifact in "${batch_raw}.cost" "${batch_raw}.tokens"; do
+    for artifact in "${batch_raw}.cost" "${batch_raw}.tokens" "${batch_raw}.usage.json"; do
       [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
     done
   done
@@ -165,6 +171,9 @@ fi
 if [[ -n "${BOUNDED_STATE:-}" && "${PRA_BOUNDED_REVIEW:-}" == shadow ]]; then
   comparison="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
   log_info "Verification shadow $comparison"
+  if [[ "${WORKFLOW_MODE:-}" == test ]]; then
+    printf '%s\n' "$comparison" >"$SCRATCH/.pr-review-reflection.json"
+  fi
 fi
 # The editor can exit zero with warnings; forward them before deleting scratch.
 log_degradation_warnings "$EDIT_ERR"

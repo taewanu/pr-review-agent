@@ -6,14 +6,36 @@ DRY_RUN=0
 LAST_SHA=""
 AT_SHA=""
 APP_ID=""
+WORKFLOW_MODE=""
+WORKFLOW_HEAD=""
+full_sha='^[0-9a-f]{40}$'
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --workflow-test | --workflow-live)
+      if [[ -n "$WORKFLOW_MODE" ]]; then
+        log_err "choose one workflow mode"
+        exit 1
+      fi
+      WORKFLOW_MODE="${1#--workflow-}"
+      shift
+      if [[ "$WORKFLOW_MODE" == test ]]; then
+        DRY_RUN=1
+        KEEP_SCRATCH=1
+      else
+        if [[ ! "${1:-}" =~ $full_sha ]]; then
+          log_err "--workflow-live requires the current full PR head SHA"
+          exit 1
+        fi
+        WORKFLOW_HEAD="$1"
+        shift
+      fi
+      ;;
     --keep-scratch)
       KEEP_SCRATCH=1
       shift
       ;;
     --app-id)
-      if [[ $# -lt 2 ]]; then
+      if [[ $# -lt 2 || "$2" == --workflow-* ]]; then
         log_err "--app-id requires a value"
         exit 1
       fi
@@ -28,7 +50,7 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       # GitHub's SHA fetch needs a full object ID.
-      if [[ ! "$2" =~ ^[0-9a-f]{40}$ ]]; then
+      if [[ ! "$2" =~ $full_sha ]]; then
         log_err "--at-sha needs a full 40-character sha, got '$2'"
         exit 1
       fi
@@ -45,7 +67,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --last-sha)
-      if [[ $# -lt 2 ]]; then
+      if [[ $# -lt 2 || "$2" == --workflow-* ]]; then
         log_err "--last-sha requires a value"
         exit 1
       fi
@@ -70,20 +92,40 @@ if [[ $# -ne 1 ]]; then
     log_err "$(($# - 1)) extra argument(s) after the PR URL:$extra_args"
   fi
   log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--at-sha <sha>] [--last-sha <sha>] <pr-url>"
+  log_err "       review-pr.sh (--workflow-test | --workflow-live <head-sha>) <pr-url>"
   printf 'Example: bash daemon/review-pr.sh https://github.com/taewanu/pr-review-agent/pull/374\n' >&2
   exit 1
 fi
 
 BOUNDED_STATE=""
+if [[ -n "$WORKFLOW_MODE" ]]; then
+  if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 || -n "$LAST_SHA" ||
+    ("$WORKFLOW_MODE" == live && "$DRY_RUN" == 1) ||
+    ! "$1" =~ ^https://github\.com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/pull/[1-9][0-9]*$ ]]; then
+    log_err "workflow requires one full PR URL. Do not use polling, incremental review or mixed live and dry-run flags."
+    exit 1
+  fi
+  PRA_BOUNDED_REVIEW="${PRA_BOUNDED_REVIEW:-selective}"
+  PRA_CONTEXT_MAP="${PRA_CONTEXT_MAP:-serena}"
+  if [[ "$PRA_CONTEXT_MAP" != serena && "$PRA_CONTEXT_MAP" != select ]]; then
+    log_err "PRA_CONTEXT_MAP requires serena or select for the workflow"
+    exit 1
+  fi
+  serena_python="${HOME:-}/.local/share/pr-review-agent/serena/venv/bin/python"
+  unset PRA_MCP_PYTHON
+  if [[ -x "$serena_python" ]]; then
+    export PRA_MCP_PYTHON="$serena_python"
+  fi
+fi
 if [[ -n "${PRA_BOUNDED_DIFF:-}" && (-z "${PRA_BOUNDED_REVIEW:-}" ||
   ! "$PRA_BOUNDED_DIFF" =~ ^(inline|lookup)$) ]]; then
-  log_err "PRA_BOUNDED_DIFF requires inline or lookup and a bounded dry run"
+  log_err "PRA_BOUNDED_DIFF requires inline or lookup and bounded review"
   exit 1
 fi
 if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
-  if [[ "$DRY_RUN" != 1 || "${SKIP_EDITOR:-0}" != 0 ||
+  if [[ ("$DRY_RUN" != 1 && "$WORKFLOW_MODE" != live) || "${SKIP_EDITOR:-0}" != 0 ||
     ! "$PRA_BOUNDED_REVIEW" =~ ^(shadow|selective)$ ]]; then
-    log_err "PRA_BOUNDED_REVIEW requires shadow or selective, --dry-run and verification enabled"
+    log_err "PRA_BOUNDED_REVIEW requires shadow or selective, verification enabled and either --dry-run or --workflow-live"
     exit 1
   fi
 fi
@@ -134,10 +176,26 @@ offer_initial_review_setup() {
   run_review_model_setup
 }
 
-offer_initial_review_setup
-REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
-REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
-REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
+if [[ -n "$WORKFLOW_MODE" ]]; then
+  REVIEW_HARNESS=codex
+  REVIEW_MODEL=gpt-5.6-luna
+  REVIEW_EFFORT=low
+  REVIEW_FALLBACK_TARGETS=""
+  CODE_FINDER_COUNCIL_MODELS="codex:$REVIEW_MODEL,codex:gpt-5.6-terra"
+  for step in intent security verifier-code verifier-intent verifier-security; do
+    printf -v "$(step_model_key "$step")" '%s' "codex:$REVIEW_MODEL"
+  done
+  RISK_CHECK_MODEL=agy:gemini-4-neon
+  for step in risk-check code code-2 intent security verifier-code verifier-intent verifier-security; do
+    printf -v "$(step_effort_key "$step")" '%s' "$REVIEW_EFFORT"
+  done
+  log_info "workflow $WORKFLOW_MODE: $PRA_CONTEXT_MAP, $PRA_BOUNDED_REVIEW, risk check $RISK_CHECK_MODEL, Codex $REVIEW_EFFORT"
+else
+  offer_initial_review_setup
+  REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
+  REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
+  REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
+fi
 if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex ]]; then
   log_err "Bounded review supports only Codex"
   exit 1
@@ -254,7 +312,7 @@ on_exit() {
   fi
   ui_event review-end --code "$1"
   cleanup
-  if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 ]]; then
+  if [[ "${REVIEW_ACCOUNT_FAILED:-0}" == 1 && -z "${WORKFLOW_MODE:-}" ]]; then
     offer_review_model_retry
   fi
 }

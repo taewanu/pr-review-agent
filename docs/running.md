@@ -244,9 +244,24 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 
 When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
 
+### Test the complete workflow on one PR
+
+Run `bash daemon/review-pr.sh --workflow-test "$PR_URL"` from a configured checkout on macOS. Use the canonical GitHub PR URL without a trailing slash or query. This reads GitHub and uses model quota. It keeps the checkout and posts nothing. For a local test with simulated GitHub and model responses, run `python3 -m pytest -q tests/test_integrated_review.py`.
+
+Both workflow commands use low effort, ignore saved model choices and disable quota fallbacks for this run. They leave setup and polling unchanged.
+
+- Gemini Neon via `agy` gets the numbered diff for Risk Check when routing needs it. The workspace starts empty. The daemon requests tool restrictions and rejects reported tool activity.
+- Codex Luna runs the first Code Finder, conditional Intent and Security Finders, and independent Verifiers. A risky change adds a second Code Finder on Codex Terra. Verifiers run only for remaining findings of their type.
+- The preset requests sandboxed Serena lookup and logs the actual source of the index. `fallback` means only local results were available. Set `PRA_CONTEXT_MAP=select` for local indexing alone. The preset uses the installed Serena Python for MCP when available, otherwise the daemon Python. It ignores `PRA_MCP_PYTHON`.
+- Verification defaults to `selective`. Set `PRA_BOUNDED_REVIEW=shadow` to measure proposed exclusions while retaining every verification batch. Both modes stop on missing or malformed Finder responses.
+
+The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.json` alongside the dry-run results. The budget counts tool calls and returned bytes. Token totals include only reported usage. A small tool budget cannot guarantee a token ceiling.
+
+**Live posting requires a separate command.** Only run `bash daemon/review-pr.sh --workflow-live "$HEAD_SHA" "$PR_URL"` to post a new review. Supply the full current PR head SHA. The daemon checks it before checkout, before publication and immediately before each review or file comment request. A mismatch stops remaining posts. Earlier comments, statuses and checks can remain. A push between the final read and the write can still make the pinned review outdated. Neither command accepts polling or incremental reviews. Only the test command accepts `--at-sha`. Omit both workflow flags to return to the configured workflow.
+
 ### Bounded dry runs
 
-Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. This experiment requires a Codex-only workflow, verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
+Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex for source access, verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
 
 With `PR_URL` set to the full PR URL, check the tool environment first. The last command calls models and consumes quota.
 
@@ -293,7 +308,7 @@ Set `PRA_CONTEXT_MAP=select` to give each Code Finder every caller and test loca
 
 Up to 4 KiB of grouped locations goes directly into each Code Finder prompt. Larger lists go into `.pr-review-callers.jsonl`, one page per line. Standard reviews ask each Code Finder to read every page but cannot confirm that it did. The daemon omits the optional navigation map if it exceeds 4 KiB in these modes.
 
-Bounded dry runs deliver large lists through `caller_locations(page)` instead. This also applies to local indexing with `PRA_CONTEXT_MAP=1` because bounded Finders cannot open files directly. Before the Finder stage, the daemon checks whether the remaining shared budget can cover the required pages and each Code Finder’s mandatory patch read in lookup mode. Other tool calls can still consume that budget. The run stops as incomplete if any required page goes unread. A page read confirms delivery only. It cannot establish that the model checked every call in source.
+Bounded reviews deliver large lists through `caller_locations(page)` instead. This also applies to local indexing with `PRA_CONTEXT_MAP=1` because bounded Finders cannot open files directly. Before the Finder stage, the daemon checks whether the remaining shared budget can cover the required pages and each Code Finder’s mandatory patch read in lookup mode. Other tool calls can still consume that budget. The run stops as incomplete if any required page goes unread. A page read confirms delivery only. It cannot establish that the model checked every call in source.
 
 Set `PRA_CONTEXT_MAP=serena` to add Python and TypeScript call sites from Serena's SolidLSP. Pyright handles Python and TypeScript's native language server handles TS and TSX. Tree-sitter checks that each reference points at a call or JSX component before it enters the index. The local index still supplies possible calls, including aliases that Pyright can report only at their import. Both sources can miss calls or match unrelated symbols. Check the source even when the index is empty.
 
