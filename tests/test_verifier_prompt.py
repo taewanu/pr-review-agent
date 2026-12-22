@@ -440,3 +440,58 @@ def test_end_to_end_dedup_within_finder_and_separate_across_finders(tmp_path):
         ("intent", "**Description mismatch.** Bound params missing."),
     ]
     assert all("code_assertion" not in c and "intent_claim" not in c for c in final["comments"])
+
+
+def test_mixed_pr_sends_pr_description_only_to_intent_batch(tmp_path):
+    # A PR with both Code and Intent findings: the Code Verifier batch must not
+    # see the PR description, while the Intent Verifier batch receives it.
+    author = {
+        "summary": "s",
+        "comments": [
+            _finding("code", body="**SQL injection.** Raw f-string query."),
+            _finding("intent", body="**Description mismatch.** PR claims bound params."),
+        ],
+    }
+    written = verifier_prompt.write_batch_prompts(
+        author, PACK, tmp_path, DIFF, bounded_diff=RAW_DIFF, intent_text=SAMPLE_INTENT
+    )
+    by_finder = {finder: path.read_text() for finder, path in written}
+    assert set(by_finder) == {"code", "intent"}
+    assert "WHAT THE CHANGE SAYS IT DOES" not in by_finder["code"]
+    assert "Switches all SQL to bound params." not in by_finder["code"]
+    assert "=== WHAT THE CHANGE SAYS IT DOES (for intent findings) ===" in by_finder["intent"]
+    assert "Switches all SQL to bound params." in by_finder["intent"]
+
+
+def test_write_batch_prompts_scopes_and_reduces_each_batch(tmp_path):
+    geometry = "M 10 20 " + "L 30 40 " * 20 + "Z"
+    diff = (
+        "diff --git a/icon.svg b/icon.svg\n"
+        "--- a/icon.svg\n"
+        "+++ b/icon.svg\n"
+        "@@ -1 +1 @@\n"
+        f'-<path d="{geometry}"/>\n+<path d="{geometry}" fill="red"/>\n'
+        "diff --git a/src/db.py b/src/db.py\n"
+        "--- a/src/db.py\n"
+        "+++ b/src/db.py\n"
+        "@@ -1 +1 @@\n-old\n+new\n"
+    )
+    author = {
+        "summary": "",
+        "comments": [
+            _finding("code", path="icon.svg", line=1),
+            _finding("security", path="src/db.py", line=1),
+        ],
+    }
+
+    written = verifier_prompt.write_batch_prompts(
+        author, PACK, tmp_path, verifier_prompt.Diff.parse(diff), bounded_diff=diff
+    )
+    prompts = {finder: path.read_text() for finder, path in written}
+
+    assert geometry not in prompts["code"]
+    assert "[… " in prompts["code"]
+    assert "src/db.py" not in prompts["code"]
+    assert "icon.svg" not in prompts["security"]
+    assert PACK not in prompts["security"]
+    assert "=== DIFF (line-numbered) ===" in prompts["security"]

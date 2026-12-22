@@ -28,6 +28,7 @@ from typing import Literal
 from pydantic import (
     BaseModel,
     Field,
+    StrictBool,
     StrictInt,
     ValidationError,
     field_validator,
@@ -73,6 +74,9 @@ class EditDecision(BaseModel):
     body: str | None = None
     merge_indices: list[StrictInt] = Field(default_factory=list)
     changed_path: ChangedPath | None = None
+    missing_requirement: str | None = None
+    intent_quote: str | None = None
+    description_only: StrictBool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -85,10 +89,15 @@ class EditDecision(BaseModel):
             return {**value, "changed_path": {**path, "reason": reason}}
         return value
 
-    @field_validator("body", mode="before")
+    @field_validator("body", "missing_requirement", "intent_quote", mode="before")
     @classmethod
     def ignore_non_string(cls, value: object) -> str | None:
         return value if isinstance(value, str) else None
+
+    @field_validator("description_only", mode="before")
+    @classmethod
+    def ignore_non_boolean(cls, value: object) -> bool | None:
+        return value if isinstance(value, bool) else None
 
     @field_validator("changed_path", mode="before")
     @classmethod
@@ -181,6 +190,8 @@ def apply_edits(
     diff: Diff | None = None,
     intent_text: str = "",
     repo: Path | None = None,
+    bounded: bool = False,
+    require_intent_quote: bool = False,
 ) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -247,7 +258,7 @@ def apply_edits(
             dropped.append(i)
             continue
         is_intent = verifier_prompt.finder_of(comment) == verifier_prompt.INTENT_FINDER
-        if is_intent:
+        if is_intent and not bounded:
             if not _matches_intent_claim(comment, intent_claims):
                 print(f"editor-drop: finding {i} has no valid intent evidence", file=sys.stderr)
                 gate_dropped.add(i)
@@ -260,7 +271,27 @@ def apply_edits(
                 comment = resolved
         if diff is not None:
             evidence = decision.changed_path
-            if evidence is None or not evidence.matches(diff):
+            requirement = " ".join((decision.missing_requirement or "").split())
+            has_intent_evidence = (
+                bounded
+                and comment.get("finder") == "intent"
+                and comment.get("type") == "intent"
+                and bool(requirement)
+                and requirement in intent_claims
+            )
+            if (
+                require_intent_quote
+                and comment.get("finder") == "intent"
+                and not has_intent_evidence
+            ):
+                quote = " ".join((decision.intent_quote or "").split())
+                if not quote or quote not in intent_claims:
+                    print(
+                        f"editor-drop: finding {i} lacks a matching intent quote", file=sys.stderr
+                    )
+                    gate_dropped.add(i)
+                    continue
+            if not has_intent_evidence and (evidence is None or not evidence.matches(diff)):
                 print(
                     f"editor-drop: finding {i} has no valid changed-path evidence", file=sys.stderr
                 )
@@ -269,10 +300,19 @@ def apply_edits(
         checked = _voice_checked_comment(
             comment,
             i,
-            None if is_intent else decision.body,
+            None if is_intent and not bounded else decision.body,
             merged=bool(decision.merge_indices),
         )
         if checked is not None:
+            if bounded and checked.get("finder") == "intent" and checked.get("type") == "intent":
+                if decision.description_only is not None:
+                    checked = {**checked, "description_only": decision.description_only}
+                elif any(
+                    comments[duplicate].get("type") == "intent"
+                    and comments[duplicate].get("description_only") is True
+                    for duplicate in decision.merge_indices
+                ):
+                    checked = {**checked, "description_only": True}
             survivors.append(checked)
         else:
             gate_dropped.add(i)
@@ -327,6 +367,8 @@ def finalize(
     diff: Diff | None = None,
     intent_text: str = "",
     repo: Path | None = None,
+    bounded: bool = False,
+    require_intent_quote: bool = False,
 ) -> dict:
     """Return the gated final payload.
 
@@ -340,7 +382,7 @@ def finalize(
         intent_claims = " ".join(intent_text.split())
         survivors = []
         for i, comment in enumerate(comments):
-            if verifier_prompt.finder_of(comment) == verifier_prompt.INTENT_FINDER:
+            if not bounded and verifier_prompt.finder_of(comment) == verifier_prompt.INTENT_FINDER:
                 if not _matches_intent_claim(comment, intent_claims):
                     continue
                 if diff is not None:
@@ -358,7 +400,15 @@ def finalize(
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
-    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text, repo=repo)
+    final = apply_edits(
+        author,
+        parsed,
+        diff=diff,
+        intent_text=intent_text,
+        require_intent_quote=require_intent_quote,
+        bounded=bounded,
+        repo=repo,
+    )
     _check_summary(final["summary"], check_fidelity=True)
     return final
 
@@ -405,6 +455,8 @@ def main() -> int:
     parser.add_argument("--diff", type=Path, help="unified PR diff; required with --edits")
     parser.add_argument("--repo", type=Path, help="checked-out HEAD source")
     parser.add_argument("--intent", type=Path, help="private claims used to check Intent findings")
+    parser.add_argument("--bounded", action="store_true")
+    parser.add_argument("--require-intent-quote", action="store_true")
     parser.add_argument(
         "--edits",
         action="append",
@@ -453,7 +505,17 @@ def main() -> int:
         return 0
 
     try:
-        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text, repo=args.repo))
+        return emit(
+            finalize(
+                author,
+                edits_raw,
+                diff=diff,
+                intent_text=intent_text,
+                require_intent_quote=args.require_intent_quote,
+                bounded=args.bounded or args.require_intent_quote,
+                repo=args.repo,
+            )
+        )
     except ApplyError as exc:
         # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:
@@ -465,6 +527,7 @@ def main() -> int:
                 diff=diff if args.repo else None,
                 intent_text=intent_text,
                 repo=args.repo,
+                bounded=args.bounded or args.require_intent_quote,
             )
             return emit(append_editor_bypass_note(draft))
         print(f"category={exc.category}", file=sys.stderr)

@@ -12,7 +12,7 @@ from io import BytesIO
 from pathlib import Path
 
 from anchor_findings import Diff, change_positions
-from context_symbols import analyze, language
+from context_symbols import Positions, analyze, language
 
 MAX_FILE_BYTES = 256 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -176,7 +176,9 @@ def _select_callers(candidates, diff):
     return selected
 
 
-def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) -> str:
+def build_map(
+    repo: Path, diff: str, revision: str = "HEAD", *, select=False, serena=False, sandbox=False
+) -> str:
     changed = defaultdict(set)
     for path, line in change_positions(diff):
         if language(path):
@@ -187,9 +189,16 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
     paths, selected = _source_tree(repo, changed, revision)
     if not selected or selected[0][0] not in changed:
         return ""
+    sources = {}
+    coordinates = {}
     parsed = []
     for path, lang, source in _sources(repo, selected):
-        functions, calls, file_imports, imported_bindings = analyze(lang, source)
+        if serena and path.endswith((".py", ".ts", ".tsx")):
+            sources[path] = source
+            coordinates[path] = Positions()
+        functions, calls, file_imports, imported_bindings = analyze(
+            lang, source, positions=coordinates.get(path)
+        )
         parsed.append((path, lang, functions, calls, file_imports, imported_bindings))
 
     definitions = defaultdict(list)
@@ -231,7 +240,19 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
             if index < len(lines) and lines[index] <= function.end:
                 touched.append((family, path, function, outgoing[function]))
 
+    semantic = {}
+    if sources:
+        from serena_context import lookup
+
+        queries = {}
+        for _, path, fn, _ in touched:
+            if path in coordinates and len(definitions_by_path[path, fn.name]) == 1:
+                location = coordinates[path].definitions[fn.start, fn.name]
+                queries[path, fn.start, fn.name] = (path, *location)
+        semantic = lookup(sources, queries, coordinates, sandbox=sandbox)
+
     records = []
+    extra_locations = []
     direct_callers = []
     used = 3  # brackets and trailing newline
     for family, source_path, function, targets in touched:
@@ -240,7 +261,8 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
         if len(locations) != 1:
             continue
         callers, tests = [], []
-        candidates = list(references[family, name, source_path])
+        hits = semantic.get((source_path, function.start, name), [])
+        candidates = [*hits, *references[family, name, source_path]]
         if select:
             direct_callers.extend(
                 (bool(TEST_PATH.search(path)), locations[0], name, path, line)
@@ -248,13 +270,21 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
                 if path != source_path
             )
         if len(definitions[family, name]) == 1:
-            candidates += references[family, name, None]
+            candidates.extend(references[family, name, None])
+        overflow = []
+        seen = set()
         for path, line in candidates:
             if path == source_path and function.start <= line <= function.end:
                 continue
             group = tests if TEST_PATH.search(path) else callers
-            if len(group) < 3 and f"{path}:{line}" not in group:
-                group.append(f"{path}:{line}")
+            location = f"{path}:{line}"
+            if location in seen:
+                continue
+            seen.add(location)
+            if len(group) < 3:
+                group.append(location)
+            elif hits and len(overflow) < 128:
+                overflow.append((group, location))
         callees = {}
         for target in targets:
             if target in imported_calls[source_path]:
@@ -282,6 +312,14 @@ def build_map(repo: Path, diff: str, revision: str = "HEAD", *, select=False) ->
         if used + len(encoded) + bool(records) <= MAX_MAP_BYTES:
             used += len(encoded) + bool(records)
             records.append(record)
+            extra_locations.extend(overflow)
+
+    # Spend remaining space on references only after every changed function got a turn.
+    for group, location in extra_locations:
+        size = len(json.dumps(location)) + 1
+        if used + size <= MAX_MAP_BYTES:
+            group.append(location)
+            used += size
     links = _select_callers(direct_callers, diff) if direct_callers else {}
     if not records and not links:
         return ""
@@ -296,10 +334,20 @@ def main() -> int:
     parser.add_argument(
         "--select", action="store_true", help="also select imported callers outside the diff"
     )
+    parser.add_argument(
+        "--serena", action="store_true", help="include Python and TypeScript call sites from Serena"
+    )
+    parser.add_argument("--sandbox", action="store_true", help="require OS isolation for Serena")
     args = parser.parse_args()
     try:
         diff = sys.stdin.read() if args.diff == "-" else Path(args.diff).read_text(errors="replace")
-        output = build_map(args.repo, diff, select=args.select)
+        output = build_map(
+            args.repo,
+            diff,
+            select=args.select or args.serena,
+            serena=args.serena,
+            sandbox=args.sandbox,
+        )
     except (ImportError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Context map unavailable ({type(exc).__name__})", file=sys.stderr)
         return 1

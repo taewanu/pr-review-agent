@@ -1031,3 +1031,92 @@ def test_cli_filters_voice_violations_even_without_usable_verifier_output(tmp_pa
         result.stderr
     )
     assert ("warning=editor-bypassed" in result.stderr) == bypass
+
+
+def test_bounded_intent_keep_requires_the_claim_and_changed_code(tmp_path):
+    claim = "Exports retain their original file names."
+    intent = tmp_path / "intent.txt"
+    intent.write_text(claim)
+    author = _author(
+        "**Names change.**",
+        "**Unpromised format.**",
+        "**Missing evidence.**",
+        "**No changed line.**",
+        "**Code bug.**",
+    )
+    for c in author["comments"][:-1]:
+        c.update(finder="intent", type="intent")
+    decisions = [
+        {
+            "index": i,
+            "action": "keep",
+            "changed_path": _changed_path(line=4, side="old"),
+            "intent_quote": q,
+        }
+        for i, q in enumerate((claim, "All exports are compressed.", None, claim, None))
+    ]
+    del decisions[3]["changed_path"]
+    raw = _fence({"summary": "Five findings.", "decisions": decisions})
+    result = _run_main(tmp_path, author, raw, "--intent", str(intent), "--require-intent-quote")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "summary": "",
+        "comments": [author["comments"][0], author["comments"][4]],
+    }
+    assert result.stderr.count("lacks a matching intent quote") == 2
+
+
+def test_merge_preserves_description_routing_if_only_duplicate_was_marked():
+    author = _author("**Stale claim.**", "**Same stale claim.**", "**Unrelated bug.**")
+    author["comments"][0].update(finder="intent", type="intent", description_only=True)
+    author["comments"][1].update(finder="intent", type="intent")
+    edits = apply_edits.EditorPayload.model_validate(
+        {
+            "summary": "Two findings stand.",
+            "decisions": [
+                {"index": 0, "action": "drop"},
+                {"index": 1, "action": "keep", "merge_indices": [0]},
+                {"index": 2, "action": "keep"},
+            ],
+        }
+    )
+    assert apply_edits.apply_edits(author, edits, bounded=True)["comments"] == [
+        {**author["comments"][1], "description_only": True},
+        author["comments"][2],
+    ]
+
+
+def test_description_classification_can_only_be_overridden_for_intent_findings():
+    author = _author("**Code needs changing.**", "**Other code needs changing.**")
+    author["comments"][0].update(finder="intent", type="intent", description_only=True)
+    decisions = [
+        {"index": 0, "action": "keep", "description_only": False},
+        {"index": 1, "action": "keep", "description_only": True},
+    ]
+    edits = apply_edits._parse_edits(_fence({"summary": "Two code fixes.", "decisions": decisions}))
+    assert apply_edits.apply_edits(author, edits, bounded=True)["comments"] == [
+        {**author["comments"][0], "description_only": False},
+        author["comments"][1],
+    ]
+
+
+def test_cli_keeps_only_intent_omissions_quoting_a_supplied_claim(tmp_path):
+    claim = "Authenticated users can export CSV."
+    intent = tmp_path / "intent.txt"
+    intent.write_text(f"## PR description\n\n{claim}\n")
+    author = _author("**CSV export is missing.**", "**Invented promise.**", "**Code bug.**")
+    for comment in author["comments"][:2]:
+        comment.update(finder="intent", type="intent")
+    edits = _fence(
+        {
+            "summary": "Three findings confirmed.",
+            "decisions": [
+                {"index": index, "action": "keep", "missing_requirement": quote}
+                for index, quote in enumerate((claim, "CSV exports are signed.", claim))
+            ],
+        }
+    )
+    result = _run_main(tmp_path, author, edits, "--intent", str(intent), "--bounded")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"summary": "", "comments": author["comments"][:1]}
+    assert result.stderr.count("has no valid changed-path evidence") == 2

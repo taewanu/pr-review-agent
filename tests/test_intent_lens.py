@@ -64,7 +64,9 @@ def _intent_setup_source(source: str) -> str:
 
 
 def _pack_source(source: str) -> str:
-    return source[source.index("CONTEXT_BASENAME=") : source.index("# Wall-clock backstop")]
+    end = source.index("# Wall-clock backstop")
+    start = source.rindex('if [[ -z "${BOUNDED_STATE:-}" ]]', 0, end)
+    return source[start:end]
 
 
 def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_path):
@@ -153,7 +155,8 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     assert result.returncode == 0, result.stderr
 
 
-def test_editor_never_receives_pr_claims_even_for_intent_findings(tmp_path):
+@pytest.mark.parametrize("bounded", [False, True])
+def test_editor_receives_pr_claims_only_for_bounded_intent_findings(tmp_path, bounded):
     source = review_script_text(REVIEW_PR)
     intent = _intent_setup_source(source)
     dispatch = source[
@@ -175,6 +178,9 @@ def test_editor_never_receives_pr_claims_even_for_intent_findings(tmp_path):
     NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
     DIFF_FILE="$SCRATCH/diff"
     printf '%s\n' '--- a/main.py' '+++ b/main.py' '@@ -1 +1 @@' '-old()' '+new()' >"$DIFF_FILE"
+    cp "$DIFF_FILE" "$NUMBERED_FILE"
+    BOUNDED_STATE="{"state" if bounded else ""}"
+    check_review_budget() {{ :; }}
     GUIDANCE_BASENAME=""
     REVIEW_AGENT_TIMEOUT=10
     REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
@@ -184,6 +190,7 @@ def test_editor_never_receives_pr_claims_even_for_intent_findings(tmp_path):
     INTENT_FILE=""
     run_agent() {{
       case "$6" in
+        review-agent-risk-check) printf '%s' '{{"risky":false}}' >"$4" ;;
         review-agent-code) printf '%s' code >"$4" ;;
         review-agent-intent)
           printf '%s' private-pr-description >"$4"
@@ -198,9 +205,16 @@ def test_editor_never_receives_pr_claims_even_for_intent_findings(tmp_path):
           elif [[ "$?" -ne 1 ]]; then
             return 1
           fi
-          grep -qF .pr-review-context.txt "$3" || return 1
-          if grep -qF private-pr-description "$3"; then return 1; fi
-          if [[ "$finding_type" == intent ]]; then
+          if [[ -n "$BOUNDED_STATE" && "$finding_type" == intent ]]; then
+            grep -qF 'WHAT THE CHANGE SAYS IT DOES' "$3" || return 1
+            grep -qF private-pr-description "$3" || return 1
+          elif grep -qF private-pr-description "$3"; then
+            return 1
+          fi
+          if [[ -z "$BOUNDED_STATE" ]]; then
+            grep -qF .pr-review-context.txt "$3" || return 1
+          fi
+          if [[ -z "$BOUNDED_STATE" && "$finding_type" == intent ]]; then
             grep -qF '"source": "new()"' "$3" || return 1
           fi
           printf '%s' decisions >"$4"
@@ -208,7 +222,7 @@ def test_editor_never_receives_pr_claims_even_for_intent_findings(tmp_path):
       esac
     }}
     {intent}
-    {_pack_source(source)}
+    {"" if bounded else _pack_source(source)}
     {dispatch}
     [[ -f "$SCRATCH/.pr-review-raw-intent.txt.cost" ]]
     for finding_type in bug intent; do
@@ -502,3 +516,128 @@ def test_editor_verifies_source_evidence_without_access_to_intent_file():
     assert "validated HEAD locations" in editor
     assert "cannot check whether a hidden requirement was omitted" in editor
     assert "WHAT THE CHANGE SAYS IT DOES" not in editor
+
+
+def test_bounded_editor_uses_the_original_intent_instructions():
+    editor = subprocess.check_output(
+        [
+            "bash",
+            "-euc",
+            'source "$1"; BOUNDED_STATE=state agent_definition "$2" | jq -r ".[].prompt"',
+            "_",
+            LIB,
+            AGENTS / "review-agent-editor.md",
+        ],
+        text=True,
+    )
+    assert "WHAT THE CHANGE SAYS IT DOES" in editor
+    assert "missing_requirement" in editor
+
+
+@pytest.mark.parametrize("role", ["code", "intent", "security"])
+def test_bounded_code_finder_gets_selected_callers_once(tmp_path, role):
+    result = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            SCRATCH="$2" BOUNDED_STATE="$2/state.sqlite" NUMBERED_FILE=/dev/null
+            SELECTED_CALLERS=caller-location
+            print_role_task "$3" numbered /dev/null
+            """,
+            "_",
+            LIB,
+            tmp_path,
+            role,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.count("caller-location") == int(role == "code")
+
+
+@pytest.mark.parametrize("role", ["code", "code-2", "verifier-code"])
+def test_bounded_code_roles_distinguish_local_defects_from_product_impact(role):
+    instruction = subprocess.check_output(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            BOUNDED_STATE=state
+            if [[ "$2" == code* ]]; then
+                agent_definition "$3/review-agent-code.md" | jq -r ".[].prompt"
+            fi
+            bounded_instructions "$2" inline
+            """,
+            "_",
+            LIB,
+            role,
+            AGENTS,
+        ],
+        text=True,
+    )
+    assert "local behavior" in instruction
+    assert "contract" in instruction
+    assert "caller" in instruction and "product impact" in instruction
+
+
+@pytest.mark.parametrize("role", ["code", "intent"])
+def test_bounded_finders_use_one_source_policy_and_the_shared_contract(role):
+    def definition(state):
+        return subprocess.check_output(
+            [
+                "bash",
+                "-euc",
+                'source "$1"; BOUNDED_STATE="$2"; agent_definition "$3" | jq -r ".[].prompt"',
+                "_",
+                LIB,
+                state,
+                AGENTS / f"review-agent-{role}.md",
+            ],
+            text=True,
+        )
+
+    bounded = definition("state")
+    normal = definition("")
+    assert "shared review context pack" in normal
+    assert "shallow clone" not in bounded
+    assert "shared review context pack" not in bounded
+    assert "without tools" in bounded
+    assert "## Finder output contract" in bounded
+    assert f"## {role.title()}\n" in bounded
+    if role == "code":
+        assert "verification_gap" in bounded
+        assert "Never request the PR description" in bounded
+        assert "read every" not in bounded
+    else:
+        assert "exact statement" in bounded
+        assert "The diff view alone is not enough" not in bounded
+
+
+@pytest.mark.parametrize("has_guide", [False, True])
+def test_bounded_security_finder_knows_whether_guidance_exists(tmp_path, has_guide):
+    guide = tmp_path / "guide.json"
+    guide.write_text('{"REVIEW.md":"scoped security guidance"}')
+    task = subprocess.check_output(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            SCRATCH="$2" BOUNDED_STATE="$2/state.sqlite" NUMBERED_FILE=/dev/null
+            bounded_instructions security per-file
+            print_role_task security numbered /dev/null "$3"
+            """,
+            "_",
+            LIB,
+            tmp_path,
+            guide.name if has_guide else "",
+        ],
+        text=True,
+    )
+    assert "Never use tools to look up repository instructions" in task
+    assert ("no applicable base REVIEW.md" in task) == (not has_guide)
+    assert ("scoped security guidance" in task) == has_guide

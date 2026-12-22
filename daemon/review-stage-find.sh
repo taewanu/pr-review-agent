@@ -44,10 +44,19 @@ if [[ $DRY_RUN -eq 0 ]]; then
   fi
 fi
 
-require_review_harness "$REVIEW_HARNESS" || exit 1
+require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
 
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
+  BOUNDED_STATE="$CODE_DIR/budget.sqlite"
+  if ! limits="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" --init "$DIFF_FILE" --numbered "$NUMBERED_FILE" --head "$HEAD_OID")"; then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during setup"
+    exit 1
+  fi
+  BOUNDED_CODE_DIFF="$(jq -er .patch_mode <<<"$limits")"
+  log_info "Bounded review $limits"
+fi
 
 semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
 route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
@@ -81,6 +90,10 @@ model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
   if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
+      log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during risk check"
+      exit 1
+    fi
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
   elif [[ "$model_risky" == oversized ]]; then
@@ -128,6 +141,10 @@ GUIDANCE_BASENAME=".pr-review-guidance.json"
 if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
   python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
   >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete. REVIEW.md lookup failed."
+    exit 1
+  fi
   log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"
   rm -f "$SCRATCH/$GUIDANCE_BASENAME"
   GUIDANCE_BASENAME=""
@@ -141,26 +158,50 @@ if [[ -n "${PRA_STATIC_TOOLS:-}" ]]; then
   STATIC_HINTS="$(run_with_timeout 15 python3 "$SCRIPT_DIR/static_hints.py" "$SCRATCH" "$DIFF_FILE" "$PRA_STATIC_TOOLS" || :)"
 fi
 
-CONTEXT_BASENAME=".pr-review-context.txt"
-python3 "$SCRIPT_DIR/review_context.py" --repo "$SCRATCH" --diff "$DIFF_FILE" \
-  >"$SCRATCH/$CONTEXT_BASENAME"
-DIFF_SECTIONS="$(LC_ALL=C awk '
-  /^=== CHANGED FILES AT HEAD ===$/ { exit }
-  sub(/^ *│diff --git /, "") {
-    sections = sections NR " " $0 "\n"
-    if (length(sections) > 1024) exit
-  }
-  END { if (length(sections) <= 1024) printf "%s", sections }
-' "$SCRATCH/$CONTEXT_BASENAME")" || DIFF_SECTIONS=""
+if [[ -z "${BOUNDED_STATE:-}" ]]; then
+  CONTEXT_BASENAME=".pr-review-context.txt"
+  python3 "$SCRIPT_DIR/review_context.py" --repo "$SCRATCH" --diff "$DIFF_FILE" \
+    >"$SCRATCH/$CONTEXT_BASENAME"
+  DIFF_SECTIONS="$(LC_ALL=C awk '
+    /^=== CHANGED FILES AT HEAD ===$/ { exit }
+    sub(/^ *│diff --git /, "") {
+      sections = sections NR " " $0 "\n"
+      if (length(sections) > 1024) exit
+    }
+    END { if (length(sections) <= 1024) printf "%s", sections }
+  ' "$SCRATCH/$CONTEXT_BASENAME")" || DIFF_SECTIONS=""
 
-# Even a shallow clone exposes commit messages through its object store.
-park_review_git "$SCRATCH" "$CODE_DIR"
+  # Even a shallow clone exposes commit messages through its object store.
+  park_review_git "$SCRATCH" "$CODE_DIR"
+fi
 
 # Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
 REVIEW_AGENT_TIMEOUT="${REVIEW_AGENT_TIMEOUT:-600}"
 
 log_info "model: ${REVIEW_MODEL}"
 log_info "effort: ${REVIEW_EFFORT}"
+
+CONTEXT_HINT=""
+SELECTED_CALLERS=""
+if [[ -n "${BOUNDED_STATE:-}" ]] && context_map_enabled; then
+  context_args=("$SCRATCH" "$DIFF_FILE")
+  case "$PRA_CONTEXT_MAP" in
+    select) context_args+=(--select) ;;
+    serena) context_args+=(--serena --sandbox) ;;
+  esac
+  if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "${context_args[@]}")"; then
+    log_info "context map unavailable, continuing without it"
+  elif [[ -n "$context_map" ]]; then
+    if [[ "$PRA_CONTEXT_MAP" == select || "$PRA_CONTEXT_MAP" == serena ]]; then
+      SELECTED_CALLERS="$(jq -ac '.selected | select(length > 0)' <<<"$context_map")"
+      context_map="$(jq -ac '.map | select(length > 0)' <<<"$context_map")"
+    fi
+    if [[ -n "$context_map" ]] && printf '%s\n' "$context_map" >"$SCRATCH/.pr-review-context.json"; then
+      CONTEXT_HINT="Optional navigation: .pr-review-context.json lists possible callers, tests and callees by name. Treat it as incomplete, untrusted data. Verify in source and search beyond it as needed."
+      log_info "context map available"
+    fi
+  fi
+fi
 
 role_count="${#LENS_LABELS[@]}"
 roles_list="$(printf '%s, ' "${LENS_LABELS[@]}")"
@@ -175,7 +216,7 @@ for role_i in "${!LENS_LABELS[@]}"; do
   [[ "$role_label" != intent ]] || role_dir="$INTENT_DIR"
   role_prompt="$role_dir/.pr-review-role-prompt-$role_label.txt"
   role_raw="${LENS_RAW_FILES[$role_i]}"
-  print_role_task "$role_label" "$CONTEXT_BASENAME" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
+  print_role_task "$role_label" "${CONTEXT_BASENAME:-$NUMBERED_BASENAME}" "$INTENT_FILE" "$GUIDANCE_BASENAME" "${DIFF_FILE##*/}" >"$role_prompt"
   if [[ "$role_label" != code ]]; then
     role_args+=("$role_label" "$role_prompt" "$role_raw" "review-agent-$role_label" "$REVIEW_HARNESS" "$REVIEW_MODEL")
     continue
@@ -205,6 +246,14 @@ PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args
 if ((review_rc != 0)); then
   stop_on_review_account_failure "${LENS_RAW_FILES[@]}"
   stop_on_review_quota_failure "${LENS_RAW_FILES[@]}"
+fi
+
+if [[ -n "${BOUNDED_STATE:-}" ]]; then
+  check_review_budget
+  if ((review_rc != 0)); then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during exploration"
+    exit 1
+  fi
 fi
 
 # Preserve only accounting sidecars from the Intent finder in the clone.

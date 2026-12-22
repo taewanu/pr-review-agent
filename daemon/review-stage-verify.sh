@@ -46,9 +46,30 @@ fi
 log_degradation_warnings "$EXTRACT_ERR"
 TRUNCATED_COUNT="$(extract_truncated_count "$EXTRACT_ERR")"
 
-EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --repo "$SCRATCH" --truncated-count "$TRUNCATED_COUNT")
-if [[ -s "$INTENT_FILE" ]]; then
-  EDIT_ARGS+=(--intent "$INTENT_FILE")
+if [[ -n "${BOUNDED_STATE:-}" ]]; then
+  reflection_args=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE")
+  if [[ "${PR_RISKY:-true}" != false || "${RUN_SECURITY_FINDER:-true}" == true ]]; then
+    reflection_args+=(--risky)
+  fi
+  if [[ "$PRA_BOUNDED_REVIEW" == selective ]]; then
+    plan="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
+    log_info "Selective verification $plan"
+    jq --argjson plan "$plan" '
+      if ($plan.contradicted_indices | length) > 0 then .summary = "" else . end |
+      .comments |= [. as $all | $plan.verify_indices[] as $i | $all[$i]]' \
+      "$AUTHOR_FILE" >"$CODE_DIR/.pr-review-selected.json"
+    AUTHOR_FILE="$CODE_DIR/.pr-review-selected.json"
+  fi
+fi
+
+EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --truncated-count "$TRUNCATED_COUNT")
+if [[ -n "${BOUNDED_STATE:-}" ]]; then
+  EDIT_ARGS+=(--bounded)
+else
+  EDIT_ARGS+=(--repo "$SCRATCH")
+  if [[ -s "$INTENT_FILE" ]]; then
+    EDIT_ARGS+=(--intent "$INTENT_FILE")
+  fi
 fi
 if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
   EDIT_ARGS+=(--cap-findings)
@@ -60,12 +81,20 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   VERIFIER_BATCHES_FILE="$INTENT_DIR/.pr-review-verifier-batches.tsv"
   verifier_prompt_args=(
     --author "$AUTHOR_FILE"
-    --context-pack "$CONTEXT_BASENAME"
     --diff "$DIFF_FILE"
-    --repo "$SCRATCH"
     --out-dir "$INTENT_DIR"
     --prefix ".pr-review-verifier-prompt"
   )
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
+    verifier_prompt_args+=(--bounded)
+    EDIT_ARGS+=(--require-intent-quote)
+    if [[ -s "$INTENT_FILE" ]]; then
+      verifier_prompt_args+=(--intent "$INTENT_FILE")
+      EDIT_ARGS+=(--intent "$INTENT_FILE")
+    fi
+  else
+    verifier_prompt_args+=(--context-pack "$CONTEXT_BASENAME" --repo "$SCRATCH")
+  fi
   python3 "$SCRIPT_DIR/verifier_prompt.py" "${verifier_prompt_args[@]}" >"$VERIFIER_BATCHES_FILE"
   EDITOR_AGENT_TIMEOUT="${EDITOR_AGENT_TIMEOUT:-600}"
   batch_finders=()
@@ -73,7 +102,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   batch_pids=()
   while IFS=$'\t' read -r batch_finder batch_prompt; do
     [[ -n "$batch_prompt" ]] || continue
-    if context_map_enabled; then
+    if [[ -n "${BOUNDED_STATE:-}" ]] || context_map_enabled; then
       print_context_hint "$batch_finder" >>"$batch_prompt"
     fi
     batch_idx="${#batch_pids[@]}"
@@ -109,6 +138,9 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     done
   done
 
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
+    check_review_budget
+  fi
   for ((batch_idx = 0; batch_idx < ${#batch_pids[@]}; batch_idx++)); do
     batch_finder="${batch_finders[$batch_idx]}"
     batch_raw="${batch_raw_files[$batch_idx]}"
@@ -130,6 +162,9 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
       exit 1
     fi
     EDIT_ARGS+=(--edits "$batch_raw")
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
+      reflection_args+=(--edits "$batch_raw")
+    fi
   done
 fi
 
@@ -138,6 +173,10 @@ if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$FINDINGS_FILE" 2>
   cat "$EDIT_ERR" >&2
   log_failure "$(extract_category "$EDIT_ERR")" "$PR_URL" "$HEAD_OID" "apply_edits.py exited non-zero"
   exit 1
+fi
+if [[ -n "${BOUNDED_STATE:-}" && "${PRA_BOUNDED_REVIEW:-}" == shadow ]]; then
+  comparison="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
+  log_info "Verification shadow $comparison"
 fi
 # The editor can exit zero with warnings; forward them before deleting scratch.
 log_degradation_warnings "$EDIT_ERR"
