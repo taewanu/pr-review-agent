@@ -126,3 +126,20 @@ def test_budget_failure_returns_fixed_incomplete_warning(review) -> None:
             assert str(repo) not in result.content[0].text
 
     asyncio.run(run())
+
+
+def test_byte_limit_warning_starts_on_its_own_line(review):
+    repo, patch, head, state = review
+    state = state.with_name("clipped.sqlite")
+    review_budget.create(state, max_calls=1, max_bytes=4)
+
+    async def run() -> None:
+        async with (
+            stdio_client(parameters(repo, patch, head, state)) as streams,
+            ClientSession(*streams) as session,
+        ):
+            await session.initialize()
+            result = await session.call_tool("file_read", {"path": "sample.txt"})
+            assert result.content[0].text.startswith("1: o\nReview incomplete")
+
+    asyncio.run(run())

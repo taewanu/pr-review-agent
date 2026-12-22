@@ -199,6 +199,14 @@ def bounded_options(state: str, repo: str, diff: str, head: str, role: str) -> l
 
 
 def allowed_item(item: dict, role: str, completed: bool) -> bool:
+    # Codex wraps parallel MCP requests in a sparse exec event and reports each tool separately.
+    if item.get("type") == "tool_call":
+        return (
+            role != "risk-check"
+            and item.get("tool") == "exec"
+            and set(item) == {"id", "type", "tool"}
+            and isinstance(item["id"], str)
+        )
     if item.get("type") in {"agent_message", "reasoning", "todo_list"}:
         return True
     return (

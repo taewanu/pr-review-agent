@@ -123,3 +123,30 @@ def test_bounded_risk_check_has_no_source_access():
     flags = codex_exec.bounded_options("state", "repo", "diff", "head", "risk-check")
     assert "shell_tool" in flags and "shell_snapshot" in flags
     assert "mcp_servers" not in str(flags)
+
+
+def test_only_bare_exec_events_can_wrap_bounded_mcp_calls(tmp_path):
+    wrapper = {"type": "tool_call", "id": "group", "tool": "exec"}
+    call = {"type": "mcp_tool_call", "id": "read", "server": "review", "tool": "file_read"}
+    events = [
+        {"type": "item.started", "item": wrapper},
+        {"type": "item.started", "item": call | {"status": "in_progress"}},
+        {"type": "item.completed", "item": call | {"status": "completed"}},
+        {"type": "item.completed", "item": wrapper},
+        {"type": "turn.completed", "usage": {"input_tokens": 20}},
+    ]
+    assert (
+        codex_exec.format_stream(
+            map(json.dumps, events), "", tmp_path / "tokens", bounded_role="code"
+        )
+        == 0
+    )
+    assert not codex_exec.allowed_item(wrapper, "risk-check", True)
+    for extra in (
+        {"tool": "shell"},
+        {"command": "test"},
+        {"arguments": {}},
+        {"type": "command_execution"},
+        {"error": "failure"},
+    ):
+        assert not codex_exec.allowed_item(wrapper | extra, "code", True)

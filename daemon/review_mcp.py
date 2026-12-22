@@ -42,7 +42,10 @@ def build_server(state: Path, tools: ReviewTools, role: str) -> MCPServer:
             warning = INCOMPLETE_WARNINGS.get(
                 result.get("reason"), "Review incomplete: the bounded result is partial."
             )
-            return f"{result['text']}{warning}\n"
+            text = result["text"]
+            if text and not text.endswith("\n"):
+                text += "\n"
+            return f"{text}{warning}\n"
         return result["text"]
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)

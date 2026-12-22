@@ -492,3 +492,27 @@ def test_editor_verifies_intent_findings_against_the_intent_file():
     assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
         "the Verifier's drop rule would delete every intent finding (ADR 0035)"
     )
+
+
+@pytest.mark.parametrize("role", ["code", "intent", "security"])
+def test_bounded_code_finder_gets_selected_callers_once(tmp_path, role):
+    result = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            SCRATCH="$2" BOUNDED_STATE="$2/state.sqlite" NUMBERED_FILE=/dev/null
+            SELECTED_CALLERS=caller-location
+            print_role_task "$3" numbered /dev/null
+            """,
+            "_",
+            LIB,
+            tmp_path,
+            role,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.count("caller-location") == int(role == "code")

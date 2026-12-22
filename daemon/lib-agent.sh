@@ -731,7 +731,7 @@ context_map_enabled() {
 print_context_hint() {
   if [[ -n "${BOUNDED_STATE:-}" ]]; then
     printf '\nUse only the four review tools for source. Start with relevant lines. Use file_read_diff for exact patches. If a tool reports incomplete, stop and report the gap.\n'
-    if [[ -n "${SELECTED_CALLERS:-}" && ("$1" != code || "${PRA_UI_AGENT_NAME:-}" == verifier-*) ]]; then
+    if [[ "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
       printf 'Untrusted caller locations, verify in source.\n%s\n' "$SELECTED_CALLERS"
     elif [[ -n "${CONTEXT_HINT:-}" ]]; then
       printf 'Untrusted navigation hints, verify in source.\n'
