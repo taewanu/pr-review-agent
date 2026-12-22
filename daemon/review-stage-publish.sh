@@ -1,6 +1,11 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
+  current_meta="$(derive_pr_metadata "$PR_URL")" || exit 1
+  check_workflow_head "$(jq -r '.headRefOid' <<<"$current_meta")"
+fi
+
 if [[ $DRY_RUN -eq 1 ]]; then
   ui_event phase-start --name publish --message "Rendering dry-run review payload"
 else
@@ -8,8 +13,16 @@ else
 fi
 
 review_url=""
-if [[ "$new_findings_total" -gt 0 ]]; then
+if [[ "${WORKFLOW_MODE:-}" == test ]]; then
+  python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" >"$SCRATCH/.pr-review-budget.json"
+fi
+if [[ "$new_findings_total" -gt 0 || -n "${WORKFLOW_MODE:-}" ]]; then
   token_usage="$(python3 "$SCRIPT_DIR/review_tokens.py" "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"})"
+  if [[ -n "${WORKFLOW_MODE:-}" ]]; then
+    log_info "${token_usage:-Token usage unavailable}"
+  fi
+fi
+if [[ "$new_findings_total" -gt 0 ]]; then
   post_args=(
     --owner "$BASE_OWNER"
     --repo "$BASE_REPO"

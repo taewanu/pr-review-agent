@@ -9,6 +9,8 @@ on:
       - daemon/serena_context.py
       - daemon/serena_context.sb
       - tests/test_serena_sandbox.py
+      - tests/test_integrated_review.py
+      - daemon/review-stage-*.sh
   workflow_dispatch:
 
 concurrency:
@@ -33,3 +35,10 @@ jobs:
           "$tools/venv/bin/python" -m pip install serena-agent==2.1.0 pytest==9.2.0
           mise exec -- npm install --prefix "$tools" --ignore-scripts pyright@1.1.414 typescript@7.1.2
           mise exec -- "$tools/venv/bin/python" -m pytest -q -s tests/test_serena_sandbox.py
+      - name: Check caller delivery through the review workflow
+        env:
+          PRA_TEST_SERENA_SANDBOX: "1"
+        run: |
+          tools="$HOME/.local/share/pr-review-agent/serena"
+          "$tools/venv/bin/python" -m pip install tree-sitter tree-sitter-python
+          mise exec -- "$tools/venv/bin/python" -m pytest -q tests/test_integrated_review.py -k "full_workflow and dry"

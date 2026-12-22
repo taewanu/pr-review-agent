@@ -163,6 +163,7 @@ def merge(
     require_each_lens: bool = False,
     failed_indices: set[int] | None = None,
     defer_cap: bool = False,
+    strict_findings: bool = False,
 ) -> ReviewPayload:
     """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
 
@@ -187,8 +188,12 @@ def merge(
     resets = []
     for index, (label, raw) in enumerate(zip(labels, raws, strict=True)):
         try:
-            payload = extract_json.parse_payload(raw, validate_style=validate_style)
+            payload = extract_json.parse_payload(
+                raw, validate_style=validate_style, strict_findings=strict_findings
+            )
         except ExtractError as exc:
+            if strict_findings:
+                raise
             if (reset := session_limit_reset(raw)) is not None:
                 if code_council and label == "code":
                     raise SessionLimitError("a Code Finder hit the session limit", reset) from exc
@@ -250,7 +255,12 @@ def main() -> int:
     argv = sys.argv[1:]
     require_each_lens = "--require-each-lens" in argv
     defer_cap = "--defer-cap" in argv
-    argv = [arg for arg in argv if arg not in ("--require-each-lens", "--defer-cap")]
+    strict_findings = "--strict-findings" in argv
+    argv = [
+        arg
+        for arg in argv
+        if arg not in ("--require-each-lens", "--defer-cap", "--strict-findings")
+    ]
     probe_text = None
     # Consume every occurrence (last wins), mirroring parse_no_style_flag's
     # strip-all behaviour: a duplicated flag must never leak its second copy
@@ -287,6 +297,7 @@ def main() -> int:
             require_each_lens=require_each_lens,
             failed_indices={i for i, path in enumerate(paths) if path in failed_paths},
             defer_cap=defer_cap,
+            strict_findings=strict_findings,
         )
     except ExtractError as exc:
         print(f"category={exc.category}", file=sys.stderr)

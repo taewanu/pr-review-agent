@@ -28,6 +28,16 @@ HEAD_REPO="${HEAD_REPO_OWNER}/${HEAD_REPO_NAME}"
 HEAD_REPO_URL="https://github.com/${HEAD_REPO}"
 log_info "head: ${HEAD_REPO}@${HEAD_REF} (${HEAD_OID:0:12})"
 
+check_workflow_head() {
+  if [[ "$WORKFLOW_HEAD" != "$1" ]]; then
+    log_err "workflow stopped because the PR head differs from the requested SHA"
+    exit 1
+  fi
+}
+if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
+  check_workflow_head "$HEAD_OID"
+fi
+
 # Use the pinned SHA for anchoring, but the live ref for fetching the PR head.
 if [[ -n "$AT_SHA" ]]; then
   HEAD_OID="$AT_SHA"
