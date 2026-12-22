@@ -573,3 +573,29 @@ def test_bounded_finders_use_one_source_policy_and_the_shared_contract(role):
     else:
         assert "exact statement" in bounded
         assert "The diff view alone is not enough" not in bounded
+
+
+@pytest.mark.parametrize("has_guide", [False, True])
+def test_bounded_security_finder_knows_whether_guidance_exists(tmp_path, has_guide):
+    guide = tmp_path / "guide.json"
+    guide.write_text('{"REVIEW.md":"scoped security guidance"}')
+    task = subprocess.check_output(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            SCRATCH="$2" BOUNDED_STATE="$2/state.sqlite" NUMBERED_FILE=/dev/null
+            bounded_instructions security per-file
+            print_role_task security numbered /dev/null "$3"
+            """,
+            "_",
+            LIB,
+            tmp_path,
+            guide.name if has_guide else "",
+        ],
+        text=True,
+    )
+    assert "Never use tools to look up repository instructions" in task
+    assert ("no applicable base REVIEW.md" in task) == (not has_guide)
+    assert ("scoped security guidance" in task) == has_guide
