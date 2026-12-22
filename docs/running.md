@@ -256,7 +256,7 @@ python3 daemon/codex_exec.py check --bounded
 PRA_BOUNDED_REVIEW=shadow PRA_MCP_PYTHON="$PRA_MCP_PYTHON" bash daemon/review-pr.sh --dry-run "$PR_URL"
 ```
 
-Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search and patch lookups. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
+Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search, patch lookups and caller pages. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
 
 The bounded preflight checks the Codex arguments with an empty prompt and confirms that the CLI reports the shell and subagent features disabled. Standard reviews still require the sandboxed command probe. A bounded run rejects unexpected tool events and fails on incomplete evidence.
 
@@ -289,9 +289,11 @@ rm -f "$patch_file"
 
 For a review, run `PRA_CONTEXT_MAP=1 bash daemon/review-pr.sh --dry-run "$PR_URL"` with the full PR URL in `PR_URL`. A dry run still consumes model tokens. Finder and Verifier prompts point to the same optional `.pr-review-context.json` in the clone. The file contains only names and locations from the checked-out Git revision. Each role can open the source independently, and the normal diff stays in place.
 
-Set `PRA_CONTEXT_MAP=select` to also give each Code Finder possible call sites outside the diff. Only calls linked by a direct import qualify. Production callers come first, then tests. Within each group, files that call more distinct changed functions rank higher so a single lookup can cover several changes. Shorter paths break ties.
+Set `PRA_CONTEXT_MAP=select` to give each Code Finder and the Code Verifier every caller and test location in the index. Each group lists the symbol, its definition, the kind of call, the file and the line numbers. Calls on the same line to different symbols stay separate. Add `--select` to the preview command to inspect the groups.
 
-Selection keeps one location per changed function and groups calls by file within 512 bytes of JSON. Each line maps to a symbol and its definition location. The index has a separate size limit, so a short call site can still appear when its full index entry would be too large. Verifiers get only the index path when available. Add `--select` to the preview command to inspect both outputs.
+Up to 4 KiB of grouped locations goes directly into each code prompt. Larger lists go into `.pr-review-callers.jsonl`, one page per line. Standard reviews ask each code role to read every page but cannot confirm that it did. The daemon omits the optional navigation map if it exceeds 4 KiB in these modes.
+
+Bounded dry runs deliver large lists through `caller_locations(page)` instead. This also applies to local indexing with `PRA_CONTEXT_MAP=1` because bounded roles cannot open files directly. Before each stage, the daemon checks whether the remaining shared budget can cover its required pages and each Code Finder’s mandatory patch read in lookup mode. Other tool calls can still consume that budget. The run stops as incomplete if any required page goes unread. A page read confirms delivery only. It cannot establish that the model checked every call in source.
 
 Set `PRA_CONTEXT_MAP=serena` to add Python and TypeScript call sites from Serena's SolidLSP. Pyright handles Python and TypeScript's native language server handles TS and TSX. Tree-sitter checks that each reference points at a call or JSX component before it enters the index. The local index still supplies possible calls, including aliases that Pyright can report only at their import. Both sources can miss calls or match unrelated symbols. Check the source even when the index is empty.
 
@@ -310,8 +312,8 @@ The diagram and list show the lookup outcome even after a review ends. The previ
 
 | Outcome | Meaning |
 | --- | --- |
-| `serena` | Serena completed the requested lookups within the symbol limit. |
-| `partial` | Only some lookups succeeded. Local candidates remain available. |
+| `serena` | Serena completed all eligible lookups. |
+| `partial` | Some lookups failed or exceeded the definition limit. Local candidates remain available. |
 | `fallback` | Serena could not complete any lookup. The review used local analysis. |
 | `skipped` | No supported changed symbol qualified for Serena. |
 | `local` | The review requested local analysis only. |
@@ -321,11 +323,11 @@ Previewing the index calls no model. The worker copies only committed, non-hidde
 
 Both dry and live reviews require the macOS sandbox for these workers. On unsupported hosts, failed launches or timeouts the affected language falls back to local selection. Check stderr for the number of definitions queried or an unavailable notice. A standalone preview without `--sandbox` starts the language servers with your account's permissions. Use that preview only on trusted code.
 
-The two language workers run concurrently, with a shared limit of 12 changed definitions and up to 128 references per definition before syntax filtering. Each worker gets six seconds within the index timeout. Node limits its old generation to 384 MiB and Go targets 384 MiB of runtime memory. Neither sets a hard cap on total memory. Extra references use remaining index space after the first pass. The Code Finder prompt still gets at most 512 bytes of selected locations.
+The two language workers run concurrently and query up to 12 changed definitions in total. A successful worker returns all references for syntax filtering. A response over 8 MiB triggers local fallback for that language. Each worker gets six seconds within the index timeout. Node limits its old generation to 384 MiB and Go targets 384 MiB of runtime memory. Neither sets a hard cap on total memory.
 
 Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors contribute no local definitions. Intact call sites in such files can still corroborate language server references.
 
-The index is limited to 4 KiB. The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
+The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
 
 The same flag lets the Security Finder and its Verifier consult `.pr-review-semgrep.json` when the existing routing scan succeeds. The file holds up to 2 KiB of rule IDs, paths and the first added line in each matching range. No messages or code excerpts are copied. The index and the scan work independently. Neither changes which roles run or triggers another scan.
 

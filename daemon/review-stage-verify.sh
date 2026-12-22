@@ -91,6 +91,12 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   batch_finders=()
   batch_raw_files=()
   batch_pids=()
+  verifier_checks=()
+  if [[ -n "${BOUNDED_STATE:-}" && "${CALLER_PAGE_COUNT:-0}" -gt 0 ]] &&
+    grep -q $'^code\t' "$VERIFIER_BATCHES_FILE"; then
+    verifier_checks=(--require-callers verifier-code)
+    check_review_budget --plan-callers "${verifier_checks[@]}"
+  fi
   while IFS=$'\t' read -r batch_finder batch_prompt; do
     [[ -n "$batch_prompt" ]] || continue
     if [[ -n "${BOUNDED_STATE:-}" ]] || context_map_enabled; then
@@ -130,7 +136,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   done
 
   if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    check_review_budget
+    check_review_budget ${verifier_checks[@]+"${verifier_checks[@]}"}
   fi
   for ((batch_idx = 0; batch_idx < ${#batch_pids[@]}; batch_idx++)); do
     batch_finder="${batch_finders[$batch_idx]}"

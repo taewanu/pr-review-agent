@@ -21,7 +21,7 @@ mise exec -- python3 eval/replay_review_tools.py \
   --base "$(git rev-parse HEAD^)" --head "$(git rev-parse HEAD)" <<'REQUESTS'
 {"tool":"file_find","query":"context_map.py"}
 {"tool":"file_read","path":"daemon/context_map.py","start":1,"end":15}
-{"tool":"code_search","query":"MAX_MAP_BYTES"}
+{"tool":"code_search","query":"CALLER_PAGE_BYTES"}
 {"tool":"file_read_diff","path":"daemon/context_map.py"}
 REQUESTS
 ```

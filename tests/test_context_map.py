@@ -71,7 +71,10 @@ def test_changed_function_links_to_calls_tests_and_callees_without_source(tmp_pa
         }
     ]
     assert "private_marker" not in result
-    assert json.loads(cm.build_map(tmp_path, patch, select=True))["selected"] == {}
+    assert json.loads(cm.build_map(tmp_path, patch, select=True))["selected"] == [
+        ["charge", "src/work.ts:1", "callers", "page.tsx", [2]],
+        ["charge", "src/work.ts:1", "tests", "unit/work.test.ts", [1]],
+    ]
 
 
 def test_only_regular_tracked_head_blobs_are_eligible(tmp_path):
@@ -297,7 +300,7 @@ def test_oversized_tree_is_rejected_before_reading_blobs(tmp_path, monkeypatch):
         cm.build_map(tmp_path, diff("lib.py", 1))
 
 
-def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
+def test_large_indexes_retain_every_changed_symbol(tmp_path):
     commit(
         tmp_path,
         {
@@ -305,16 +308,13 @@ def test_large_result_is_capped_on_complete_records(tmp_path, monkeypatch):
             "calls.py": "".join(f"compute{i}()\n" for i in range(80)),
         },
     )
-    monkeypatch.setattr(cm, "MAX_MAP_BYTES", 240)
     patch = diff("lib.py", 1).replace("+1 @@", "+1,80 @@") + "+more\n" * 79
     result = cm.build_map(tmp_path, patch)
-    assert len(result.encode()) <= 240
-    assert 0 < len(json.loads(result)) < 80
+    assert len(result.encode()) > 4096
+    assert len(json.loads(result)) == 80
 
 
-def test_selection_prioritizes_imported_callers_outside_diff_before_map_truncation(
-    tmp_path, monkeypatch
-):
+def test_repeated_calls_and_lines_in_the_diff_keep_their_symbol(tmp_path):
     commit(
         tmp_path,
         {
@@ -327,22 +327,29 @@ def test_selection_prioritizes_imported_callers_outside_diff_before_map_truncati
     )
     patch = diff("api.ts", 1).replace("+1 @@", "+1,6 @@") + "+more\n" * 5
     patch += diff("client.ts", 2).replace("+2 @@", "+2,2 @@") + " call()\n"
-    monkeypatch.setattr(cm, "MAX_MAP_BYTES", 100)
     result = json.loads(cm.build_map(tmp_path, patch, select=True))
     assert result["map"] == json.loads(cm.build_map(tmp_path, patch))
-    assert result["selected"] == {
-        "caller": {
-            "client.ts": {
-                "4": ["run3", "api.ts:4"],
-                "6": ["run4", "api.ts:5"],
-                "7": ["run5", "api.ts:6"],
-            }
-        },
-        "test": {"tests/api.ts": {"2": ["run1", "api.ts:2"]}},
-    }
+    assert result["selected"] == [
+        ["run0", "api.ts:1", "callers", "loose.ts", [1]],
+        ["run2", "api.ts:3", "callers", "client.ts", [2, 3]],
+        ["run3", "api.ts:4", "callers", "client.ts", [4, 5]],
+        ["run4", "api.ts:5", "callers", "client.ts", [6]],
+        ["run5", "api.ts:6", "callers", "client.ts", [7]],
+        ["run1", "api.ts:2", "tests", "tests/api.ts", [2]],
+    ]
 
 
-def test_code_finder_keeps_short_link_when_no_index_record_fits(tmp_path, monkeypatch):
+def test_one_line_can_call_two_changed_functions(tmp_path):
+    commit(tmp_path, {"lib.py": "def f(): pass\ndef g(): pass\n", "use.py": "f(); g(); f()\n"})
+    patch = diff("lib.py", 1).replace("+1 @@", "+1,2 @@") + "+more\n"
+    result = json.loads(cm.build_map(tmp_path, patch, select=True))
+    assert result["selected"] == [
+        ["f", "lib.py:1", "callers", "use.py", [1]],
+        ["g", "lib.py:2", "callers", "use.py", [1]],
+    ]
+
+
+def test_oversized_index_reaches_both_code_roles_without_partial_prompts(tmp_path, monkeypatch):
     from test_review_check_outcome import _run_review
 
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
@@ -358,46 +365,49 @@ def test_code_finder_keeps_short_link_when_no_index_record_fits(tmp_path, monkey
     commit(tmp_path, files)
     result = _run_review(tmp_path, "codex", "council", dry_run=True)
     assert result.returncode == 0, result.stderr
+    pages = (tmp_path / ".pr-review-callers.jsonl").read_bytes().splitlines()
     assert not (tmp_path / ".pr-review-context.json").exists()
+    assert len(pages) > 1 and all(len(page) <= cm.CALLER_PAGE_BYTES for page in pages)
+    assert {row[3] for page in pages for row in json.loads(page)} == set(files) - {"src/main.py"}
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
-        assert ".pr-review-context.json" not in text
-        assert ('"short.py":{"2":["refresh","src/main.py:41"]}' in text) is (
-            prompt == "finder-input"
-        )
+        assert f"Read all {len(pages)} pages of .pr-review-callers.jsonl" in text
+        assert "short.py" not in text
 
 
-def test_selection_skips_oversized_links_and_repeated_locations(monkeypatch):
-    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", 140)
-    selected = cm._select_callers(
-        [
-            (False, "api.py:1", "a", "x" * 120, 1),
-            (True, "api.py:2", "b", "test.py", 2),
-            (True, "api.py:3", "c", "test.py", 2),
-        ],
-        "",
+def test_paging_large_line_lists_preserves_each_location_once():
+    groups = [["run", "lib.py:2", "callers", "path:with:colons.py", list(range(1, 3001))]]
+    pages = list(cm._caller_pages(groups))
+    assert len(pages) > 1
+    rows = [row for page in pages for row in json.loads(page)]
+    assert all(len(page.encode()) <= cm.CALLER_PAGE_BYTES for page in pages)
+    assert all(row[:-1] == groups[0][:-1] for row in rows)
+    assert [n for row in rows for n in row[-1]] == groups[0][-1]
+
+
+@pytest.mark.parametrize("scenario", ["bounded-shadow", "bounded-unread"])
+def test_missing_caller_pages_stop_bounded_review_before_verification(
+    tmp_path, monkeypatch, scenario
+):
+    from test_review_check_outcome import _run_review
+
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
+    monkeypatch.setenv("PRA_CONTEXT_MAP", "select")
+    commit(
+        tmp_path,
+        {
+            "src/main.ts": "export function refresh() {}\n",
+            "caller.ts": 'import {refresh} from "./src/main";\n' + "refresh();\n" * 1500,
+        },
     )
-    assert selected == {"test": {"test.py": {2: ["b", "api.py:2"]}}}
-
-
-def test_rank_counts_distinct_changed_functions_outside_the_diff(monkeypatch):
-    links = [
-        (False, "api.py:1", "a", "a.py", 1),
-        (False, "api.py:1", "a", "a.py", 2),
-        (False, "api.py:2", "b", "a.py", 3),
-        (False, "api.py:1", "a", "shared.py", 2),
-        (False, "api.py:2", "b", "shared.py", 5),
-        (True, "api.py:3", "c", "test.py", 1),
-    ]
-    expected = {"caller": {"shared.py": {2: ["a", "api.py:1"], 5: ["b", "api.py:2"]}}}
-    budget = len(json.dumps(expected, separators=(",", ":")))
-    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", budget)
-    assert cm._select_callers(links, diff("a.py", 3)) == expected
-    assert cm._select_callers(links[::-1], diff("a.py", 3)) == expected
-    monkeypatch.setattr(cm, "MAX_SELECTION_BYTES", budget - 1)
-    assert cm._select_callers(links, diff("a.py", 3)) == {
-        "caller": {"shared.py": {2: ["a", "api.py:1"]}}
-    }
+    result = _run_review(tmp_path, "codex", scenario, dry_run=True)
+    assert result.returncode != 0
+    if scenario == "bounded-shadow":
+        assert "caller_pages_exceed_budget" in result.stderr
+        assert not (tmp_path / "calls").exists()
+    else:
+        assert "unread_callers" in result.stderr
+        assert (tmp_path / "calls").read_text().splitlines() == ["code"]
 
 
 @pytest.mark.parametrize(
@@ -451,10 +461,10 @@ def test_reviews_share_locations_only_when_available_and_enabled(
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
         assert (name in text) is expected
-        show = flag in ("select", "serena") and expected and prompt == "finder-input"
-        assert ('"caller.py":{"2":["refresh","src/main.py:41"]}' in text) is show
+        show = flag in ("select", "serena") and expected
+        assert text.count('["refresh","src/main.py:41","callers","caller.py",[2]]') == int(show)
         assert "private value" not in text
-        assert ("Check relevant caller lines" in text) is (flag == "serena" and show)
+        assert ("Check relevant caller lines" in text) is show
     if expected:
         assert json.loads((tmp_path / name).read_text()) == [
             {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:2"]}
@@ -499,11 +509,11 @@ def test_serena_merges_calls_without_exporting_project_settings(tmp_path, monkey
     record = result["map"][0]
     assert record["callers"] == ["client.py:2", "alias.py:2"]
     assert len(record["tests"]) == 7
-    assert result["selected"] == {"caller": {"alias.py": {"2": ["run", "lib/api.py:1"]}}}
-    monkeypatch.setattr(cm, "MAX_MAP_BYTES", 180)
-    small = cm.build_map(tmp_path, patch, serena=True)
-    assert len(small.encode()) <= 180
-    assert "client.py:2" in small
+    assert result["selected"] == [
+        ["run", "lib/api.py:1", "callers", "client.py", [2]],
+        ["run", "lib/api.py:1", "callers", "alias.py", [2]],
+        ["run", "lib/api.py:1", "tests", "tests/test_api.py", list(range(2, 9))],
+    ]
 
 
 def test_serena_matches_call_columns_and_skips_imports_and_values(tmp_path):
@@ -565,14 +575,15 @@ def test_installed_serena_locates_module_call_despite_an_unrelated_same_name(tmp
         tmp_path,
         {
             "src/main.py": "\n" * 40 + "def refresh(row):\n    return row\n",
-            "client.py": "import main\nmain.refresh('private value')\n",
+            "client.py": "import main\n" + "main.refresh('private value')\n" * 150,
             "unrelated.py": "def refresh(row): pass\nrefresh(1)\n",
         },
     )
     output = cm.build_map(tmp_path, diff("src/main.py", 42), select=True, serena=True)
     payload = json.loads(output)
-    assert payload["map"][0]["callers"] == ["client.py:2"]
-    assert "client.py" in payload["selected"]["caller"]
+    lines = list(range(2, 152))
+    assert payload["map"][0]["callers"] == [f"client.py:{n}" for n in lines]
+    assert payload["selected"] == [["refresh", "src/main.py:41", "callers", "client.py", lines]]
     assert "private value" not in output
 
 
@@ -758,7 +769,7 @@ def test_lookup_completion_is_independent_of_caller_count(tmp_path, monkeypatch,
     commit(tmp_path, {"lib.py": body + "\n"})
     monkeypatch.setattr(sc, "_run", lambda *args, **kwargs: [[]])
     output = cm.build_map(tmp_path, diff("lib.py", 1), serena=True, sandbox=True, report=True)
-    assert json.loads(output) == {"lookup": status, "map": [], "selected": {}}
+    assert json.loads(output) == {"lookup": status, "map": [], "selected": []}
 
 
 def test_hidden_sources_never_consume_serena_queries(tmp_path, monkeypatch):

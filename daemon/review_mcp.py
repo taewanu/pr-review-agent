@@ -13,6 +13,7 @@ from mcp.types import ToolAnnotations
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import review_budget  # noqa: E402
+from caller_locations import caller_path  # noqa: E402
 from review_tools import ReviewTools  # noqa: E402
 
 ANNOTATIONS = ToolAnnotations(
@@ -63,6 +64,13 @@ def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) ->
         """Find a literal at HEAD. Long results list matching locations without line text."""
         return call("code_search", query=query)
 
+    if tools.callers is not None:
+
+        @server.tool(annotations=ANNOTATIONS, structured_output=False)
+        def caller_locations(page: int = 1) -> str:
+            """Read one page of precomputed caller locations. Follow the returned page marker."""
+            return call("caller_locations", page=page)
+
     if patch_mode == "lookup":
 
         @server.tool(annotations=ANNOTATIONS, structured_output=False)
@@ -100,10 +108,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    if args.diff is None:
-        tools = ReviewTools(args.repo, args.base, args.head)
-    else:
-        tools = ReviewTools(args.repo, None, args.head, diff=args.diff)
+    callers = caller_path(args.state, args.repo, args.role)
+    tools = ReviewTools(args.repo, args.base, args.head, diff=args.diff, callers=callers)
     status = review_budget.status(args.state)
     required = {"incomplete", "reason", "calls", "text_bytes"}
     if not isinstance(status, dict) or not required <= status.keys():

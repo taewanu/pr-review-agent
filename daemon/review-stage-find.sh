@@ -169,21 +169,33 @@ log_info "effort: ${REVIEW_EFFORT}"
 
 CONTEXT_HINT=""
 SELECTED_CALLERS=""
+CALLER_PAGE_COUNT=0
 if context_map_enabled; then
   context_args=("$SCRATCH" "$DIFF_FILE")
   context_status=local
-  case "$PRA_CONTEXT_MAP" in
-    select) context_args+=(--select) ;;
-    serena) context_args+=(--report --serena --sandbox) ;;
-  esac
+  caller_pages_file="$SCRATCH/.pr-review-callers.jsonl"
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
+    caller_pages_file="${BOUNDED_STATE%.*}.callers"
+  fi
+  if [[ "$PRA_CONTEXT_MAP" != 1 || -n "${BOUNDED_STATE:-}" ]]; then
+    context_args+=(--select --caller-pages "$caller_pages_file")
+  fi
+  if [[ "$PRA_CONTEXT_MAP" == serena ]]; then
+    context_args+=(--report --serena --sandbox)
+  fi
   if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "${context_args[@]}")"; then
     context_status=unavailable
+    if [[ -e "$caller_pages_file" ]]; then
+      log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Caller index generation interrupted"
+      exit 1
+    fi
     log_info "context map unavailable, continuing without it"
   elif [[ -n "$context_map" ]]; then
     if [[ "$PRA_CONTEXT_MAP" == serena ]]; then
       context_status="$(jq -r '.lookup' <<<"$context_map")"
     fi
-    if [[ "$PRA_CONTEXT_MAP" == select || "$PRA_CONTEXT_MAP" == serena ]]; then
+    if [[ "$PRA_CONTEXT_MAP" != 1 || -n "${BOUNDED_STATE:-}" ]]; then
+      CALLER_PAGE_COUNT="$(jq -r '.pages // 0' <<<"$context_map")"
       SELECTED_CALLERS="$(jq -ac '.selected | select(length > 0)' <<<"$context_map")"
       context_map="$(jq -ac '.map | select(length > 0)' <<<"$context_map")"
     fi
@@ -204,6 +216,7 @@ code_council="$(resolve_code_finder_council "$SCRIPT_DIR/../.env" "$CODE_FINDER_
 code_member_count=0
 merge_harness="$REVIEW_HARNESS"
 role_args=()
+caller_checks=()
 STATIC_HINTS=""
 if [[ -n "${PRA_STATIC_TOOLS:-}" ]]; then
   STATIC_HINTS="$(run_with_timeout 15 python3 "$SCRIPT_DIR/static_hints.py" "$SCRATCH" "$DIFF_FILE" "$PRA_STATIC_TOOLS" || :)"
@@ -234,11 +247,21 @@ for role_i in "${!LENS_LABELS[@]}"; do
       require_review_harness "$member_harness" || exit 1
     fi
     [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
+    if ((${CALLER_PAGE_COUNT:-0} > 0)); then
+      caller_checks+=(--require-callers "$phase")
+    fi
     log_info "Code Finder ($phase): $member_harness:$member_model"
     role_args+=("$phase" "$role_prompt" "$member_raw" review-agent-code "$member_harness" "$member_model")
   done <<<"$code_council"
 done
 role_count="${#LENS_RAW_FILES[@]}"
+if [[ -n "${BOUNDED_STATE:-}" && "$CALLER_PAGE_COUNT" -gt 0 ]]; then
+  if [[ "${BOUNDED_CODE_DIFF:-inline}" == lookup ]]; then
+    check_review_budget --plan-callers --numbered "$NUMBERED_FILE" "${caller_checks[@]}"
+  else
+    check_review_budget --plan-callers "${caller_checks[@]}"
+  fi
+fi
 review_rc=0
 PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}" || review_rc=$?
 if ((review_rc != 0)); then
@@ -247,7 +270,7 @@ if ((review_rc != 0)); then
 fi
 
 if [[ -n "${BOUNDED_STATE:-}" ]]; then
-  check_review_budget
+  check_review_budget ${caller_checks[@]+"${caller_checks[@]}"}
   if ((review_rc != 0)); then
     log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during exploration"
     exit 1
