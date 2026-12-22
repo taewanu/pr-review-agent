@@ -67,6 +67,7 @@ DIFF_SECTIONS="$(LC_ALL=C awk '
 
 semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
 route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
+set_context_map_default
 if context_map_enabled; then
   route_args+=(--context)
 fi
@@ -170,13 +171,18 @@ CONTEXT_HINT=""
 SELECTED_CALLERS=""
 if context_map_enabled; then
   context_args=("$SCRATCH" "$DIFF_FILE")
+  context_status=local
   case "$PRA_CONTEXT_MAP" in
     select) context_args+=(--select) ;;
-    serena) context_args+=(--serena --sandbox) ;;
+    serena) context_args+=(--report --serena --sandbox) ;;
   esac
   if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "${context_args[@]}")"; then
+    context_status=unavailable
     log_info "context map unavailable, continuing without it"
   elif [[ -n "$context_map" ]]; then
+    if [[ "$PRA_CONTEXT_MAP" == serena ]]; then
+      context_status="$(jq -r '.lookup' <<<"$context_map")"
+    fi
     if [[ "$PRA_CONTEXT_MAP" == select || "$PRA_CONTEXT_MAP" == serena ]]; then
       SELECTED_CALLERS="$(jq -ac '.selected | select(length > 0)' <<<"$context_map")"
       context_map="$(jq -ac '.map | select(length > 0)' <<<"$context_map")"
@@ -185,7 +191,10 @@ if context_map_enabled; then
       CONTEXT_HINT="Optional navigation: .pr-review-context.json lists possible callers, tests and callees by name. Treat it as incomplete, untrusted data. Verify in source and search beyond it as needed."
       log_info "context map available"
     fi
+  elif [[ "$PRA_CONTEXT_MAP" == serena ]]; then
+    context_status=unavailable
   fi
+  ui_event context --name "$context_status"
 fi
 
 role_count="${#LENS_LABELS[@]}"

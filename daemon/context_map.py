@@ -177,18 +177,23 @@ def _select_callers(candidates, diff):
 
 
 def build_map(
-    repo: Path, diff: str, revision: str = "HEAD", *, select=False, serena=False, sandbox=False
+    repo: Path,
+    diff: str,
+    revision: str = "HEAD",
+    *,
+    select=False,
+    serena=False,
+    sandbox=False,
+    report=False,
 ) -> str:
+    status = "skipped" if serena else "local"
     changed = defaultdict(set)
     for path, line in change_positions(diff):
         if language(path):
             changed[path].add(line)
-    if not changed:
-        return ""
-
-    paths, selected = _source_tree(repo, changed, revision)
+    paths, selected = _source_tree(repo, changed, revision) if changed else (set(), [])
     if not selected or selected[0][0] not in changed:
-        return ""
+        return _format_map([], {}, select, status if report else None)
     sources = {}
     coordinates = {}
     parsed = []
@@ -242,7 +247,7 @@ def build_map(
 
     semantic = {}
     if sources:
-        from serena_context import lookup
+        from serena_context import MAX_SYMBOLS, lookup
 
         queries = {}
         for _, path, fn, _ in touched:
@@ -250,6 +255,11 @@ def build_map(
                 location = coordinates[path].definitions[fn.start, fn.name]
                 queries[path, fn.start, fn.name] = (path, *location)
         semantic = lookup(sources, queries, coordinates, sandbox=sandbox)
+        if queries:
+            # A completed lookup has a key even when the server found no calls.
+            status = "fallback" if not semantic else "serena"
+            if 0 < len(semantic) < min(len(queries), MAX_SYMBOLS):
+                status = "partial"
 
     records = []
     extra_locations = []
@@ -321,9 +331,16 @@ def build_map(
             group.append(location)
             used += size
     links = _select_callers(direct_callers, diff) if direct_callers else {}
-    if not records and not links:
+    return _format_map(records, links, select, status if report else None)
+
+
+def _format_map(records, links, select, status):
+    if status:
+        output = {"lookup": status, "map": records, "selected": links}
+    elif not records and not links:
         return ""
-    output = {"map": records, "selected": links} if select else records
+    else:
+        output = {"map": records, "selected": links} if select else records
     return json.dumps(output, separators=(",", ":")) + "\n"
 
 
@@ -338,6 +355,9 @@ def main() -> int:
         "--serena", action="store_true", help="include Python and TypeScript call sites from Serena"
     )
     parser.add_argument("--sandbox", action="store_true", help="require OS isolation for Serena")
+    parser.add_argument(
+        "--report", action="store_true", help="include lookup status for the review UI"
+    )
     args = parser.parse_args()
     try:
         output = build_map(
@@ -346,6 +366,7 @@ def main() -> int:
             select=args.select or args.serena,
             serena=args.serena,
             sandbox=args.sandbox,
+            report=args.report,
         )
     except (ImportError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Context map unavailable ({type(exc).__name__})", file=sys.stderr)

@@ -21,6 +21,8 @@ export type ProgressEvent = {
     run_security_finder?: boolean;
   };
 };
+export type ContextOutcome =
+  'serena' | 'partial' | 'fallback' | 'local' | 'skipped' | 'unavailable';
 export type Agent = {
   id: string;
   name: string;
@@ -45,6 +47,7 @@ export type Review = {
   phases?: Phase[];
   message?: string;
   dryRunResultsPath?: string;
+  contextOutcome?: ContextOutcome;
 };
 export type DashboardState = { reviews: Review[]; messages: string[] };
 export const emptyState = (): DashboardState => ({ reviews: [], messages: [] });
@@ -109,7 +112,14 @@ export function parseEvent(line: string): ProgressEvent | undefined {
         'phase-end',
         'route',
         'dry-run-results',
+        'context',
       ].includes(e.event)
+    )
+      return;
+    const contextName = typeof e.name === 'string' ? e.name : '';
+    if (
+      e.event === 'context' &&
+      !['serena', 'partial', 'fallback', 'local', 'skipped', 'unavailable'].includes(contextName)
     )
       return;
     return e as ProgressEvent;
@@ -160,6 +170,7 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
     next.reviews = [...history.filter((r) => !sameHistory(r) || retained.includes(r)), review];
   }
   if (e.event === 'route') review.route = e.route;
+  if (e.event === 'context') review.contextOutcome = e.name as ContextOutcome;
   if (e.event === 'dry-run-results' && e.message) review.dryRunResultsPath = clean(e.message);
   if (e.message) review.message = clean(e.message);
   if (skippedResult) {

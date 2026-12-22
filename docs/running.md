@@ -275,7 +275,9 @@ A numbered diff or applicable head conventions over 16 KiB each stop the experim
 
 ### Optional code locations
 
-Set `PRA_CONTEXT_MAP=1` in the shell that starts a dry run or a live review to build a local index of possible callers, tests and callees. This experiment is off by default because its effect on token use depends on how reviewers use the index. In the activated virtual environment, install the optional parsers and preview the index for the last commit without calling a model.
+On macOS, a dry run automatically tries Serena when its Python executable is installed at `~/.local/share/pr-review-agent/serena/venv/bin/python`. Live reviews leave indexing off by default. Any explicit `PRA_CONTEXT_MAP` setting takes precedence. Use `0` to disable indexing or `1` to build only the local Tree-sitter index of possible callers, tests and callees.
+
+In the activated virtual environment, install the optional parsers and preview the local index for the last commit without calling a model.
 
 ```sh
 python3 -m pip install -e '.[context]'
@@ -301,8 +303,19 @@ uv venv "$tools/venv"
 uv pip install --python "$tools/venv/bin/python" serena-agent
 npm install --prefix "$tools" --ignore-scripts pyright typescript
 export PRA_SERENA_PATHS=daemon
-python3 daemon/context_map.py . <(git diff HEAD^ HEAD) --serena --sandbox
+python3 daemon/context_map.py . <(git diff HEAD^ HEAD) --serena --sandbox --report
 ```
+
+The diagram and list show the lookup outcome even after a review ends. The preview's `lookup` field reports the same result. A completed lookup can return zero callers. The outcome does not tell you whether a Finder used the returned locations.
+
+| Outcome | Meaning |
+| --- | --- |
+| `serena` | Serena completed the requested lookups within the symbol limit. |
+| `partial` | Only some lookups succeeded. Local candidates remain available. |
+| `fallback` | Serena could not complete any lookup. The review used local analysis. |
+| `skipped` | No supported changed symbol qualified for Serena. |
+| `local` | The review requested local analysis only. |
+| `unavailable` | Indexing failed or timed out. The review continues without the map. The preview exits with an error. |
 
 Previewing the index calls no model. The worker copies only committed, non-hidden Python, TS and TSX sources into temporary directories. It supplies its own configuration and runs preinstalled tools with a clean environment. Project-specific path aliases, dependency types and generated modules can therefore be missing.
 

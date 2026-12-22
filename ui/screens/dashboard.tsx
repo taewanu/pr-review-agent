@@ -3,7 +3,7 @@ import { Box, Text, useInput } from 'ink';
 import { Panel, useTerminalSize } from '../components/primitives.js';
 import { useDashboard, type ReviewMode } from '../core/use-dashboard.js';
 import { currentActivity, elapsed, liveWorkflow } from '../domain/workflow.js';
-import { costSummary } from '../domain/review.js';
+import { costSummary, type ContextOutcome } from '../domain/review.js';
 import { logPage } from '../domain/logs.js';
 import { latestPerPullRequest, reviewPage } from '../domain/review-list.js';
 import { ReviewList } from './review-list.js';
@@ -15,6 +15,15 @@ import { ReviewRail } from './review-rail.js';
 export function Dashboard({ mode, onBack }: { mode: ReviewMode; onBack: () => void }) {
   return <DashboardView mode={mode} onBack={onBack} dashboard={useDashboard(mode)} />;
 }
+
+const contextLabels: Record<ContextOutcome, string> = {
+  serena: 'Serena lookup complete',
+  partial: 'Serena partial · local fallback',
+  fallback: 'Serena unavailable · local fallback',
+  local: 'Local index only',
+  skipped: 'Serena skipped · no eligible symbols',
+  unavailable: 'Context index unavailable',
+};
 
 export function DashboardView({
   mode,
@@ -121,7 +130,7 @@ export function DashboardView({
   const compactFooterRows = splitFooter ? 2 : 1;
   // Leave one row beyond the app heading so Ink can redraw without scrolling.
   const resultsPath = mode.kind === 'watch' && mode.dryRun ? review?.dryRunResultsPath : undefined;
-  const reviewRows = 5 + Number(Boolean(resultsPath)); // Borders, title, activity, and workflow controls.
+  const reviewRows = 5 + Number(Boolean(resultsPath)) + Number(Boolean(review?.contextOutcome)); // Borders, title, activity, and workflow controls.
   const sharedRows = appRows + reviewRows + Number(showRail);
   const detailRows = view === 'list' ? 4 : 2;
   const fullFixedRows = sharedRows + 2 + detailRows + 1 + (narrow ? compactFooterRows : 4);
@@ -206,6 +215,11 @@ export function DashboardView({
               Now: {currentActivity(review, now)}
             </Text>
             {resultsPath && <Text wrap="truncate-end">Dry-run results: {resultsPath}</Text>}
+            {review.contextOutcome && (
+              <Text dimColor wrap="truncate-end">
+                Context: {contextLabels[review.contextOutcome]}
+              </Text>
+            )}
             {!compact && view === 'list' && (
               <Text wrap="truncate-end">
                 {route
