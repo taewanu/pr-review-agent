@@ -486,6 +486,49 @@ test('workflow shows the error on a failed Finder while its peer completes', asy
   }
 });
 
+test('diagram and list keep the context lookup outcome visible at narrow widths', async () => {
+  const state = [
+    { event: 'review-start', time: 0 },
+    { event: 'context', time: 1, name: 'partial' },
+    { event: 'review-end', time: 2, code: 0 },
+  ].reduce((current, item) => {
+    const parsed = parseEvent(JSON.stringify({ version: 1, review: 'example/repo#42', ...item }));
+    assert.ok(parsed);
+    return reduceEvent(current, parsed);
+  }, emptyState());
+
+  for (const view of ['diagram', 'list'] as const) {
+    const app = await mount(
+      <DashboardView
+        mode={{ kind: 'watch', dryRun: true }}
+        onBack={() => {}}
+        dashboard={{
+          state,
+          logs: { lines: [], first: 0 },
+          exitCode: undefined,
+          now: 3,
+          stopping: false,
+          stop: async () => {},
+          steps: workflowSteps(defaultSettings),
+          view,
+          changeView: () => {},
+          viewNotice: '',
+        }}
+      />,
+    );
+    await act(async () => {
+      Object.defineProperties(app.stdout, {
+        columns: { value: 46, configurable: true },
+        rows: { value: 24, configurable: true },
+      });
+      app.stdout.emit('resize');
+    });
+    assert.match(app.lastFrame() ?? '', /Context: Serena partial/);
+    assert.doesNotMatch(app.lastFrame() ?? '', /caller/);
+    await act(async () => app.unmount());
+  }
+});
+
 test('workflow scrolling reverses immediately at boundaries and after terminal resize', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const app = await mount(<Dashboard mode={{ kind: 'demo' }} onBack={() => {}} />);

@@ -105,6 +105,8 @@ def test_ambiguous_definitions_and_unrelated_paths_do_not_create_edges(tmp_path)
     assert cm.build_map(tmp_path, diff("main.py", 2)) == ""
     assert cm.build_map(tmp_path, diff("../main.py", 2)) == ""
     assert cm.build_map(tmp_path, diff("readme.md", 2)) == ""
+    report = cm.build_map(tmp_path, diff("readme.md", 2), serena=True, report=True)
+    assert json.loads(report)["lookup"] == "skipped"
 
 
 def test_nested_calls_belong_to_the_inner_function_and_recursion_is_omitted(tmp_path):
@@ -414,13 +416,16 @@ def test_rank_counts_distinct_changed_functions_outside_the_diff(monkeypatch):
         (True, "serena", False, False),
     ],
 )
-def test_only_opted_in_reviews_share_locations_when_available(
+def test_reviews_share_locations_only_when_available_and_enabled(
     tmp_path, monkeypatch, dry, flag, has_repo, expected
 ):
     from test_review_check_outcome import _run_review
 
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
     monkeypatch.setenv("PRA_CONTEXT_MAP", flag)
+    feed = tmp_path / "events"
+    feed.touch()
+    monkeypatch.setenv("PRA_UI_EVENTS", str(feed))
     if flag == "serena":
         monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     if has_repo:
@@ -433,6 +438,14 @@ def test_only_opted_in_reviews_share_locations_when_available(
         )
     result = _run_review(tmp_path, "codex", "council", dry_run=dry)
     assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in feed.read_text().splitlines()]
+    statuses = [e["name"] for e in events if e["event"] == "context"]
+    if flag == "0":
+        assert not statuses
+    elif not has_repo:
+        assert statuses == ["unavailable"]
+    else:
+        assert statuses == ["fallback" if flag == "serena" else "local"]
     name = ".pr-review-context.json"
     assert (tmp_path / name).exists() is expected
     for prompt in ("finder-input", "verifier-input"):
@@ -617,8 +630,11 @@ def test_serena_partitions_mixed_changes_and_keeps_successful_lookup(tmp_path, m
         return [[("client.tsx", 0, 12), ("client.tsx", 1, 4)]]
 
     monkeypatch.setattr(sc, "_run", run)
-    output = cm.build_map(tmp_path, diff("op.py", 1) + diff("api.ts", 1), serena=True, sandbox=True)
-    assert json.loads(output)[0]["callers"] == ["client.tsx:2"]
+    output = cm.build_map(
+        tmp_path, diff("op.py", 1) + diff("api.ts", 1), serena=True, sandbox=True, report=True
+    )
+    assert json.loads(output)["lookup"] == "partial"
+    assert json.loads(output)["map"][0]["callers"] == ["client.tsx:2"]
 
 
 def test_native_typescript_server_excludes_unrelated_same_name(tmp_path):
@@ -657,7 +673,19 @@ def test_sandbox_launch_requires_exact_runtime_and_separate_writable_state(tmp_p
 def test_all_reviews_require_isolation_for_semantic_lookup(tmp_path, monkeypatch, dry):
     from test_review_check_outcome import _run_review
 
-    monkeypatch.setenv("PRA_CONTEXT_MAP", "serena")
+    commit(tmp_path, {"src/auth.py": "def check(): pass\n"})
+    if dry:
+        monkeypatch.delenv("PRA_CONTEXT_MAP", raising=False)
+    else:
+        monkeypatch.setenv("PRA_CONTEXT_MAP", "serena")
+    monkeypatch.setenv("OSTYPE", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    executable = tmp_path / ".local/share/pr-review-agent/serena/venv/bin/python"
+    executable.parent.mkdir(parents=True)
+    executable.symlink_to(sys.executable)
+    feed = tmp_path / "events"
+    feed.touch()
+    monkeypatch.setenv("PRA_UI_EVENTS", str(feed))
     launcher = tmp_path / "python3"
     launcher.write_text(
         '#!/bin/sh\ncase "$1" in */context_map.py) printf "%s\\n" "$@" > "$LOG_ARGS" ;; esac\n'
@@ -667,6 +695,88 @@ def test_all_reviews_require_isolation_for_semantic_lookup(tmp_path, monkeypatch
     monkeypatch.setenv("TEST_PYTHON", sys.executable)
     monkeypatch.setenv("LOG_ARGS", str(tmp_path / "args"))
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
-    result = _run_review(tmp_path, "codex", "council", dry_run=dry)
+    result = _run_review(tmp_path, "codex", "security-healthy", dry_run=dry)
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "args").read_text().splitlines()[-2:] == ["--serena", "--sandbox"]
+    assert (tmp_path / "args").read_text().splitlines()[-3:] == [
+        "--report",
+        "--serena",
+        "--sandbox",
+    ]
+    events = [json.loads(line) for line in feed.read_text().splitlines()]
+    assert [e["name"] for e in events if e["event"] == "context"] == ["fallback"]
+
+
+@pytest.mark.parametrize(
+    ("dry", "platform", "installed", "override", "expected"),
+    [
+        ("1", "darwin", True, None, "serena"),
+        ("0", "darwin", True, None, ""),
+        ("1", "linux", True, None, ""),
+        ("1", "darwin", False, None, ""),
+        ("1", "darwin", True, "0", "0"),
+        ("1", "darwin", True, "select", "select"),
+        ("0", "darwin", True, "serena", "serena"),
+    ],
+)
+def test_dry_run_detects_installed_serena_without_overriding_user_choice(
+    tmp_path, dry, platform, installed, override, expected
+):
+    if installed:
+        python = tmp_path / ".local/share/pr-review-agent/serena/venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+    result = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+         source "$1/lib-agent.sh"
+         HOME=$2 DRY_RUN=$3 OSTYPE=$4
+         unset PRA_CONTEXT_MAP
+         if [[ -n "$5" ]]; then PRA_CONTEXT_MAP=$5; fi
+         set_context_map_default
+         printf '%s' "${PRA_CONTEXT_MAP:-}"
+         """,
+            "_",
+            DAEMON,
+            tmp_path,
+            dry,
+            platform,
+            override or "",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout == expected
+
+
+@pytest.mark.parametrize(("body", "status"), [("def f(): pass", "serena"), ("x = 1", "skipped")])
+def test_lookup_completion_is_independent_of_caller_count(tmp_path, monkeypatch, body, status):
+    import serena_context as sc
+
+    commit(tmp_path, {"lib.py": body + "\n"})
+    monkeypatch.setattr(sc, "_run", lambda *args, **kwargs: [[]])
+    output = cm.build_map(tmp_path, diff("lib.py", 1), serena=True, sandbox=True, report=True)
+    assert json.loads(output) == {"lookup": status, "map": [], "selected": {}}
+
+
+def test_hidden_sources_never_consume_serena_queries(tmp_path, monkeypatch):
+    import serena_context as sc
+
+    hidden = ".ci/jobs.py"
+    functions = [f"def helper{i}(): pass" for i in range(sc.MAX_SYMBOLS)]
+    commit(tmp_path, {hidden: "\n".join(functions) + "\n", "public.py": "def run(): pass\n"})
+    changes = "".join(diff(hidden, i + 1) for i in range(len(functions)))
+
+    def lookup(home, root, queries, *, sandbox):
+        assert queries == [("public.py", 0, 4)]
+        return [[]]
+
+    monkeypatch.setattr(sc, "_run", lookup)
+
+    def outcome(patch):
+        return json.loads(cm.build_map(tmp_path, patch, serena=True, report=True))["lookup"]
+
+    assert outcome(changes) == "skipped"
+    assert outcome(changes + diff("public.py", 1)) == "serena"

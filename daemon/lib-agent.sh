@@ -734,6 +734,13 @@ run_risk_check() (
     else error("expected one risk decision") end' "$raw"
 )
 
+set_context_map_default() {
+  if [[ "${DRY_RUN:-0}" == 1 && -z "${PRA_CONTEXT_MAP+x}" && "$OSTYPE" == darwin* &&
+    -n "${HOME:-}" && -x "$HOME/.local/share/pr-review-agent/serena/venv/bin/python" ]]; then
+    PRA_CONTEXT_MAP=serena
+  fi
+}
+
 context_map_enabled() {
   [[ "${PRA_CONTEXT_MAP:-0}" == 1 || "${PRA_CONTEXT_MAP:-0}" == select || "${PRA_CONTEXT_MAP:-0}" == serena ]]
 }
