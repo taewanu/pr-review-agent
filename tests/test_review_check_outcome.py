@@ -285,7 +285,8 @@ def _run_review(
             "line": 1,
             "severity": "nit",
             "quote": "const enabled = false;",
-            "body": "`enabled` is set to `true`",
+            "body": "**`enabled` is set to `true`.**",
+            "verification_gap": "The changed line was verified in the reviewed diff.",
         }
         (tmp_path / "code").write_text(_fenced({"summary": "Stale.", "comments": [finding]}))
     (tmp_path / "diff").write_text(diff)

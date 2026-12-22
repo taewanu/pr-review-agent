@@ -14,7 +14,10 @@ import extract_json
 from anchor_findings import Diff
 from pydantic import ValidationError
 
-_CLAIM_RE = re.compile(r"`(?P<name>[A-Za-z_][A-Za-z0-9_]*)` is set to `(?P<value>true|false)`")
+VERIFIED_GAP = "The changed line was verified in the reviewed diff."
+_CLAIM_RE = re.compile(
+    r"\*\*`(?P<name>[A-Za-z_][A-Za-z0-9_]*)` is set to `(?P<value>true|false)`\.\*\*"
+)
 _ASSIGNMENT_RE = re.compile(
     r"\s*const\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"(?::\s*boolean\s*)?=\s*(?P<value>true|false)\s*;\s*"
@@ -32,7 +35,7 @@ def _is_contradicted(raw: object, diff: Diff) -> bool:
         or finding.severity != "nit"
         or finding.type == "intent"
         or finding.end_line is not None
-        or finding.verification_gap is not None
+        or finding.verification_gap != VERIFIED_GAP
         or finding.quote is None
         or "\n" in finding.quote
     ):

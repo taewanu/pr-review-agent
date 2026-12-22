@@ -44,7 +44,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   fi
 fi
 
-require_review_harness "$REVIEW_HARNESS" || exit 1
+require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
 
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"

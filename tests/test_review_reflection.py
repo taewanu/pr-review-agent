@@ -16,9 +16,10 @@ def candidate(**overrides):
         "line": 4,
         "severity": "nit",
         "type": "bug",
-        "body": "`feature_enabled` is set to `true`",
+        "body": "**`feature_enabled` is set to `true`.**",
         "quote": "const feature_enabled = false;",
         "finder": "code",
+        "verification_gap": review_reflection.VERIFIED_GAP,
     }
     value.update(overrides)
     return value
@@ -50,14 +51,16 @@ def test_every_failed_safeguard_still_verifies():
         candidate(line=5),
         candidate(path="src/settings.py"),
         candidate(end_line=4),
-        candidate(verification_gap="runtime state unknown"),
+        candidate(verification_gap="The runtime state was not verified."),
         candidate(quote="const feature_enabled = false;\nother = true"),
         candidate(quote="const feature_enabled = true;"),
         candidate(finder="security"),
         candidate(finder="intent", type="intent"),
         candidate(severity="important"),
         candidate(type="unknown"),
-        candidate(body="The feature may be enabled."),
+        candidate(body="`feature_enabled` is set to `true`", verification_gap=None),
+        candidate(body="**`feature_enabled` is set to `true`.** Additional context."),
+        candidate(body="**The feature may be enabled.**"),
         {"body": "malformed"},
     ]
     report = review_reflection.reflect({"comments": comments}, changed_diff())

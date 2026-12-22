@@ -897,3 +897,36 @@ def test_cli_filters_voice_violations_even_without_usable_verifier_output(tmp_pa
         result.stderr
     )
     assert ("warning=editor-bypassed" in result.stderr) == bypass
+
+
+def test_bounded_intent_keep_requires_the_claim_and_changed_code(tmp_path):
+    claim = "Exports retain their original file names."
+    intent = tmp_path / "intent.txt"
+    intent.write_text(claim)
+    author = _author(
+        "**Names change.**",
+        "**Unpromised format.**",
+        "**Missing evidence.**",
+        "**No changed line.**",
+        "**Code bug.**",
+    )
+    for c in author["comments"][:-1]:
+        c.update(finder="intent", type="intent")
+    decisions = [
+        {
+            "index": i,
+            "action": "keep",
+            "changed_path": _changed_path(line=4, side="old"),
+            "intent_quote": q,
+        }
+        for i, q in enumerate((claim, "All exports are compressed.", None, claim, None))
+    ]
+    del decisions[3]["changed_path"]
+    raw = _fence({"summary": "Five findings.", "decisions": decisions})
+    result = _run_main(tmp_path, author, raw, "--intent", str(intent), "--require-intent-quote")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "summary": "",
+        "comments": [author["comments"][0], author["comments"][4]],
+    }
+    assert result.stderr.count("lacks a matching intent quote") == 2

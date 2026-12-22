@@ -80,6 +80,7 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
   )
   if [[ -n "${BOUNDED_STATE:-}" ]]; then
     verifier_prompt_args+=(--bounded)
+    EDIT_ARGS+=(--require-intent-quote)
   fi
   if [[ -s "$INTENT_FILE" ]]; then
     verifier_prompt_args+=(--intent "$INTENT_FILE")

@@ -246,28 +246,30 @@ When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `
 
 ### Bounded dry runs
 
-Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. This experiment requires a Codex-only workflow, verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Unset `PRA_BOUNDED_REVIEW` to restore the normal workflow. No model selection changes are saved.
+Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. This experiment requires a Codex-only workflow, verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
 
 With `PR_URL` set to the full PR URL, check the tool environment first. The last command calls models and consumes quota.
 
 ```sh
 "$PRA_MCP_PYTHON" -I daemon/review_mcp.py --help
-python3 daemon/codex_exec.py check
+python3 daemon/codex_exec.py check --bounded
 PRA_BOUNDED_REVIEW=shadow PRA_MCP_PYTHON="$PRA_MCP_PYTHON" bash daemon/review-pr.sh --dry-run "$PR_URL"
 ```
 
 Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search and patch lookups. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
 
-Code Finders receive the numbered patch inline by default. They can read files, find paths and search code. A per-file diff tool remains available when the numbered patch omits SVG geometry. Other Finders and Verifiers retain per-file diff access.
+The bounded preflight checks the Codex arguments with an empty prompt and confirms that the CLI reports the shell and subagent features disabled. Standard reviews still require the sandboxed command probe. A bounded run rejects unexpected tool events and fails on incomplete evidence.
+
+Code and Intent Finders start with the supplied evidence and request source for unresolved questions. Code Finders receive the numbered patch inline by default. They can read files, find paths and search code. A per-file diff tool remains available when the numbered patch omits SVG geometry. Other Finders and Verifiers retain per-file diff access.
 
 Set `PRA_BOUNDED_DIFF=lookup` alongside `PRA_BOUNDED_REVIEW` to compare patch delivery. Both modes include the same repository guidance. In lookup mode each Code Finder must fetch the numbered patch through `review_patch`, which counts against the shared limits. Setup rejects shortened patches and patches exceeding 8,192 bytes or the configured byte budget. Keep the commit, models and guidance fixed when comparing runs.
 
-The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller.
+The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller. A bounded Intent decision must also quote a claim from the supplied PR text. A changed line alone cannot establish what the author promised.
 
 A numbered diff or applicable head conventions over 16 KiB each stop the experiment. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before rendering a successful dry run.
 
 - `shadow` keeps all verification batches. The log compares proposed exclusions with findings the Verifier kept or merged. Agreement alone cannot establish correctness.
-- `selective` tests the proposed exclusions. Only a low-severity Code finding that claims the opposite of a uniquely quoted, newly added JavaScript or TypeScript Boolean constant can qualify. Risky changes, Security and Intent findings, uncertain claims and unmatched quotes retain independent verification. A model call is saved only when a whole batch becomes empty.
+- `selective` tests the proposed exclusions. Only a low-severity Code finding whose entire bold sentence claims the opposite of a uniquely quoted, newly added JavaScript or TypeScript Boolean constant can qualify. The finding must explicitly confirm that the changed line settles the claim. Risky changes, Security and Intent findings, uncertain claims and unmatched quotes retain independent verification. A model call is saved only when a whole batch becomes empty.
 
 ### Optional code locations
 

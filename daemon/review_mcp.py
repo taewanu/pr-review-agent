@@ -50,12 +50,12 @@ def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) ->
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)
     def file_read(path: str, start: int = 1, end: int | None = None) -> str:
-        """Read numbered lines from a file at the reviewed head commit."""
+        """Read a short line range at HEAD. Set start and end. Truncation fails the review."""
         return call("file_read", path=path, start=start, end=end)
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)
     def file_find(query: str) -> str:
-        """Find file paths containing a literal query at the head commit."""
+        """Find paths by a nonempty literal substring. Use code_search for symbols."""
         return call("file_find", query=query)
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)

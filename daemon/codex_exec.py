@@ -241,7 +241,7 @@ def allowed_item(item: dict, role: str, completed: bool, patch_mode: str = "per-
     )
 
 
-def check_accepts_argv(codex_bin: str) -> None:
+def check_accepts_argv(codex_bin: str, *, bounded: bool = False) -> None:
     """An empty prompt checks CLI options but never starts a sandboxed command."""
     # Match make_temp_dir even when macOS ignores TMPDIR or Python falls back to /tmp.
     probe_path = subprocess.check_output(
@@ -272,6 +272,15 @@ def check_accepts_argv(codex_bin: str) -> None:
                     f"{codex_bin} did not answer the startup check within 60s"
                 ) from None
 
+        if bounded:
+            argv[-1:-1] = bounded_options(
+                str(Path(work) / "state"),
+                work,
+                str(Path(work) / "patch"),
+                "0" * 40,
+                "code",
+                "inline",
+            )
         proc = run(argv)
         output = proc.stderr + proc.stdout
         if NO_PROMPT not in output:
@@ -279,6 +288,26 @@ def check_accepts_argv(codex_bin: str) -> None:
             raise SystemExit(
                 f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'"
             )
+
+        if bounded:
+            flags = [
+                part
+                for i, arg in enumerate(argv)
+                if arg == "--disable"
+                for part in (arg, argv[i + 1])
+            ]
+            features = run([codex_bin, *flags, "features", "list"])
+            disabled = {
+                fields[0]
+                for row in features.stdout.splitlines()
+                if len(fields := row.split()) >= 2 and fields[-1] == "false"
+            }
+            if (
+                features.returncode
+                or not {"shell_tool", "shell_snapshot", "multi_agent", "multi_agent_v2"} <= disabled
+            ):
+                raise SystemExit("Bounded review requires disabled shell tools and subagents")
+            return
 
         profile = sandbox_config(str(Path(codex_bin).parent.parent), denies)
         probe = run(
@@ -536,7 +565,7 @@ def main() -> int:
     fmt_p.add_argument("--bounded-role")
     for command in (argv_p, fmt_p):
         command.add_argument("--patch-mode", choices=REVIEW_TOOLS, default="per-file")
-    sub.add_parser("check")
+    sub.add_parser("check").add_argument("--bounded", action="store_true")
     args = parser.parse_args()
     if args.cmd == "format":
         return format_stream(
@@ -551,7 +580,7 @@ def main() -> int:
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
-        check_accepts_argv(codex)
+        check_accepts_argv(codex, bounded=args.bounded)
         if skipped:
             print(f"codex: using {codex}; {skipped} comes first on PATH but is a shim")
         return 0

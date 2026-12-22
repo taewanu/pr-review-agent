@@ -521,11 +521,55 @@ def test_bounded_code_finder_gets_selected_callers_once(tmp_path, role):
 @pytest.mark.parametrize("role", ["code", "code-2", "verifier-code"])
 def test_bounded_code_roles_distinguish_local_defects_from_product_impact(role):
     instruction = subprocess.check_output(
-        ["bash", "-euc", 'source "$1"; bounded_instructions "$2" inline', "_", LIB, role], text=True
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            BOUNDED_STATE=state
+            if [[ "$2" == code* ]]; then
+                agent_definition "$3/review-agent-code.md" | jq -r ".[].prompt"
+            fi
+            bounded_instructions "$2" inline
+            """,
+            "_",
+            LIB,
+            role,
+            AGENTS,
+        ],
+        text=True,
     )
     assert "local behavior" in instruction
     assert "contract" in instruction
-    assert "traced caller" in instruction
-    if role != "verifier-code":
-        assert "verification_gap" in instruction
-        assert "Do not look up guidance files" in instruction
+    assert "caller" in instruction and "product impact" in instruction
+
+
+@pytest.mark.parametrize("role", ["code", "intent"])
+def test_bounded_finders_use_one_source_policy_and_the_shared_contract(role):
+    def definition(state):
+        return subprocess.check_output(
+            [
+                "bash",
+                "-euc",
+                'source "$1"; BOUNDED_STATE="$2"; agent_definition "$3" | jq -r ".[].prompt"',
+                "_",
+                LIB,
+                state,
+                AGENTS / f"review-agent-{role}.md",
+            ],
+            text=True,
+        )
+
+    bounded = definition("state")
+    normal = definition("")
+    assert "shallow clone" in normal and "shallow clone" not in bounded
+    assert "without tools" in bounded
+    assert "## Finder output contract" in bounded
+    assert f"## {role.title()}\n" in bounded
+    if role == "code":
+        assert "verification_gap" in bounded
+        assert "Never request the PR description" in bounded
+        assert "read every" not in bounded
+    else:
+        assert "exact statement" in bounded
+        assert "The diff view alone is not enough" not in bounded

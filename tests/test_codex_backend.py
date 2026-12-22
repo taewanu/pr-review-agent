@@ -54,6 +54,11 @@ with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
                         "github_credentials": [k for k in os.environ if "TOKEN" in k
                                                and k.startswith(("GH_", "GITHUB_", "_GH_"))],
                         "api_key": "OPENAI_API_KEY" in os.environ}) + "\\n")
+if argv[-2:] == ["features", "list"]:
+    for name in ("shell_tool","shell_snapshot","multi_agent","multi_agent_v2"):
+        active = name == os.environ.get("FAKE_ENABLED")
+        print(name, "under development", str(active).lower(), "  ")
+    sys.exit(0)
 if argv[0] == "sandbox":
     if os.environ.get("FAKE_SANDBOX_DENIED"):
         sys.exit("sandbox-exec: sandbox_apply: Operation not permitted")
@@ -1106,10 +1111,10 @@ def test_codex_startup_passes_its_harness_checks_without_claude(tmp_path, script
     assert "claude" not in result.stderr
 
 
-def _check(base: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+def _check(base: Path, env: dict | None = None, *options: str) -> subprocess.CompletedProcess:
     bindir = _install_fake(base)
     return subprocess.run(
-        [sys.executable, str(DAEMON / "codex_exec.py"), "check"],
+        [sys.executable, str(DAEMON / "codex_exec.py"), "check", *options],
         capture_output=True,
         text=True,
         env={
@@ -1211,3 +1216,30 @@ def test_bounded_run_isolates_workspace_and_rejects_shell_events(base, mode):
     assert config["required"] is True
     assert config["enabled_tools"] == list(codex_exec.REVIEW_TOOLS[mode])
     assert config["args"][-2:] == ["--role", "code"]
+
+
+@pytest.mark.parametrize("enabled", ["", "shell_tool", "multi_agent_v2"])
+def test_bounded_preflight_checks_the_tool_restrictions_before_review(base, enabled):
+    proc = _check(base, {"FAKE_ENABLED": enabled}, "--bounded")
+    assert (proc.returncode == 0) == (not enabled)
+    check, features = _calls(base)
+    assert check["stdin"] == "" and not check["api_key"]
+    assert "--no-subagents" in check["argv"]
+    assert _config(check["argv"])["mcp_servers.review"]["required"]
+    assert features["argv"][-2:] == ["features", "list"]
+    for feature in ("shell_tool", "shell_snapshot", "multi_agent", "multi_agent_v2"):
+        for call in (check, features):
+            index = call["argv"].index(feature)
+            assert call["argv"][index - 1] == "--disable"
+
+
+def test_bounded_startup_cannot_satisfy_the_regular_shell_check(base):
+    result = _bash(
+        base,
+        "require_review_harness codex --bounded && require_review_harness codex",
+        [],
+        env={"FAKE_SANDBOX_DENIED": "1"},
+    )
+    assert result.returncode != 0
+    assert codex_exec.SANDBOX_DENIED in result.stderr
+    assert _calls(base)[-1]["argv"][0] == "sandbox"
