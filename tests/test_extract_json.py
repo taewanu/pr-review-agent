@@ -155,6 +155,14 @@ def test_invalid_enum_value_drops_that_finding_only(capsys):
     assert "finding-skip: comments[0] failed validation" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", [True, False, 80.0, "80"])
+def test_strict_findings_rejects_noninteger_scores_before_confidence_filtering(value):
+    raw = _wrap({"summary": "x", "comments": [_minimal_finding(confidence=value)]})
+    with pytest.raises(ExtractError) as exc:
+        extract_json.parse_payload(raw, validate_style=False, strict_findings=True)
+    assert exc.value.category == "schema-invalid"
+
+
 def test_strict_findings_rejects_invalid_finding_instead_of_dropping_it():
     bad = _minimal_finding(severity="critical")
     raw = _wrap({"summary": "x", "comments": [bad]})

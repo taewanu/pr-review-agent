@@ -257,7 +257,7 @@ Both workflow commands use low effort, ignore saved model choices and disable qu
 
 The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.json` alongside the dry-run results. The budget counts tool calls and returned bytes. Token totals include only reported usage. A small tool budget cannot guarantee a token ceiling.
 
-**Live posting requires a separate command.** Only run `bash daemon/review-pr.sh --workflow-live "$HEAD_SHA" "$PR_URL"` to post a new review. Supply the full current PR head SHA. The daemon checks it before checkout and again before publishing. A push during review stops publication, but an in-progress status or check may already exist. Neither command accepts polling or incremental reviews. Only the test command accepts `--at-sha`. Omit both workflow flags to return to the configured workflow.
+**Live posting requires a separate command.** Only run `bash daemon/review-pr.sh --workflow-live "$HEAD_SHA" "$PR_URL"` to post a new review. Supply the full current PR head SHA. The daemon checks it before checkout, before publication and immediately before each review or file comment request. A mismatch stops remaining posts. Earlier comments, statuses and checks can remain. A push between the final read and the write can still make the pinned review outdated. Neither command accepts polling or incremental reviews. Only the test command accepts `--at-sha`. Omit both workflow flags to return to the configured workflow.
 
 ### Bounded dry runs
 

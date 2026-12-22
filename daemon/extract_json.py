@@ -96,7 +96,7 @@ def parse_payload(
     findings: list[Finding] = []
     for i, item in enumerate(raw_comments):
         try:
-            findings.append(Finding.model_validate(item))
+            findings.append(Finding.model_validate(item, strict=True if strict_findings else None))
         except ValidationError as exc:
             if strict_findings:
                 raise ExtractError(

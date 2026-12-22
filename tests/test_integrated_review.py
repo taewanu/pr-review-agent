@@ -84,7 +84,7 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize("case", ["dry", "malformed", "live", "stale", "moved"])
+@pytest.mark.parametrize("case", ["dry", "malformed", "live", "stale", "moved", "late"])
 def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
     malformed = case == "malformed"
     daemon = tmp_path / "daemon"
@@ -187,6 +187,8 @@ run_with_app_token() {
   case "$*" in
     *"gh pr diff "*) cat "$HOME/patch" ;;
     *review_guidance.py*) : ;;
+    *"gh api repos/owner/repo/pulls/1 --jq .head.sha")
+      if [[ "$CASE" == late ]]; then echo changed; else git -C "$HOME/clone" rev-parse HEAD; fi ;;
     *"--method POST repos/owner/repo/pulls/1/reviews"*)
       echo review >> "$HOME/writes"; echo '{"id":2}' ;;
     *) echo "unexpected GitHub operation" >> "$HOME/error"; return 1 ;;
@@ -225,7 +227,7 @@ PYTHON
 }
 """)
     args = ["--workflow-test"]
-    if case in {"live", "stale", "moved"}:
+    if case in {"live", "stale", "moved", "late"}:
         args = [
             "--workflow-live",
             HEAD if case == "stale" else git("rev-parse", "HEAD"),
@@ -247,7 +249,7 @@ PYTHON
     )
     assert not (tmp_path / "error").exists(), result.stderr
     writes = tmp_path / "writes"
-    if case in {"stale", "moved"}:
+    if case in {"stale", "moved", "late"}:
         assert result.returncode == 1 and "differs from the requested SHA" in result.stderr, (
             result.stderr
         )

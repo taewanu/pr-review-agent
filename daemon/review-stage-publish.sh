@@ -49,6 +49,9 @@ if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
   fi
 elif [[ "$new_findings_total" -gt 0 ]]; then
   log_step "submitting review"
+  if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
+    post_args+=(--require-current-head)
+  fi
   post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID")
   if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" >"$POST_OUT" 2>"$POST_ERR"; then
     cat "$POST_ERR" >&2
