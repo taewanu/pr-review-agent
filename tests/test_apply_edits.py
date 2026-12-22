@@ -148,6 +148,16 @@ def test_rewrite_action_is_schema_invalid(decision):
     assert exc.value.category == "edit-schema-invalid"
 
 
+@pytest.mark.parametrize("index", [True, "0", 0.0, -1])
+def test_decision_index_requires_a_non_negative_integer(index):
+    with pytest.raises(ApplyError) as exc:
+        apply_edits._parse_edits(
+            _fence({"summary": "s", "decisions": [{"index": index, "action": "keep"}]})
+        )
+
+    assert exc.value.category == "edit-schema-invalid"
+
+
 def test_quote_and_finder_ride_through_keep_untouched():
     # ADR 0018 boundary: the Verifier names a decision by index and never touches
     # `quote` or `finder`, so they survive via the by-reference contract.

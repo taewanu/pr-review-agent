@@ -48,8 +48,9 @@ if argv[:1] in (["models"], ["usage"]):
 def emit(event):
     print(json.dumps(event), flush=True)
 emit({"event": "init", "init": {"permission_mode": "proceed-in-sandbox"}})
-emit({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
-      "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "cat in.txt"}}}})
+if not control.get("no_tool"):
+    emit({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
+          "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "cat in.txt"}}}})
 emit({"event": "result", "result": {"status": control.get("status", "SUCCESS"),
       "response": control.get("response", ""), "error": control.get("error", ""),
       "usage": {"input_tokens": 100, "output_tokens": 7}}})
@@ -170,6 +171,96 @@ def test_agy_risk_check_uses_low_by_default_and_respects_overrides(base, risk_mo
     else:
         assert "--effort" not in call["argv"]
     assert call["input"]["message"]["content"].endswith("\n\n" + diff.read_text())
+
+
+def test_bounded_risk_check_uses_an_empty_workspace_and_disables_all_tools(base):
+    bindir = _install_fake(
+        base,
+        {"no_tool": True, "response": '{"risky":false,"reason":"No boundary change"}'},
+    )
+    diff = base / "numbered.diff"
+    diff.write_text("numbered diff")
+    state = base / "budget.sqlite"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1"; uname() { printf Darwin; }; '
+            "REVIEW_HARNESS=codex REVIEW_MODEL=codex-base REVIEW_EFFORT=high "
+            'BOUNDED_STATE="$5" RISK_CHECK_MODEL=agy:gemini-test '
+            'run_risk_check "$2" "$3" "$4"',
+            "_",
+            str(LIB),
+            str(diff),
+            str(base),
+            "codex-base",
+            str(state),
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            "TMPDIR": str(base),
+            "PR_REVIEW_STATE_DIR": str(base / "state"),
+        },
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "false\n"
+    (call,) = _calls(base)
+    assert call["tree"] == []
+    assert _flag(call["argv"], "--model") == "gemini-test"
+    assert {"--sandbox", "--no-server", "--disable-slash-commands"} <= set(call["argv"])
+    deny = set(json.loads(_flag(call["argv"], "--settings"))["permissions"]["deny"])
+    assert {
+        "run_command(*)",
+        "read_file(*)",
+        "view_file(*)",
+        "list_directory(*)",
+        "search_files(*)",
+        "mcp(*)",
+    } <= deny
+    assert call["input"]["message"]["content"].endswith("\n\nnumbered diff")
+
+
+@pytest.mark.parametrize("target", ["agy:claude-test", "agy:gemini-test:extra"])
+def test_bounded_risk_check_rejects_non_gemini_or_invalid_targets(base, target):
+    bindir = _install_fake(base, {"no_tool": True})
+    diff = base / "numbered.diff"
+    diff.write_text("numbered diff")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1"; '
+            'REVIEW_HARNESS=codex REVIEW_MODEL=codex-base BOUNDED_STATE="$4" '
+            'RISK_CHECK_MODEL="$3" run_risk_check "$2" "$5" codex-base',
+            "_",
+            str(LIB),
+            str(diff),
+            target,
+            str(base / "budget.sqlite"),
+            str(base),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"},
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert _calls(base) == []
+
+
+def test_bounded_agy_is_rejected_outside_the_risk_check_role(base):
+    result, _ = _run_agent(
+        base,
+        mock_darwin=True,
+        env={"BOUNDED_STATE": str(base / "budget.sqlite")},
+    )
+    assert result.returncode != 0
+    assert "Cannot run phase with agy" in result.stderr
+    assert _calls(base) == []
 
 
 @pytest.mark.parametrize("role", ["code", "intent", "security"])
@@ -316,6 +407,66 @@ def test_result_error_is_retained_with_cli_stderr(tmp_path):
         "",
         "agy result: ERROR: invalid model",
     ]
+
+
+def test_bounded_formatter_accepts_one_success_result_without_tool_activity(tmp_path):
+    raw = tmp_path / "raw"
+    lines = [
+        json.dumps({"event": "init"}),
+        json.dumps(
+            {
+                "event": "result",
+                "result": {"status": "SUCCESS", "response": '{"risky":false}'},
+            }
+        ),
+    ]
+    assert (
+        agy_exec.format_stream(
+            lines,
+            "",
+            raw,
+            tmp_path / "tokens",
+            bounded_risk_check=True,
+        )
+        == 0
+    )
+    assert raw.read_text() == '{"risky":false}'
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [],
+        [
+            "not json",
+            json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}),
+        ],
+        [
+            json.dumps({"step_update": {"step_type": "tool", "state": "ACTIVE"}}),
+            json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}),
+        ],
+        [
+            json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "one"}}),
+            json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "two"}}),
+        ],
+        [json.dumps({"event": "result", "result": {"status": "ERROR", "response": "no"}})],
+        [json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": {}}})],
+        [json.dumps({"event": "result", "result": ["invalid"]})],
+    ],
+)
+def test_bounded_formatter_rejects_incomplete_or_active_streams(tmp_path, lines):
+    raw = tmp_path / "raw"
+    assert (
+        agy_exec.format_stream(
+            lines,
+            "",
+            raw,
+            tmp_path / "tokens",
+            bounded_risk_check=True,
+        )
+        == 1
+    )
+    assert not raw.exists()
 
 
 @darwin_only
