@@ -101,8 +101,9 @@ if hang_on is not None and hang_on in stdin:
     time.sleep(300)
 for event in json.loads(os.environ.get("FAKE_CODEX_CHECKPOINT_EVENTS", "[]")):
     emit(event)
-emit({"type": "item.completed", "item": {"type": "command_execution",
-      "command": "cat in.txt", "aggregated_output": "x", "exit_code": 0}})
+if os.environ.get("FAKE_CODEX_SKIP_DEFAULT_TOOL") != "1":
+    emit({"type": "item.completed", "item": {"type": "command_execution",
+          "command": "cat in.txt", "aggregated_output": "x", "exit_code": 0}})
 if os.environ.get("FAKE_CODEX_HANG_AFTER_TOOL") == "1":
     time.sleep(300)
 fail_on = os.environ.get("FAKE_CODEX_FAIL_ON")
@@ -1320,6 +1321,8 @@ def test_bounded_cap_checkpoint_cannot_replace_a_completed_turn(base):
             "BOUNDED_CODE_DIFF": "lookup",
             "REVIEW_CODEX_CODE_FINDER_TOOL_CAP": "1",
             "FAKE_CODEX_CHECKPOINT_EVENTS": json.dumps(events),
+            "FAKE_CODEX_SKIP_DEFAULT_TOOL": "1",
+            "FAKE_CODEX_HANG_AFTER_TOOL": "1",
         },
     )
     assert "Checkpoint" in raw.with_suffix(".budget").read_text()
