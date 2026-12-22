@@ -54,6 +54,11 @@ with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
                         "github_credentials": [k for k in os.environ if "TOKEN" in k
                                                and k.startswith(("GH_", "GITHUB_", "_GH_"))],
                         "api_key": "OPENAI_API_KEY" in os.environ}) + "\\n")
+if argv[-2:] == ["features", "list"]:
+    for name in ("shell_tool","shell_snapshot","multi_agent","multi_agent_v2"):
+        active = name == os.environ.get("FAKE_ENABLED")
+        print(name, "under development", str(active).lower(), "  ")
+    sys.exit(0)
 if argv[0] == "sandbox":
     if os.environ.get("FAKE_SANDBOX_DENIED"):
         sys.exit("sandbox-exec: sandbox_apply: Operation not permitted")
@@ -1174,10 +1179,10 @@ def test_codex_startup_passes_its_harness_checks_without_claude(tmp_path, script
     assert "claude" not in result.stderr
 
 
-def _check(base: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+def _check(base: Path, env: dict | None = None, *options: str) -> subprocess.CompletedProcess:
     bindir = _install_fake(base)
     return subprocess.run(
-        [sys.executable, str(DAEMON / "codex_exec.py"), "check"],
+        [sys.executable, str(DAEMON / "codex_exec.py"), "check", *options],
         capture_output=True,
         text=True,
         env={
@@ -1254,3 +1259,97 @@ def test_startup_check_fails_with_what_codex_said_when_it_rejects_the_argv(base)
     assert result.returncode != 0
     assert "unknown configuration field `project_doc_max_bytes`" in result.stderr
     assert "codex update" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["inline", "lookup", "per-file"])
+def test_bounded_run_isolates_workspace_and_rejects_shell_events(base, mode):
+    clone = base / "clone"
+    clone.mkdir()
+    prompt = clone / "prompt.txt"
+    prompt.write_text(PROMPT)
+    result = _bash(
+        base,
+        'BOUNDED_STATE="$1/budget.sqlite" SCRATCH="$1" DIFF_FILE="$1/patch" HEAD_OID=head; '
+        + _RUN_IN_CLONE,
+        [str(clone), "read-only", "10", str(prompt), str(clone / "output"), "code", AGENT],
+        env={"BOUNDED_CODE_DIFF": mode},
+    )
+    assert result.returncode != 0
+    assert "Bounded review incomplete" in result.stderr
+    [call] = _calls(base)
+    assert Path(call["cwd"]) != clone
+    assert "shell_tool" in call["argv"]
+    assert "--no-subagents" in call["argv"]
+    config = _config(call["argv"])["mcp_servers.review"]
+    assert config["required"] is True
+    assert config["enabled_tools"] == list(codex_exec.REVIEW_TOOLS[mode])
+    assert config["args"][-2:] == ["--role", "code"]
+
+
+def test_bounded_cap_checkpoint_cannot_replace_a_completed_turn(base):
+    clone = base / "clone"
+    clone.mkdir()
+    prompt = clone / "prompt.txt"
+    prompt.write_text(PROMPT)
+    raw = clone / "output"
+    events = [
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "agent_message",
+                "text": '```json\n{"summary":"Checkpoint","comments":[]}\n```',
+            },
+        },
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "mcp_tool_call",
+                "server": "review",
+                "tool": "review_patch",
+                "status": "completed",
+                "result": {"content": [{"type": "text", "text": "patch"}]},
+            },
+        },
+    ]
+    result = _bash(
+        base,
+        'BOUNDED_STATE="$1/budget.sqlite" SCRATCH="$1" DIFF_FILE="$1/patch" HEAD_OID=head; '
+        + _RUN_IN_CLONE,
+        [str(clone), "read-only", "10", str(prompt), str(raw), "code", "review-agent-code"],
+        env={
+            "BOUNDED_CODE_DIFF": "lookup",
+            "REVIEW_CODEX_CODE_FINDER_TOOL_CAP": "1",
+            "FAKE_CODEX_CHECKPOINT_EVENTS": json.dumps(events),
+        },
+    )
+    assert "Checkpoint" in raw.with_suffix(".budget").read_text()
+    assert result.returncode == 1, result.stderr
+    assert "Bounded review incomplete" in result.stderr
+    assert raw.read_text() == ""
+
+
+@pytest.mark.parametrize("enabled", ["", "shell_tool", "multi_agent_v2"])
+def test_bounded_preflight_checks_the_tool_restrictions_before_review(base, enabled):
+    proc = _check(base, {"FAKE_ENABLED": enabled}, "--bounded")
+    assert (proc.returncode == 0) == (not enabled)
+    check, features = _calls(base)
+    assert check["stdin"] == "" and not check["api_key"]
+    assert "--no-subagents" in check["argv"]
+    assert _config(check["argv"])["mcp_servers.review"]["required"]
+    assert features["argv"][-2:] == ["features", "list"]
+    for feature in ("shell_tool", "shell_snapshot", "multi_agent", "multi_agent_v2"):
+        for call in (check, features):
+            index = call["argv"].index(feature)
+            assert call["argv"][index - 1] == "--disable"
+
+
+def test_bounded_startup_cannot_satisfy_the_regular_shell_check(base):
+    result = _bash(
+        base,
+        "require_review_harness codex --bounded && require_review_harness codex",
+        [],
+        env={"FAKE_SANDBOX_DENIED": "1"},
+    )
+    assert result.returncode != 0
+    assert codex_exec.SANDBOX_DENIED in result.stderr
+    assert _calls(base)[-1]["argv"][0] == "sandbox"

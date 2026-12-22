@@ -226,6 +226,13 @@ def test_other_slug_footer_is_the_plain_line():
 TOKEN_CACHE_ENV = {"_GH_TOKEN_CACHE_2": "test-token 9999999999"}
 
 
+def test_head_change_stops_before_the_first_file_comment():
+    result, calls, bodies = _run_posting(extra_args=("--require-current-head",))
+    assert result.returncode == 1 and "differs from the requested SHA" in result.stderr
+    assert len(calls) == 1 and "--jq .head.sha" in calls[0]
+    assert not bodies
+
+
 def _run_posting(
     gh_fail_match: str = "",
     *,

@@ -154,6 +154,11 @@ valid checkpoint follows the failed Finder path, not a clean review; a
 Verifier drops candidates it has not reached. A stopped CLI may not return its
 token count, so reported totals can exclude capped calls.
 
+In the bounded Codex workflow, the shared tool/byte budget and transcript
+checks still apply. If the per-role cap interrupts a Codex turn before its
+completion event, the bounded workflow reports an incomplete review rather
+than accepting the checkpoint.
+
 ## The `review` check
 
 Each review concludes the `review` check:
@@ -262,9 +267,55 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 
 When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
 
+### Test the complete workflow on one PR
+
+Run `bash daemon/review-pr.sh --workflow-test "$PR_URL"` from a configured checkout on macOS. Use the canonical GitHub PR URL without a trailing slash or query. This reads GitHub and uses model quota. It keeps the checkout and posts nothing. For a local test with simulated GitHub and model responses, run `python3 -m pytest -q tests/test_integrated_review.py`.
+
+Both workflow commands use low effort, ignore saved model choices and disable quota fallbacks for this run. They leave setup and polling unchanged.
+
+- Gemini Neon via `agy` gets the numbered diff for Risk Check when routing needs it. The workspace starts empty. The daemon requests tool restrictions and rejects reported tool activity.
+- Codex Luna runs the first Code Finder, conditional Intent and Security Finders, and independent Verifiers. A risky change adds a second Code Finder on Codex Terra. Verifiers run only for remaining findings of their type.
+- The preset requests sandboxed Serena lookup and logs the actual source of the index. `fallback` means only local results were available. Set `PRA_CONTEXT_MAP=select` for local indexing alone. The preset uses the installed Serena Python for MCP when available, otherwise the daemon Python. It ignores `PRA_MCP_PYTHON`.
+- Verification defaults to `selective`. Set `PRA_BOUNDED_REVIEW=shadow` to measure proposed exclusions while retaining every verification batch. Both modes stop on missing or malformed Finder responses.
+
+The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.json` alongside the dry-run results. The budget counts tool calls and returned bytes. Token totals include only reported usage. A small tool budget cannot guarantee a token ceiling.
+
+**Live posting requires a separate command.** Only run `bash daemon/review-pr.sh --workflow-live "$HEAD_SHA" "$PR_URL"` to post a new review. Supply the full current PR head SHA. The daemon checks it before checkout, before publication and immediately before each review or file comment request. A mismatch stops remaining posts. Earlier comments, statuses and checks can remain. A push between the final read and the write can still make the pinned review outdated. Neither command accepts polling or incremental reviews. Only the test command accepts `--at-sha`. Omit both workflow flags to return to the configured workflow.
+
+### Bounded dry runs
+
+Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex for source access, verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
+
+With `PR_URL` set to the full PR URL, check the tool environment first. The last command calls models and consumes quota.
+
+```sh
+"$PRA_MCP_PYTHON" -I daemon/review_mcp.py --help
+python3 daemon/codex_exec.py check --bounded
+PRA_BOUNDED_REVIEW=shadow PRA_MCP_PYTHON="$PRA_MCP_PYTHON" bash daemon/review-pr.sh --dry-run "$PR_URL"
+```
+
+Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search, patch lookups and caller pages. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
+
+The bounded preflight checks the Codex arguments with an empty prompt and confirms that the CLI reports the shell and subagent features disabled. Standard reviews still require the sandboxed command probe. A bounded run rejects unexpected tool events and fails on incomplete evidence.
+
+Code and Intent Finders start with the supplied evidence and request source for unresolved questions. Code Finders receive the numbered patch inline by default. They can read files, find paths and search code. A per-file diff tool remains available when the numbered patch omits SVG geometry. Other Finders and Verifiers retain per-file diff access.
+
+Set `PRA_BOUNDED_DIFF=lookup` alongside `PRA_BOUNDED_REVIEW` to compare patch delivery. Both modes include the same repository guidance. In lookup mode each Code Finder must fetch the numbered patch through `review_patch`, which counts against the shared limits. Setup rejects shortened patches and patches exceeding 8,192 bytes or the configured byte budget. Keep the commit, models and guidance fixed when comparing runs.
+
+The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller. A bounded Intent decision must also quote a claim from the supplied PR text. A changed line alone cannot establish what the author promised.
+
+When matching lines exceed 8 KiB, search returns just the file and line locations. Use `file_read` for the relevant ranges. An incomplete search or a clipped list of locations still fails the run.
+
+A numbered diff or applicable head conventions over 16 KiB each stop the experiment. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before rendering a successful dry run.
+
+- `shadow` keeps all verification batches. The log compares proposed exclusions with findings the Verifier kept or merged. Agreement alone cannot establish correctness.
+- `selective` tests the proposed exclusions. Only a low-severity Code finding whose entire bold sentence claims the opposite of a uniquely quoted, newly added JavaScript or TypeScript Boolean constant can qualify. The finding must explicitly confirm that the changed line settles the claim. Risky changes, Security and Intent findings, uncertain claims and unmatched quotes retain independent verification. A model call is saved only when a whole batch becomes empty.
+
 ### Optional code locations
 
-Set `PRA_CONTEXT_MAP=1` in the shell that starts a dry run or a live review to build a local index of possible callers, tests and callees. This experiment is off by default because its effect on token use depends on how reviewers use the index. In the activated virtual environment, install the optional parsers and preview the index for the last commit without calling a model.
+On macOS, a dry run automatically tries Serena when its Python executable is installed at `~/.local/share/pr-review-agent/serena/venv/bin/python`. Live reviews leave indexing off by default. Any explicit `PRA_CONTEXT_MAP` setting takes precedence. Use `0` to disable indexing or `1` to build only the local Tree-sitter index of possible callers, tests and callees.
+
+In the activated virtual environment, install the optional parsers and preview the local index for the last commit without calling a model.
 
 ```sh
 python3 -m pip install -e '.[context]'
@@ -276,13 +327,45 @@ rm -f "$patch_file"
 
 For a review, run `PRA_CONTEXT_MAP=1 bash daemon/review-pr.sh --dry-run "$PR_URL"` with the full PR URL in `PR_URL`. A dry run still consumes model tokens. Finder and Verifier prompts point to the same optional `.pr-review-context.json` in the clone. The file contains only names and locations from the checked-out Git revision. Each role can open the source independently, and the normal diff stays in place.
 
-Set `PRA_CONTEXT_MAP=select` to also give each Code Finder possible call sites outside the diff. Only calls linked by a direct import qualify. Production callers come first, then tests. Within each group, files that call more distinct changed functions rank higher so a single lookup can cover several changes. Shorter paths break ties.
+Set `PRA_CONTEXT_MAP=select` to give each Code Finder and the Code Verifier every caller and test location in the index. Each group lists the symbol, its definition, the kind of call, the file and the line numbers. Calls on the same line to different symbols stay separate. Add `--select` to the preview command to inspect the groups.
 
-Selection keeps one location per changed function and groups calls by file within 512 bytes of JSON. Each line maps to a symbol and its definition location. The index has a separate size limit, so a short call site can still appear when its full index entry would be too large. Verifiers get only the index path when available. Add `--select` to the preview command to inspect both outputs.
+Up to 4 KiB of grouped locations goes directly into each code prompt. Larger lists go into `.pr-review-callers.jsonl`, one page per line. Standard reviews ask each code role to read every page but cannot confirm that it did. The daemon omits the optional navigation map if it exceeds 4 KiB in these modes.
 
-Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors are skipped.
+Bounded reviews deliver large lists through `caller_locations(page)` instead. This also applies to local indexing with `PRA_CONTEXT_MAP=1` because bounded roles cannot open files directly. Before each stage, the daemon checks whether the remaining shared budget can cover its required pages and each Code Finder’s mandatory patch read in lookup mode. Other tool calls can still consume that budget. The run stops as incomplete if any required page goes unread. A page read confirms delivery only. It cannot establish that the model checked every call in source.
 
-The index is limited to 4 KiB. The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
+Set `PRA_CONTEXT_MAP=serena` to add Python and TypeScript call sites from Serena's SolidLSP. Pyright handles Python and TypeScript's native language server handles TS and TSX. Tree-sitter checks that each reference points at a call or JSX component before it enters the index. The local index still supplies possible calls, including aliases that Pyright can report only at their import. Both sources can miss calls or match unrelated symbols. Check the source even when the index is empty.
+
+Install the tools outside any checkout under review. The commands below use a dedicated directory, a local Node executable on PATH and an active project environment with the context parsers. Set `PRA_SERENA_PATHS` to a colon-separated list of repository-relative import roots. This project's tests import modules from `daemon`. Omit the setting for projects that resolve imports from the root.
+
+```sh
+tools="$HOME/.local/share/pr-review-agent/serena"
+uv venv "$tools/venv"
+uv pip install --python "$tools/venv/bin/python" serena-agent
+npm install --prefix "$tools" --ignore-scripts pyright typescript
+export PRA_SERENA_PATHS=daemon
+python3 daemon/context_map.py . <(git diff HEAD^ HEAD) --serena --sandbox --report
+```
+
+The diagram and list show the lookup outcome even after a review ends. The preview's `lookup` field reports the same result. A completed lookup can return zero callers. The outcome does not tell you whether a Finder used the returned locations.
+
+| Outcome | Meaning |
+| --- | --- |
+| `serena` | Serena completed all eligible lookups. |
+| `partial` | Some lookups failed or exceeded the definition limit. Local candidates remain available. |
+| `fallback` | Serena could not complete any lookup. The review used local analysis. |
+| `skipped` | No supported changed symbol qualified for Serena. |
+| `local` | The review requested local analysis only. |
+| `unavailable` | Indexing failed or timed out. The review continues without the map. The preview exits with an error. |
+
+Previewing the index calls no model. The worker copies only committed, non-hidden Python, TS and TSX sources into temporary directories. It supplies its own configuration and runs preinstalled tools with a clean environment. Project-specific path aliases, dependency types and generated modules can therefore be missing.
+
+Both dry and live reviews require the macOS sandbox for these workers. On unsupported hosts, failed launches or timeouts the affected language falls back to local selection. Check stderr for the number of definitions queried or an unavailable notice. A standalone preview without `--sandbox` starts the language servers with your account's permissions. Use that preview only on trusted code.
+
+The two language workers run concurrently and query up to 12 changed definitions in total. A successful worker returns all references for syntax filtering. A response over 8 MiB triggers local fallback for that language. Each worker gets six seconds within the index timeout. Node limits its old generation to 384 MiB and Go targets 384 MiB of runtime memory. Neither sets a hard cap on total memory.
+
+Tree-sitter finds named functions containing added lines or spanning a deletion in Python, Bash, JavaScript, TypeScript, JSX and TSX. The index resolves direct named relative imports in JavaScript and TypeScript, Python `from` imports and their aliases when the module and definition are unique. Other links use a unique name among the scanned files. Re-exports, dynamic calls and shadowed names can hide links or point to the wrong code. Files with parse errors contribute no local definitions. Intact call sites in such files can still corroborate language server references.
+
+The scan prioritizes changed paths and reads up to 1,000 regular files, 256 KiB each and 8 MiB total. A Git tree listing over 8 MiB, missing parsers, an empty result or a 10-second timeout leaves the review without an index.
 
 The same flag lets the Security Finder and its Verifier consult `.pr-review-semgrep.json` when the existing routing scan succeeds. The file holds up to 2 KiB of rule IDs, paths and the first added line in each matching range. No messages or code excerpts are copied. The index and the scan work independently. Neither changes which roles run or triggers another scan.
 

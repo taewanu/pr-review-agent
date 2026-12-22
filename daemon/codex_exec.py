@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from agent_isolation import github_cli_paths
+from caller_locations import caller_path, caller_role
 from stream_format import (
     ToolUsage,
     clone_roots,
@@ -168,7 +169,92 @@ def build_argv(
     return argv
 
 
-def check_accepts_argv(codex_bin: str) -> None:
+SOURCE_TOOLS = ("file_read", "file_find", "code_search")
+REVIEW_TOOLS = {
+    "inline": SOURCE_TOOLS,
+    "lookup": (*SOURCE_TOOLS, "review_patch"),
+    "per-file": (*SOURCE_TOOLS, "file_read_diff"),
+}
+
+
+def bounded_options(
+    state: str, repo: str, diff: str, head: str, role: str, patch_mode: str = "per-file"
+) -> list[str]:
+    flags = ["--disable", "shell_tool", "--disable", "shell_snapshot", "--no-subagents"]
+    if role == "risk-check":
+        return flags
+    python = os.environ.get("PRA_MCP_PYTHON", sys.executable)
+    args = [
+        "-I",
+        str(Path(__file__).resolve().with_name("review_mcp.py")),
+        "--state",
+        state,
+        "--repo",
+        repo,
+        "--diff",
+        diff,
+        "--head",
+        head,
+        "--patch-mode",
+        patch_mode,
+        "--role",
+        role,
+    ]
+    encoded = ",".join(map(_toml_string, args))
+    tools = list(REVIEW_TOOLS[patch_mode])
+    if caller_path(Path(state), Path(repo), role):
+        tools.append("caller_locations")
+    config = (
+        f"mcp_servers.review={{command={_toml_string(python)},args=[{encoded}],"
+        f"required=true,enabled_tools={json.dumps(tools)}}}"
+    )
+    return [*flags, "-c", config]
+
+
+def allowed_item(
+    item: dict,
+    role: str,
+    completed: bool,
+    patch_mode: str = "per-file",
+    caller_locations: bool = False,
+) -> bool:
+    # Codex wraps parallel MCP requests in a sparse exec event and reports each tool separately.
+    if item.get("type") == "tool_call":
+        return (
+            role != "risk-check"
+            and item.get("tool") == "exec"
+            and set(item) == {"id", "type", "tool"}
+            and isinstance(item["id"], str)
+        )
+    if item.get("type") in {"agent_message", "reasoning", "todo_list"}:
+        return True
+    result = item.get("result") or {}
+    if not isinstance(result, dict) or result.get("isError"):
+        return False
+    if completed and item.get("tool") == "review_patch":
+        content = result.get("content")
+        if not isinstance(content, list) or not any(
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+            and part["text"].strip()
+            for part in content
+        ):
+            return False
+    return (
+        role != "risk-check"
+        and item.get("type") == "mcp_tool_call"
+        and item.get("server") == "review"
+        and (
+            item.get("tool") in REVIEW_TOOLS[patch_mode]
+            or (caller_locations and caller_role(role) and item.get("tool") == "caller_locations")
+        )
+        and (not completed or item.get("status") == "completed")
+        and not item.get("error")
+    )
+
+
+def check_accepts_argv(codex_bin: str, *, bounded: bool = False) -> None:
     """An empty prompt checks CLI options but never starts a sandboxed command."""
     # Match make_temp_dir even when macOS ignores TMPDIR or Python falls back to /tmp.
     probe_path = subprocess.check_output(
@@ -199,6 +285,15 @@ def check_accepts_argv(codex_bin: str) -> None:
                     f"{codex_bin} did not answer the startup check within 60s"
                 ) from None
 
+        if bounded:
+            argv[-1:-1] = bounded_options(
+                str(Path(work) / "state"),
+                work,
+                str(Path(work) / "patch"),
+                "0" * 40,
+                "code",
+                "inline",
+            )
         proc = run(argv)
         output = proc.stderr + proc.stdout
         if NO_PROMPT not in output:
@@ -206,6 +301,26 @@ def check_accepts_argv(codex_bin: str) -> None:
             raise SystemExit(
                 f"{codex_bin} rejects what the daemon sends ({said}); run 'codex update'"
             )
+
+        if bounded:
+            flags = [
+                part
+                for i, arg in enumerate(argv)
+                if arg == "--disable"
+                for part in (arg, argv[i + 1])
+            ]
+            features = run([codex_bin, *flags, "features", "list"])
+            disabled = {
+                fields[0]
+                for row in features.stdout.splitlines()
+                if len(fields := row.split()) >= 2 and fields[-1] == "false"
+            }
+            if (
+                features.returncode
+                or not {"shell_tool", "shell_snapshot", "multi_agent", "multi_agent_v2"} <= disabled
+            ):
+                raise SystemExit("Bounded review requires disabled shell tools and subagents")
+            return
 
         profile = sandbox_config(str(Path(codex_bin).parent.parent), denies)
         probe = run(
@@ -341,6 +456,9 @@ def format_stream(
     stderr_out: Path | None = None,
     usage_out: Path | None = None,
     quota_out: Path | None = None,
+    bounded_role: str | None = None,
+    patch_mode: str = "per-file",
+    caller_locations: bool = False,
 ) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
@@ -355,14 +473,29 @@ def format_stream(
     tools = ToolUsage()
     tool_calls = 0
     quota_reached = False
+    invalid_tool = False
+    patch_read = False
     for line in lines:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            event = None
         if not isinstance(event, dict):
+            invalid_tool = True
             continue
         event_type = event.get("type")
+        if (
+            bounded_role
+            and str(event_type).startswith("item.")
+            and not allowed_item(
+                event.get("item") or {},
+                bounded_role,
+                event_type == "item.completed",
+                patch_mode,
+                caller_locations,
+            )
+        ):
+            invalid_tool = True
         quota_reached = quota_reached or native_usage_limit(event)
         if event_type == "turn.completed":
             tokens = (tokens or 0) + usage_tokens(event)
@@ -378,6 +511,8 @@ def format_stream(
                     usage[target] = usage.get(target, 0) + value
         if event.get("type") == "item.completed":
             item = event.get("item") or {}
+            if item.get("type") == "mcp_tool_call" and item.get("tool") == "review_patch":
+                patch_read = True
             tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
             if item.get("type") == "command_execution":
                 if (
@@ -396,6 +531,14 @@ def format_stream(
             emit(rendered, prefix, None if event_type in ERROR_EVENTS else width)
             if event_type in ERROR_EVENTS:
                 failure = rendered
+    if bounded_role and (invalid_tool or tokens is None):
+        failed = True
+        failure = "Bounded review incomplete. Unexpected tool, failed call or missing turn result."
+        emit(failure, prefix, None)
+    if bounded_role and patch_mode == "lookup" and not patch_read:
+        failed = True
+        failure = "Bounded review incomplete. Code Finder did not read the patch."
+        emit(failure, prefix, None)
     if failure and stderr_out is not None:
         with stderr_out.open("a") as stream:
             stream.write(f"\n{failure}\n")
@@ -427,6 +570,7 @@ def main() -> int:
     argv_p.add_argument("--model", required=True)
     argv_p.add_argument("--effort", required=True)
     argv_p.add_argument("--system")
+    argv_p.add_argument("--bounded", nargs=5)
     argv_p.add_argument("--gh-denies", default="[]")
     fmt_p = sub.add_parser("format")
     fmt_p.add_argument("--events", type=Path, required=True)
@@ -436,7 +580,11 @@ def main() -> int:
     fmt_p.add_argument("--stderr-out", type=Path)
     fmt_p.add_argument("--usage-out", type=Path)
     fmt_p.add_argument("--quota-out", type=Path)
-    sub.add_parser("check")
+    fmt_p.add_argument("--bounded-role")
+    fmt_p.add_argument("--caller-locations", action="store_true")
+    for command in (argv_p, fmt_p):
+        command.add_argument("--patch-mode", choices=REVIEW_TOOLS, default="per-file")
+    sub.add_parser("check").add_argument("--bounded", action="store_true")
     args = parser.parse_args()
     if args.cmd == "format":
         return format_stream(
@@ -446,10 +594,13 @@ def main() -> int:
             stderr_out=args.stderr_out,
             usage_out=args.usage_out,
             quota_out=args.quota_out,
+            bounded_role=args.bounded_role,
+            patch_mode=args.patch_mode,
+            caller_locations=args.caller_locations,
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
-        check_accepts_argv(codex)
+        check_accepts_argv(codex, bounded=args.bounded)
         if skipped:
             print(f"codex: using {codex}; {skipped} comes first on PATH but is a shim")
         return 0
@@ -462,6 +613,8 @@ def main() -> int:
         args.system,
         tuple(json.loads(args.gh_denies)),
     )
+    if args.bounded:
+        argv[-1:-1] = bounded_options(*args.bounded, patch_mode=args.patch_mode)
     sys.stdout.write("".join(f"{a}\0" for a in argv))
     return 0
 

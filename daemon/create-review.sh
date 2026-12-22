@@ -6,6 +6,7 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 DRY_RUN=0
+REQUIRE_CURRENT_HEAD=0
 HEAD_SHA=""
 HEAD_REPO_URL=""
 OWNER=""
@@ -83,6 +84,10 @@ while [[ $# -gt 0 ]]; do
     --token-usage)
       TOKEN_USAGE="$2"
       shift 2
+      ;;
+    --require-current-head)
+      REQUIRE_CURRENT_HEAD=1
+      shift
       ;;
     --dry-run)
       DRY_RUN=1
@@ -177,6 +182,20 @@ COMMENT_BODY_JQ='"_" + ($typ[.type] // "❓") + " " + .type + "_ | _"
 FILE_LEVEL_FAILED="$WORK/file-level-failed.json"
 printf '[]' >"$FILE_LEVEL_FAILED"
 
+# GitHub accepts reviews for older commits, so recheck as close to each POST as possible.
+require_current_head() {
+  [[ $REQUIRE_CURRENT_HEAD -eq 1 ]] || return 0
+  local current
+  if [[ -z "$HEAD_SHA" ]] ||
+    ! current="$(run_with_app_token "$APP_ID" "$INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+      gh api "repos/${OWNER}/${REPO}/pulls/${NUMBER}" --jq .head.sha)" ||
+    [[ "$current" != "$HEAD_SHA" ]]; then
+    printf 'category=post-failed\n' >&2
+    log_err "review stopped because the PR head is unavailable or differs from the requested SHA"
+    exit 1
+  fi
+}
+
 post_file_level_comments() {
   local total i payload out failures
   total="$(jq 'length' "$FILE_LEVEL")"
@@ -197,6 +216,7 @@ post_file_level_comments() {
     jq --argjson sev "$SEV_EMOJI" --argjson typ "$TYPE_EMOJI" --arg commit_id "$HEAD_SHA" \
       ".[$i]"' | {path, commit_id: $commit_id, subject_type: "file", body: ('"$COMMENT_BODY_JQ"')}' \
       "$FILE_LEVEL" >"$payload"
+    require_current_head
     if ! run_with_app_token "$APP_ID" "$INSTALLATION_ID" \
       gh api \
       --method POST \
@@ -298,6 +318,7 @@ log_info "submitting review to ${OWNER}/${REPO}#${NUMBER}"
 # Use a file instead of a pipe so the token cache survives in the main shell.
 # Capture stderr with stdout so API failures retain their response body.
 out_file="$WORK/review.out"
+require_current_head
 
 if ! run_with_app_token "$APP_ID" "$INSTALLATION_ID" \
   gh api \

@@ -1,0 +1,44 @@
+name: Serena sandbox
+
+permissions: {}
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/serena-sandbox.yml
+      - daemon/serena_context.py
+      - daemon/serena_context.sb
+      - tests/test_serena_sandbox.py
+      - tests/test_integrated_review.py
+      - daemon/review-stage-*.sh
+  workflow_dispatch:
+
+concurrency:
+  group: serena-sandbox-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lookup:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01  # v5.6.2
+      - name: Check language workers and filesystem isolation
+        env:
+          PRA_TEST_SERENA_SANDBOX: "1"
+        run: |
+          tools="$HOME/.local/share/pr-review-agent/serena"
+          mise exec -- python3 -m venv "$tools/venv"
+          "$tools/venv/bin/python" -m pip install serena-agent==2.1.0 pytest==9.2.0
+          mise exec -- npm install --prefix "$tools" --ignore-scripts pyright@1.1.414 typescript@7.1.2
+          mise exec -- "$tools/venv/bin/python" -m pytest -q -s tests/test_serena_sandbox.py
+      - name: Check caller delivery through the review workflow
+        env:
+          PRA_TEST_SERENA_SANDBOX: "1"
+        run: |
+          tools="$HOME/.local/share/pr-review-agent/serena"
+          "$tools/venv/bin/python" -m pip install tree-sitter tree-sitter-python
+          mise exec -- "$tools/venv/bin/python" -m pytest -q tests/test_integrated_review.py -k "full_workflow and dry"

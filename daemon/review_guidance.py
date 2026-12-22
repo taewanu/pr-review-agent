@@ -42,15 +42,25 @@ def load_guidance(repo: Path, base_repo: str, base_oid: str, diff: str) -> dict[
             f"https://github.com/{base_repo}.git",
             base_oid,
         )
+    return read_guides(repo, base_oid, candidates)
+
+
+def read_guides(
+    repo: Path, base_oid: str, candidates: set[str], limit: int | None = None
+) -> dict[str, str]:
     tree = _git(
-        repo, "--literal-pathspecs", "ls-tree", "-z", base_oid, "--", *sorted(candidates)
+        repo, "--literal-pathspecs", "ls-tree", "-lz", base_oid, "--", *sorted(candidates)
     ).stdout
     guides = {}
     for entry in tree.rstrip(b"\0").split(b"\0") if tree else ():
         metadata, path = entry.split(b"\t", 1)
-        mode, _, oid = metadata.split()
+        mode, _, oid, size = metadata.split()
         name = path.decode("utf-8", "surrogateescape")
         if name in candidates and mode in (b"100644", b"100755"):
+            if limit is not None:
+                limit -= int(size)
+                if limit < 0:
+                    raise ValueError("repository conventions exceed the input limit")
             guides[name] = _git(repo, "cat-file", "blob", oid.decode("ascii")).stdout.decode(
                 "utf-8", "replace"
             )

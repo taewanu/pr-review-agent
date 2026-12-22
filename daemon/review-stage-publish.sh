@@ -1,6 +1,11 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
+  current_meta="$(derive_pr_metadata "$PR_URL")" || exit 1
+  check_workflow_head "$(jq -r '.headRefOid' <<<"$current_meta")"
+fi
+
 if [[ $DRY_RUN -eq 1 ]]; then
   ui_event phase-start --name publish --message "Rendering dry-run review payload"
 else
@@ -8,8 +13,16 @@ else
 fi
 
 review_url=""
-if [[ "$new_findings_total" -gt 0 ]]; then
+if [[ "${WORKFLOW_MODE:-}" == test ]]; then
+  python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" >"$SCRATCH/.pr-review-budget.json"
+fi
+if [[ "$new_findings_total" -gt 0 || -n "${WORKFLOW_MODE:-}" ]]; then
   token_usage="$(python3 "$SCRIPT_DIR/review_tokens.py" "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"})"
+  if [[ -n "${WORKFLOW_MODE:-}" ]]; then
+    log_info "${token_usage:-Token usage unavailable}"
+  fi
+fi
+if [[ "$new_findings_total" -gt 0 ]]; then
   post_args=(
     --owner "$BASE_OWNER"
     --repo "$BASE_REPO"
@@ -36,6 +49,9 @@ if [[ "$new_findings_total" -gt 0 && $DRY_RUN -eq 1 ]]; then
   fi
 elif [[ "$new_findings_total" -gt 0 ]]; then
   log_step "submitting review"
+  if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
+    post_args+=(--require-current-head)
+  fi
   post_args+=(--app-id "$APP_ID" --installation-id "$PRA_INSTALLATION_ID")
   if ! bash "$SCRIPT_DIR/create-review.sh" "${post_args[@]}" >"$POST_OUT" 2>"$POST_ERR"; then
     cat "$POST_ERR" >&2

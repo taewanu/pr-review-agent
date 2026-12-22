@@ -137,6 +137,7 @@ def write_batch_prompts(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--bounded", action="store_true")
     parser.add_argument("--author", required=True, type=Path, help="merged author payload JSON")
     parser.add_argument("--diff", required=True, type=Path, help="unified diff file")
     parser.add_argument(
@@ -167,7 +168,7 @@ def main() -> int:
         args.out_dir,
         prefix=args.prefix,
         intent_text=intent_text,
-        full_diff_path=args.diff.name,
+        full_diff_path=None if args.bounded else args.diff.name,
     ):
         print(f"{finder}\t{path}")
     return 0
