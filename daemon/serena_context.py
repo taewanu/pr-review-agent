@@ -115,15 +115,19 @@ def _run(home, root, queries, *, sandbox):
     return json.loads(raw)
 
 
+def eligible_source(path, extensions=(".py", ".ts", ".tsx")):
+    return (
+        path.endswith(extensions)
+        and not Path(path).is_absolute()
+        and not any(part.startswith(".") for part in Path(path).parts)
+    )
+
+
 def _snapshot(root, sources, python):
     extensions = (".py",) if python else (".ts", ".tsx")
     exported = set()
     for path, source in sources.items():
-        if (
-            not path.endswith(extensions)
-            or Path(path).is_absolute()
-            or any(p.startswith(".") for p in Path(path).parts)
-        ):
+        if not eligible_source(path, extensions):
             continue
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)

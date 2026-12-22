@@ -194,11 +194,14 @@ def build_map(
     paths, selected = _source_tree(repo, changed, revision) if changed else (set(), [])
     if not selected or selected[0][0] not in changed:
         return _format_map([], {}, select, status if report else None)
+    if serena:
+        from serena_context import MAX_SYMBOLS, eligible_source, lookup
+
     sources = {}
     coordinates = {}
     parsed = []
     for path, lang, source in _sources(repo, selected):
-        if serena and path.endswith((".py", ".ts", ".tsx")):
+        if serena and eligible_source(path):
             sources[path] = source
             coordinates[path] = Positions()
         functions, calls, file_imports, imported_bindings = analyze(
@@ -247,8 +250,6 @@ def build_map(
 
     semantic = {}
     if sources:
-        from serena_context import MAX_SYMBOLS, lookup
-
         queries = {}
         for _, path, fn, _ in touched:
             if path in coordinates and len(definitions_by_path[path, fn.name]) == 1:

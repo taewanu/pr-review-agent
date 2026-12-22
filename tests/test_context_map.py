@@ -759,3 +759,24 @@ def test_lookup_completion_is_independent_of_caller_count(tmp_path, monkeypatch,
     monkeypatch.setattr(sc, "_run", lambda *args, **kwargs: [[]])
     output = cm.build_map(tmp_path, diff("lib.py", 1), serena=True, sandbox=True, report=True)
     assert json.loads(output) == {"lookup": status, "map": [], "selected": {}}
+
+
+def test_hidden_sources_never_consume_serena_queries(tmp_path, monkeypatch):
+    import serena_context as sc
+
+    hidden = ".ci/jobs.py"
+    functions = [f"def helper{i}(): pass" for i in range(sc.MAX_SYMBOLS)]
+    commit(tmp_path, {hidden: "\n".join(functions) + "\n", "public.py": "def run(): pass\n"})
+    changes = "".join(diff(hidden, i + 1) for i in range(len(functions)))
+
+    def lookup(home, root, queries, *, sandbox):
+        assert queries == [("public.py", 0, 4)]
+        return [[]]
+
+    monkeypatch.setattr(sc, "_run", lookup)
+
+    def outcome(patch):
+        return json.loads(cm.build_map(tmp_path, patch, serena=True, report=True))["lookup"]
+
+    assert outcome(changes) == "skipped"
+    assert outcome(changes + diff("public.py", 1)) == "serena"
