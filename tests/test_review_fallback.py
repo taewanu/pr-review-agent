@@ -226,3 +226,12 @@ run_agent read-only 1 prompt out code || stop_on_review_quota_failure out
     assert len(calls) == 3
     assert (tmp_path / "session-pause-review-1-org+repo-1-abc.epoch").is_file()
     assert not (tmp_path / "session-pause.epoch").exists()
+
+
+def test_bounded_review_never_retries_on_an_unrestricted_provider(tmp_path):
+    assert dispatch(
+        tmp_path,
+        "BOUNDED_STATE=state REVIEW_HARNESS=codex REVIEW_MODEL=blocked "
+        "run_agent read-only 1 prompt out code",
+        rc=1,
+    ) == ["codex:blocked code"]

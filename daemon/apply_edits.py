@@ -77,6 +77,7 @@ class EditDecision(BaseModel):
     merge_indices: list[StrictInt] = Field(default_factory=list)
     changed_path: ChangedPath | None = None
     missing_requirement: str | None = None
+    intent_quote: str | None = None
     description_only: StrictBool | None = None
 
     @model_validator(mode="before")
@@ -90,7 +91,7 @@ class EditDecision(BaseModel):
             return {**value, "changed_path": {**path, "reason": reason}}
         return value
 
-    @field_validator("body", "missing_requirement", mode="before")
+    @field_validator("body", "missing_requirement", "intent_quote", mode="before")
     @classmethod
     def ignore_non_string(cls, value: object) -> str | None:
         return value if isinstance(value, str) else None
@@ -191,6 +192,7 @@ def apply_edits(
     diff: Diff | None = None,
     intent_text: str = "",
     head: verifier_prompt.HeadSource | None = None,
+    require_intent_quote: bool = False,
 ) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -266,6 +268,18 @@ def apply_edits(
                 and requirement in intent_claims
                 and any(verifier_prompt.citation_evidence(diff, comment, head))
             )
+            if (
+                require_intent_quote
+                and comment.get("finder") == "intent"
+                and not has_intent_evidence
+            ):
+                quote = " ".join((decision.intent_quote or "").split())
+                if not quote or quote not in intent_claims:
+                    print(
+                        f"editor-drop: finding {i} lacks a matching intent quote", file=sys.stderr
+                    )
+                    gate_dropped.add(i)
+                    continue
             if not has_intent_evidence and (
                 evidence is None or not evidence.matches(diff, comment, head)
             ):
@@ -321,6 +335,7 @@ def finalize(
     diff: Diff | None = None,
     intent_text: str = "",
     head: verifier_prompt.HeadSource | None = None,
+    require_intent_quote: bool = False,
 ) -> dict:
     """Return the gated final payload.
 
@@ -344,7 +359,14 @@ def finalize(
         if isinstance(edits_raw, str)
         else [_parse_edits(raw) for raw in edits_raw]
     )
-    final = apply_edits(author, parsed, diff=diff, intent_text=intent_text, head=head)
+    final = apply_edits(
+        author,
+        parsed,
+        diff=diff,
+        intent_text=intent_text,
+        head=head,
+        require_intent_quote=require_intent_quote,
+    )
     _check_summary(final["summary"], check_fidelity=True)
     return final
 
@@ -392,6 +414,7 @@ def main() -> int:
     parser.add_argument(
         "--checkout", type=Path, help="PR checkout for citations outside diff hunks"
     )
+    parser.add_argument("--require-intent-quote", action="store_true")
     parser.add_argument("--intent", type=Path, help="claims used to check missing requirements")
     parser.add_argument(
         "--edits",
@@ -439,7 +462,16 @@ def main() -> int:
         return 0
 
     try:
-        return emit(finalize(author, edits_raw, diff=diff, intent_text=intent_text, head=head))
+        return emit(
+            finalize(
+                author,
+                edits_raw,
+                diff=diff,
+                intent_text=intent_text,
+                head=head,
+                require_intent_quote=args.require_intent_quote,
+            )
+        )
     except ApplyError as exc:
         # The author draft was validated upstream; don't lose it over unusable editor output.
         if args.on_editor_error == "post-author" and edits_raw is not None:
