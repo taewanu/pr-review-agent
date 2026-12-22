@@ -196,3 +196,21 @@ def test_scoped_diff_never_falls_back_to_other_paths(tools, tmp_path):
     for path in ("config", "other"):
         with pytest.raises(ValueError):
             scoped.run("file_read_diff", path=path)
+
+
+def test_search_preserves_every_location_when_matching_lines_are_too_long(tools, monkeypatch):
+    review, repo = tools
+    head = commit(repo, {"long:result.txt": "needle" + "한" * 3000 + "\nneedle\n"})
+    search = rt.ReviewTools(repo, review.head, head)
+    result = search.run("code_search", query="needle")
+    assert not result["incomplete"] and not result["truncated"]
+    assert result["matches"] == 4
+    assert result["text"].splitlines()[1:] == [
+        "long:result.txt:1",
+        "long:result.txt:2",
+        "new.txt:1",
+        "src/app.py:2",
+    ]
+    monkeypatch.setattr(rt, "MAX_OUTPUT_BYTES", 75)
+    clipped = search.run("code_search", query="needle")
+    assert clipped["incomplete"] and clipped["truncated"]

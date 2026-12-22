@@ -266,6 +266,8 @@ Set `PRA_BOUNDED_DIFF=lookup` alongside `PRA_BOUNDED_REVIEW` to compare patch de
 
 The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller. A bounded Intent decision must also quote a claim from the supplied PR text. A changed line alone cannot establish what the author promised.
 
+When matching lines exceed 8 KiB, search returns just the file and line locations. Use `file_read` for the relevant ranges. An incomplete search or a clipped list of locations still fails the run.
+
 A numbered diff or applicable head conventions over 16 KiB each stop the experiment. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before rendering a successful dry run.
 
 - `shadow` keeps all verification batches. The log compares proposed exclusions with findings the Verifier kept or merged. Agreement alone cannot establish correctness.

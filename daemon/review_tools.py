@@ -268,14 +268,19 @@ class ReviewTools:
                 continue
             for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
                 if query in line:
-                    matches.append(f"{path}:{number}:{line}")
+                    matches.append((f"{path}:{number}", line))
                     if len(matches) == MAX_MATCHES:
                         incomplete = True
                         break
             if len(matches) == MAX_MATCHES:
                 break
+        text = "".join(f"{location}:{line}\n" for location, line in matches)
+        if len(text.encode()) > MAX_OUTPUT_BYTES:
+            text = "Locations only. Read relevant lines with file_read.\n" + "".join(
+                f"{location}\n" for location, _ in matches
+            )
         return self._finish(
-            "".join(match + "\n" for match in matches),
+            text,
             truncated=incomplete,
             matches=len(matches),
             scanned_files=scanned_files,

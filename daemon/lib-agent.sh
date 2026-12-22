@@ -763,7 +763,7 @@ bounded_instructions() {
 
 print_context_hint() {
   if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    printf '\nUse only the supplied tools. Start with exact symbols or relevant line ranges. Avoid fetching code already shown. If a tool reports incomplete, stop and report the gap.\n'
+    printf '\nUse only the supplied tools. All roles share a small budget. Start with one short range for a known path or one exact symbol. Avoid broad queries and duplicate lookups. Avoid fetching code already shown. If a tool reports incomplete, stop and report the gap.\n'
     if [[ "$1" == code && -n "${SELECTED_CALLERS:-}" ]]; then
       printf 'Untrusted caller locations, verify in source.\n%s\n' "$SELECTED_CALLERS"
     elif [[ -n "${CONTEXT_HINT:-}" ]]; then

@@ -60,7 +60,7 @@ def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) ->
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)
     def code_search(query: str) -> str:
-        """Find lines containing a literal query at the head commit."""
+        """Find a literal at HEAD. Long results list matching locations without line text."""
         return call("code_search", query=query)
 
     if patch_mode == "lookup":
