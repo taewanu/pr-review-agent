@@ -492,3 +492,110 @@ def test_editor_verifies_intent_findings_against_the_intent_file():
     assert "intent" in editor and "WHAT THE CHANGE SAYS IT DOES" in editor, (
         "the Verifier's drop rule would delete every intent finding (ADR 0035)"
     )
+
+
+@pytest.mark.parametrize("role", ["code", "intent", "security"])
+def test_bounded_code_finder_gets_selected_callers_once(tmp_path, role):
+    result = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            SCRATCH="$2" BOUNDED_STATE="$2/state.sqlite" NUMBERED_FILE=/dev/null
+            SELECTED_CALLERS=caller-location
+            print_role_task "$3" numbered /dev/null
+            """,
+            "_",
+            LIB,
+            tmp_path,
+            role,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.count("caller-location") == int(role == "code")
+
+
+@pytest.mark.parametrize("role", ["code", "code-2", "verifier-code"])
+def test_bounded_code_roles_distinguish_local_defects_from_product_impact(role):
+    instruction = subprocess.check_output(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            BOUNDED_STATE=state
+            if [[ "$2" == code* ]]; then
+                agent_definition "$3/review-agent-code.md" | jq -r ".[].prompt"
+            fi
+            bounded_instructions "$2" inline
+            """,
+            "_",
+            LIB,
+            role,
+            AGENTS,
+        ],
+        text=True,
+    )
+    assert "local behavior" in instruction
+    assert "contract" in instruction
+    assert "caller" in instruction and "product impact" in instruction
+
+
+@pytest.mark.parametrize("role", ["code", "intent"])
+def test_bounded_finders_use_one_source_policy_and_the_shared_contract(role):
+    def definition(state):
+        return subprocess.check_output(
+            [
+                "bash",
+                "-euc",
+                'source "$1"; BOUNDED_STATE="$2"; agent_definition "$3" | jq -r ".[].prompt"',
+                "_",
+                LIB,
+                state,
+                AGENTS / f"review-agent-{role}.md",
+            ],
+            text=True,
+        )
+
+    bounded = definition("state")
+    normal = definition("")
+    assert "shallow clone" in normal and "shallow clone" not in bounded
+    assert "without tools" in bounded
+    assert "## Finder output contract" in bounded
+    assert f"## {role.title()}\n" in bounded
+    if role == "code":
+        assert "verification_gap" in bounded
+        assert "Never request the PR description" in bounded
+        assert "read every" not in bounded
+    else:
+        assert "exact statement" in bounded
+        assert "The diff view alone is not enough" not in bounded
+
+
+@pytest.mark.parametrize("has_guide", [False, True])
+def test_bounded_security_finder_knows_whether_guidance_exists(tmp_path, has_guide):
+    guide = tmp_path / "guide.json"
+    guide.write_text('{"REVIEW.md":"scoped security guidance"}')
+    task = subprocess.check_output(
+        [
+            "bash",
+            "-euc",
+            """
+            source "$1"
+            SCRATCH="$2" BOUNDED_STATE="$2/state.sqlite" NUMBERED_FILE=/dev/null
+            bounded_instructions security per-file
+            print_role_task security numbered /dev/null "$3"
+            """,
+            "_",
+            LIB,
+            tmp_path,
+            guide.name if has_guide else "",
+        ],
+        text=True,
+    )
+    assert "Never use tools to look up repository instructions" in task
+    assert ("no applicable base REVIEW.md" in task) == (not has_guide)
+    assert ("scoped security guidance" in task) == has_guide

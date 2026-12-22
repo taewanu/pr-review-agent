@@ -275,6 +275,20 @@ def _run_review(
                 }
             )
         )
+    if scenario.startswith("bounded"):
+        diff = (
+            "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n"
+            "@@ -1 +1 @@\n-const enabled = true;\n+const enabled = false;\n"
+        )
+        finding = good["comments"][0] | {
+            "path": "src/main.ts",
+            "line": 1,
+            "severity": "nit",
+            "quote": "const enabled = false;",
+            "body": "**`enabled` is set to `true`.**",
+            "verification_gap": "The changed line was verified in the reviewed diff.",
+        }
+        (tmp_path / "code").write_text(_fenced({"summary": "Stale.", "comments": [finding]}))
     (tmp_path / "diff").write_text(diff)
     (tmp_path / "threads.json").write_text(
         json.dumps(
@@ -317,7 +331,21 @@ GUIDANCE_BASENAME=""
 INTENT_DIR="" INTENT_FILE=""
 LENS_LABELS=(code)
 LENS_RAW_FILES=("$SCRATCH/code.raw")
-if [[ "$scenario" == unset-council ]]; then
+if [[ "$scenario" == bounded* ]]; then
+  CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
+  LENS_RAW_FILES=("$CODE_DIR/.pr-review-raw.txt")
+  NUMBERED_FILE="$SCRATCH/diff" PR_RISKY=false RUN_SECURITY_FINDER=false
+  BOUNDED_STATE="$CODE_DIR/budget.sqlite"
+  PRA_BOUNDED_REVIEW=selective
+  [[ "$scenario" != bounded-shadow ]] || PRA_BOUNDED_REVIEW=shadow
+  [[ "$scenario" != bounded-risky ]] || PR_RISKY=true
+  if [[ "$scenario" == bounded-council ]]; then
+    CODE_FINDER_MODELS=2 CODE_FINDER_COUNCIL_MODELS=model-one,model-two
+  fi
+  PYTHONPATH="$SCRIPT_DIR" python3 -c 'import review_budget,sys
+from pathlib import Path
+review_budget.create(Path(sys.argv[1]), 0, 128)' "$BOUNDED_STATE"
+elif [[ "$scenario" == unset-council ]]; then
   CODE_FINDER_MODELS=2
 elif [[ "$scenario" == council* ]]; then
   CODE_FINDER_MODELS=2 CODE_FINDER_COUNCIL_MODELS=model-one,codex:model-two
@@ -421,6 +449,13 @@ fi
 run_agent() {
   printf '%s\n' "$5" >>"$SCRATCH/calls"
   case "$5:$scenario" in
+    code-2:bounded-council|editor:bounded-risky)
+      PYTHONPATH="$SCRIPT_DIR" python3 -c 'import review_budget,sys
+from pathlib import Path
+state = Path(sys.argv[1])
+review_budget.run(state, None, sys.argv[2], "file_read", path="target")' "$BOUNDED_STATE" "$5"
+      cp intent "$4"
+      ;;
     code:council)
       cp "$3" "$SCRATCH/finder-input"
       [[ "$REVIEW_MODEL" == model-one ]] || return 1
@@ -772,3 +807,54 @@ def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_pat
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == ["code"]
     assert "running one Code Finder (codex:test)" in result.stderr
+
+
+@pytest.mark.parametrize("scenario", ["bounded-council", "bounded-risky"])
+def test_incomplete_tool_use_blocks_dry_run_even_with_successful_processes(tmp_path, scenario):
+    result = _run_review(tmp_path, "codex", scenario, dry_run=True)
+    assert result.returncode != 0
+    assert "Bounded review incomplete" in result.stderr and "call_limit" in result.stderr
+    assert not (tmp_path / ".pr-review-findings.json").exists()
+    assert "dryrun_count=" not in result.stdout
+
+
+@pytest.mark.parametrize("mode", ["shadow", "selective"])
+def test_only_selective_mode_can_skip_a_contradicted_batch(tmp_path, mode):
+    result = _run_review(tmp_path, "codex", f"bounded-{mode}", dry_run=True)
+    assert result.returncode == 0, result.stderr
+    assert '"contradicted_indices": [0]' in result.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == (["code", "editor"] if mode == "shadow" else ["code"])
+    assert "Stale." not in (tmp_path / ".pr-review-findings.json").read_text()
+
+
+@pytest.mark.parametrize(
+    ("mode", "flags", "skip", "patch"),
+    [
+        ("shadow", [], "0", "lookup"),
+        ("selective", [], "0", ""),
+        ("typo", ["--dry-run"], "0", ""),
+        ("shadow", ["--dry-run"], "1", ""),
+        ("", ["--dry-run"], "0", "lookup"),
+        ("shadow", ["--dry-run"], "0", "invalid"),
+    ],
+)
+def test_invalid_experiment_stops_before_review_preflight(mode, flags, skip, patch):
+    import os
+
+    result = subprocess.run(
+        ["bash", DAEMON / "review-pr.sh", *flags, "https://github.com/owner/repo/pull/1"],
+        env={
+            **os.environ,
+            "PRA_BOUNDED_REVIEW": mode,
+            "PRA_BOUNDED_DIFF": patch,
+            "SKIP_EDITOR": skip,
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    setting = "PRA_BOUNDED_DIFF" if not mode or patch == "invalid" else "PRA_BOUNDED_REVIEW"
+    assert f"{setting} requires" in result.stderr
+    assert "harness:" not in result.stderr
