@@ -74,6 +74,15 @@ if [[ $# -ne 1 ]]; then
   exit 1
 fi
 
+BOUNDED_STATE=""
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
+  if [[ "$DRY_RUN" != 1 || "${SKIP_EDITOR:-0}" != 0 ||
+    ! "$PRA_BOUNDED_REVIEW" =~ ^(shadow|selective)$ ]]; then
+    log_err "PRA_BOUNDED_REVIEW requires shadow or selective, --dry-run and verification enabled"
+    exit 1
+  fi
+fi
+
 PR_URL="$1"
 
 if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
@@ -124,6 +133,10 @@ offer_initial_review_setup
 REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
 REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
 REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex ]]; then
+  log_err "Bounded review supports only Codex"
+  exit 1
+fi
 log_info "harness: ${REVIEW_HARNESS}"
 
 require_commands gh "$REVIEW_HARNESS" jq git python3 openssl curl || exit 1

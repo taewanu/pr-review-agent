@@ -182,3 +182,17 @@ def test_unreadable_paths_cannot_silently_disappear(tools):
     review.git = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({payload!r})"]
     with pytest.raises(OSError, match="decode Git tree"):
         review.run("code_search", query="app")
+
+
+def test_scoped_diff_never_falls_back_to_other_paths(tools, tmp_path):
+    review, repo = tools
+    diff = tmp_path / "scoped.patch"
+    diff.write_text(
+        "diff --git a/app b/app\n--- a/app\n+++ b/app\n@@ -1 +1 @@\n-old\n+new\n"
+        "diff --git a/.env b/config\nrename from .env\nrename to config\n"
+    )
+    scoped = rt.ReviewTools(repo, None, review.head, diff=diff)
+    assert scoped.run("file_read_diff", path="app")["text"].endswith("+new\n")
+    for path in ("config", "other"):
+        with pytest.raises(ValueError):
+            scoped.run("file_read_diff", path=path)

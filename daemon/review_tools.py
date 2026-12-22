@@ -10,6 +10,8 @@ from io import BytesIO
 from pathlib import Path
 from threading import Timer
 
+from diff_paths import diff_for_paths, paths_in_diff
+
 MAX_OUTPUT_BYTES = 8192
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_BLOB_BYTES = 256 * 1024
@@ -28,7 +30,7 @@ SECRET_SUFFIXES = (".key", ".pem", ".p12", ".pfx")
 class ReviewTools:
     """Serve fixed review operations from two immutable Git commits."""
 
-    def __init__(self, repo: Path, base: str, head: str):
+    def __init__(self, repo: Path, base: str | None, head: str, *, diff: Path | None = None):
         self.repo = Path(repo)
         if not self.repo.is_dir():
             raise ValueError("repo must be a directory")
@@ -36,7 +38,10 @@ class ReviewTools:
         # Repository selection and object reads must stay local even in a hook or partial clone.
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_OPTIONAL_LOCKS="0")
-        self.base = self._revision(base)
+        if (base is None) == (diff is None):
+            raise ValueError("provide exactly one diff source")
+        self.base = self._revision(base) if base is not None else None
+        self.diff = diff.read_text() if diff is not None else None
         self.head = self._revision(head)
         self._trees: dict[str, dict[str, tuple[bytes, int] | None]] = {}
 
@@ -281,6 +286,13 @@ class ReviewTools:
 
     def _file_read_diff(self, path: str) -> dict:
         path = self._allowed_path(path)
+        if self.diff is not None:
+            if path not in paths_in_diff(self.diff):
+                raise ValueError("path is outside the reviewed diff")
+            selected = diff_for_paths(self.diff, {path})
+            for changed in paths_in_diff(selected):
+                self._allowed_path(changed)
+            return self._finish(selected)
         before = self._blob(self.base, path, missing=True)
         after = self._blob(self.head, path, missing=True)
         if before is None and after is None:

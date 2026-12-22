@@ -96,3 +96,30 @@ def test_format_subcommand_accepts_quota_output(tmp_path):
     )
     assert result.returncode == 1
     assert quota.read_text() == "0"
+
+
+@pytest.mark.parametrize(
+    ("role", "server", "tool", "status", "rc"),
+    [
+        ("code", "review", "code_search", "completed", 0),
+        ("verifier-code", "review", "file_read", "completed", 0),
+        ("risk-check", "review", "file_read", "completed", 1),
+        ("code", "review", "file_read", "failed", 1),
+        ("intent", "other", "file_read", "completed", 1),
+        ("security", "review", "write_file", "completed", 1),
+    ],
+)
+def test_bounded_events_require_successful_review_tools(tmp_path, role, server, tool, status, rc):
+    item = {"type": "mcp_tool_call", "server": server, "tool": tool, "status": status}
+    lines = [
+        json.dumps({"type": "item.completed", "item": item}),
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100}}),
+    ]
+    assert codex_exec.format_stream(lines, "", tmp_path / "tokens", bounded_role=role) == rc
+    assert (tmp_path / "tokens").read_text() == "100"
+
+
+def test_bounded_risk_check_has_no_source_access():
+    flags = codex_exec.bounded_options("state", "repo", "diff", "head", "risk-check")
+    assert "shell_tool" in flags and "shell_snapshot" in flags
+    assert "mcp_servers" not in str(flags)

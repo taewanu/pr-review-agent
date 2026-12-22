@@ -1186,3 +1186,26 @@ def test_startup_check_fails_with_what_codex_said_when_it_rejects_the_argv(base)
     assert result.returncode != 0
     assert "unknown configuration field `project_doc_max_bytes`" in result.stderr
     assert "codex update" in result.stderr
+
+
+def test_bounded_run_isolates_workspace_and_rejects_shell_events(base):
+    clone = base / "clone"
+    clone.mkdir()
+    prompt = clone / "prompt.txt"
+    prompt.write_text(PROMPT)
+    result = _bash(
+        base,
+        'BOUNDED_STATE="$1/budget.sqlite" SCRATCH="$1" DIFF_FILE="$1/patch" HEAD_OID=head; '
+        + _RUN_IN_CLONE,
+        [str(clone), "read-only", "10", str(prompt), str(clone / "output"), "code", AGENT],
+    )
+    assert result.returncode != 0
+    assert "Bounded review incomplete" in result.stderr
+    [call] = _calls(base)
+    assert Path(call["cwd"]) != clone
+    assert "shell_tool" in call["argv"]
+    assert "--no-subagents" in call["argv"]
+    config = _config(call["argv"])["mcp_servers.review"]
+    assert config["required"] is True
+    assert config["enabled_tools"] == list(codex_exec.REVIEW_TOOLS)
+    assert config["args"][-2:] == ["--role", "code"]

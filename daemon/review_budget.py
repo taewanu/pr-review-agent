@@ -1,0 +1,221 @@
+"""Shared limits for concurrent review-tool exploration."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from review_tools import ReviewTools
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    if not Path(path).is_file():
+        raise ValueError("review budget state does not exist")
+    connection = sqlite3.connect(path, timeout=30, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def create(path: Path, max_calls: int, max_bytes: int) -> None:
+    """Refuse to reset the budget of a running review."""
+    if type(max_calls) is not int or max_calls < 0:
+        raise ValueError("max_calls must be a non-negative integer")
+    if type(max_bytes) is not int or max_bytes < 0:
+        raise ValueError("max_bytes must be a non-negative integer")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE state (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                max_calls INTEGER NOT NULL,
+                max_bytes INTEGER NOT NULL,
+                calls INTEGER NOT NULL DEFAULT 0,
+                text_bytes INTEGER NOT NULL DEFAULT 0,
+                incomplete INTEGER NOT NULL DEFAULT 0,
+                reason TEXT
+            );
+            CREATE TABLE roles (
+                role TEXT PRIMARY KEY,
+                calls INTEGER NOT NULL DEFAULT 0,
+                text_bytes INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+        connection.execute(
+            "INSERT INTO state(singleton, max_calls, max_bytes) VALUES (1, ?, ?)",
+            (max_calls, max_bytes),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _failure(reason: str) -> dict:
+    return {"text": "", "truncated": True, "incomplete": True, "reason": reason}
+
+
+def _mark(connection: sqlite3.Connection, reason: str) -> None:
+    connection.execute(
+        "UPDATE state SET incomplete = 1, reason = COALESCE(reason, ?) WHERE singleton = 1",
+        (reason,),
+    )
+
+
+def _clip(text: str, size: int) -> str:
+    return text.encode()[:size].decode("utf-8", "ignore")
+
+
+def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) -> dict:
+    """Run one operation while atomically accounting for shared limits."""
+    connection = _connect(path)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
+        if row is None:
+            raise ValueError("invalid review budget state")
+        if not isinstance(role, str) or not role:
+            _mark(connection, "invalid_request")
+            connection.commit()
+            return _failure("invalid_request")
+        if row["incomplete"]:
+            connection.commit()
+            return _failure(row["reason"])
+        if row["calls"] >= row["max_calls"]:
+            _mark(connection, "call_limit")
+            connection.commit()
+            return _failure("call_limit")
+        if row["text_bytes"] >= row["max_bytes"]:
+            _mark(connection, "byte_limit")
+            connection.commit()
+            return _failure("byte_limit")
+        connection.execute("UPDATE state SET calls = calls + 1 WHERE singleton = 1")
+        connection.execute(
+            """INSERT INTO roles(role, calls) VALUES (?, 1)
+               ON CONFLICT(role) DO UPDATE SET calls = calls + 1""",
+            (role,),
+        )
+        connection.commit()
+
+        try:
+            result = tools.run(tool, **args)
+            if not isinstance(result, dict) or not isinstance(result.get("text"), str):
+                raise ValueError("invalid tool response")
+        except ValueError:
+            connection.execute("BEGIN IMMEDIATE")
+            _mark(connection, "invalid_request")
+            connection.commit()
+            return _failure("invalid_request")
+        except (OSError, RuntimeError):
+            connection.execute("BEGIN IMMEDIATE")
+            _mark(connection, "source_unavailable")
+            connection.commit()
+            return _failure("source_unavailable")
+
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
+        remaining = max(0, row["max_bytes"] - row["text_bytes"])
+        text = _clip(result["text"], remaining)
+        used = len(text.encode())
+        connection.execute(
+            "UPDATE state SET text_bytes = text_bytes + ? WHERE singleton = 1", (used,)
+        )
+        connection.execute(
+            "UPDATE roles SET text_bytes = text_bytes + ? WHERE role = ?", (used, role)
+        )
+        clipped = text != result["text"]
+        if clipped:
+            _mark(connection, "byte_limit")
+        elif result.get("truncated") or result.get("incomplete"):
+            _mark(connection, "truncated")
+        connection.commit()
+        result = dict(result)
+        result["text"] = text
+        if clipped:
+            result.update(truncated=True, incomplete=True, reason="byte_limit")
+        return result
+    finally:
+        connection.close()
+
+
+def status(path: Path) -> dict:
+    """Return aggregate and per-role accounting without source output."""
+    connection = _connect(path)
+    try:
+        row = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
+        if row is None:
+            raise ValueError("invalid review budget state")
+        roles = {
+            item["role"]: {"calls": item["calls"], "text_bytes": item["text_bytes"]}
+            for item in connection.execute("SELECT * FROM roles ORDER BY role")
+        }
+        return {
+            "calls": row["calls"],
+            "text_bytes": row["text_bytes"],
+            "incomplete": bool(row["incomplete"]),
+            "reason": row["reason"],
+            "roles": roles,
+        }
+    finally:
+        connection.close()
+
+
+def main() -> int:
+    import argparse
+    import json
+    import subprocess
+    import sys
+
+    from diff_paths import paths_in_diff
+    from review_guidance import read_guides
+    from review_tools import ReviewTools
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("state", type=Path)
+    parser.add_argument("--init", type=Path, metavar="DIFF")
+    parser.add_argument("--numbered", type=Path)
+    parser.add_argument("--head")
+    args = parser.parse_args()
+    try:
+        if args.init:
+            if not args.numbered or args.numbered.stat().st_size > 16384:
+                raise ValueError("numbered diff exceeds 16 KiB")
+            tools = ReviewTools(args.init.parent, None, args.head, diff=args.init)
+            conventions = {".claude/AGENTS.md", ".claude/CLAUDE.md"}
+            for path in paths_in_diff(tools.diff):
+                ReviewTools._allowed_path(path)
+                for directory in Path(path).parents:
+                    conventions.update(str(directory / name) for name in ("AGENTS.md", "CLAUDE.md"))
+            guides = read_guides(tools.repo, tools.head, conventions, limit=16384)
+            if guides:
+                args.state.with_suffix(".guides").write_text(json.dumps(guides, ensure_ascii=False))
+            python = os.environ.get("PRA_MCP_PYTHON", sys.executable)
+            if not Path(python).is_absolute():
+                raise ValueError("PRA_MCP_PYTHON must be an absolute path")
+            subprocess.run(
+                [python, "-I", str(Path(__file__).with_name("review_mcp.py")), "--help"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=15,
+            )
+            calls = int(os.environ.get("PRA_REVIEW_MAX_CALLS", "8"))
+            size = int(os.environ.get("PRA_REVIEW_MAX_BYTES", "16384"))
+            create(args.state, calls, size)
+            print(f"Bounded review allows {calls} calls and {size} source bytes across all roles.")
+            return 0
+        report = status(args.state)
+        print(json.dumps(report, separators=(",", ":")))
+        return int(report["incomplete"])
+    except (ValueError, OSError, OverflowError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        print(f"Bounded review incomplete. {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

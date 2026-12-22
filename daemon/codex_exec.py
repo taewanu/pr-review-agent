@@ -168,6 +168,49 @@ def build_argv(
     return argv
 
 
+REVIEW_TOOLS = ("file_read", "file_find", "code_search", "file_read_diff")
+
+
+def bounded_options(state: str, repo: str, diff: str, head: str, role: str) -> list[str]:
+    flags = ["--disable", "shell_tool", "--disable", "shell_snapshot", "--no-subagents"]
+    if role == "risk-check":
+        return flags
+    python = os.environ.get("PRA_MCP_PYTHON", sys.executable)
+    args = [
+        "-I",
+        str(Path(__file__).resolve().with_name("review_mcp.py")),
+        "--state",
+        state,
+        "--repo",
+        repo,
+        "--diff",
+        diff,
+        "--head",
+        head,
+        "--role",
+        role,
+    ]
+    encoded = ",".join(map(_toml_string, args))
+    config = (
+        f"mcp_servers.review={{command={_toml_string(python)},args=[{encoded}],"
+        f"required=true,enabled_tools={json.dumps(REVIEW_TOOLS)}}}"
+    )
+    return [*flags, "-c", config]
+
+
+def allowed_item(item: dict, role: str, completed: bool) -> bool:
+    if item.get("type") in {"agent_message", "reasoning", "todo_list"}:
+        return True
+    return (
+        role != "risk-check"
+        and item.get("type") == "mcp_tool_call"
+        and item.get("server") == "review"
+        and item.get("tool") in REVIEW_TOOLS
+        and (not completed or item.get("status") == "completed")
+        and not item.get("error")
+    )
+
+
 def check_accepts_argv(codex_bin: str) -> None:
     """An empty prompt checks CLI options but never starts a sandboxed command."""
     # Match make_temp_dir even when macOS ignores TMPDIR or Python falls back to /tmp.
@@ -341,6 +384,7 @@ def format_stream(
     stderr_out: Path | None = None,
     usage_out: Path | None = None,
     quota_out: Path | None = None,
+    bounded_role: str | None = None,
 ) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
@@ -355,14 +399,24 @@ def format_stream(
     tools = ToolUsage()
     tool_calls = 0
     quota_reached = False
+    invalid_tool = False
     for line in lines:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            event = None
         if not isinstance(event, dict):
+            invalid_tool = True
             continue
         event_type = event.get("type")
+        if (
+            bounded_role
+            and str(event_type).startswith("item.")
+            and not allowed_item(
+                event.get("item") or {}, bounded_role, event_type == "item.completed"
+            )
+        ):
+            invalid_tool = True
         quota_reached = quota_reached or native_usage_limit(event)
         if event_type == "turn.completed":
             tokens = (tokens or 0) + usage_tokens(event)
@@ -396,6 +450,10 @@ def format_stream(
             emit(rendered, prefix, None if event_type in ERROR_EVENTS else width)
             if event_type in ERROR_EVENTS:
                 failure = rendered
+    if bounded_role and (invalid_tool or tokens is None):
+        failed = True
+        failure = "Bounded review incomplete. Unexpected tool, failed call or missing turn result."
+        emit(failure, prefix, None)
     if failure and stderr_out is not None:
         with stderr_out.open("a") as stream:
             stream.write(f"\n{failure}\n")
@@ -427,6 +485,7 @@ def main() -> int:
     argv_p.add_argument("--model", required=True)
     argv_p.add_argument("--effort", required=True)
     argv_p.add_argument("--system")
+    argv_p.add_argument("--bounded", nargs=5)
     argv_p.add_argument("--gh-denies", default="[]")
     fmt_p = sub.add_parser("format")
     fmt_p.add_argument("--events", type=Path, required=True)
@@ -436,6 +495,7 @@ def main() -> int:
     fmt_p.add_argument("--stderr-out", type=Path)
     fmt_p.add_argument("--usage-out", type=Path)
     fmt_p.add_argument("--quota-out", type=Path)
+    fmt_p.add_argument("--bounded-role")
     sub.add_parser("check")
     args = parser.parse_args()
     if args.cmd == "format":
@@ -446,6 +506,7 @@ def main() -> int:
             stderr_out=args.stderr_out,
             usage_out=args.usage_out,
             quota_out=args.quota_out,
+            bounded_role=args.bounded_role,
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
@@ -462,6 +523,8 @@ def main() -> int:
         args.system,
         tuple(json.loads(args.gh_denies)),
     )
+    if args.bounded:
+        argv[-1:-1] = bounded_options(*args.bounded)
     sys.stdout.write("".join(f"{a}\0" for a in argv))
     return 0
 

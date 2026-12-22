@@ -48,6 +48,14 @@ require_review_harness "$REVIEW_HARNESS" || exit 1
 
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
+  BOUNDED_STATE="$CODE_DIR/budget.sqlite"
+  if ! limits="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" --init "$DIFF_FILE" --numbered "$NUMBERED_FILE" --head "$HEAD_OID")"; then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during setup"
+    exit 1
+  fi
+  log_info "$limits"
+fi
 DIFF_SECTIONS="$(LC_ALL=C awk '
   sub(/^ *│diff --git /, "") {
     sections = sections NR " " $0 "\n"
@@ -88,6 +96,10 @@ model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
   if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
+      log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during risk check"
+      exit 1
+    fi
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
   elif [[ "$model_risky" == oversized ]]; then
@@ -135,6 +147,10 @@ GUIDANCE_BASENAME=".pr-review-guidance.json"
 if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
   python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
   >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  if [[ -n "${BOUNDED_STATE:-}" ]]; then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete. REVIEW.md lookup failed."
+    exit 1
+  fi
   log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"
   rm -f "$SCRATCH/$GUIDANCE_BASENAME"
   GUIDANCE_BASENAME=""
@@ -218,6 +234,14 @@ PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args
 if ((review_rc != 0)); then
   stop_on_review_account_failure "${LENS_RAW_FILES[@]}"
   stop_on_review_quota_failure "${LENS_RAW_FILES[@]}"
+fi
+
+if [[ -n "${BOUNDED_STATE:-}" ]]; then
+  check_review_budget
+  if ((review_rc != 0)); then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during exploration"
+    exit 1
+  fi
 fi
 
 # Preserve only accounting sidecars from the Intent finder in the clone.
