@@ -1188,7 +1188,8 @@ def test_startup_check_fails_with_what_codex_said_when_it_rejects_the_argv(base)
     assert "codex update" in result.stderr
 
 
-def test_bounded_run_isolates_workspace_and_rejects_shell_events(base):
+@pytest.mark.parametrize("mode", ["inline", "lookup", "per-file"])
+def test_bounded_run_isolates_workspace_and_rejects_shell_events(base, mode):
     clone = base / "clone"
     clone.mkdir()
     prompt = clone / "prompt.txt"
@@ -1198,6 +1199,7 @@ def test_bounded_run_isolates_workspace_and_rejects_shell_events(base):
         'BOUNDED_STATE="$1/budget.sqlite" SCRATCH="$1" DIFF_FILE="$1/patch" HEAD_OID=head; '
         + _RUN_IN_CLONE,
         [str(clone), "read-only", "10", str(prompt), str(clone / "output"), "code", AGENT],
+        env={"BOUNDED_CODE_DIFF": mode},
     )
     assert result.returncode != 0
     assert "Bounded review incomplete" in result.stderr
@@ -1207,5 +1209,5 @@ def test_bounded_run_isolates_workspace_and_rejects_shell_events(base):
     assert "--no-subagents" in call["argv"]
     config = _config(call["argv"])["mcp_servers.review"]
     assert config["required"] is True
-    assert config["enabled_tools"] == list(codex_exec.REVIEW_TOOLS)
+    assert config["enabled_tools"] == list(codex_exec.REVIEW_TOOLS[mode])
     assert config["args"][-2:] == ["--role", "code"]

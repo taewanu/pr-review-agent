@@ -516,3 +516,16 @@ def test_bounded_code_finder_gets_selected_callers_once(tmp_path, role):
         text=True,
     )
     assert result.stdout.count("caller-location") == int(role == "code")
+
+
+@pytest.mark.parametrize("role", ["code", "code-2", "verifier-code"])
+def test_bounded_code_roles_distinguish_local_defects_from_product_impact(role):
+    instruction = subprocess.check_output(
+        ["bash", "-euc", 'source "$1"; bounded_instructions "$2" inline', "_", LIB, role], text=True
+    )
+    assert "local behavior" in instruction
+    assert "contract" in instruction
+    assert "traced caller" in instruction
+    if role != "verifier-code":
+        assert "verification_gap" in instruction
+        assert "Do not look up guidance files" in instruction

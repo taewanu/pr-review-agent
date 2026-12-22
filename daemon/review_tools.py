@@ -51,6 +51,7 @@ class ReviewTools:
             "file_find": self._file_find,
             "code_search": self._code_search,
             "file_read_diff": self._file_read_diff,
+            "review_patch": self._review_patch,
         }
         operation = operations.get(tool)
         if operation is None:
@@ -283,6 +284,15 @@ class ReviewTools:
             skipped_large=skipped_large,
             incomplete=incomplete,
         )
+
+    def _review_patch(self) -> dict:
+        from anchor_findings import numbered_diff
+
+        if self.diff is None:
+            raise ValueError("no prepared review patch")
+        for path in paths_in_diff(self.diff):
+            self._allowed_path(path)
+        return self._finish(numbered_diff(self.diff))
 
     def _file_read_diff(self, path: str) -> dict:
         path = self._allowed_path(path)

@@ -172,9 +172,10 @@ def main() -> int:
     import subprocess
     import sys
 
+    from anchor_findings import LINE_NUM_SEP, numbered_diff
     from diff_paths import paths_in_diff
     from review_guidance import read_guides
-    from review_tools import ReviewTools
+    from review_tools import MAX_OUTPUT_BYTES, ReviewTools
 
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
@@ -187,6 +188,16 @@ def main() -> int:
             if not args.numbered or args.numbered.stat().st_size > 16384:
                 raise ValueError("numbered diff exceeds 16 KiB")
             tools = ReviewTools(args.init.parent, None, args.head, diff=args.init)
+            mode = os.environ.get("PRA_BOUNDED_DIFF") or "inline"
+            rendered = args.numbered.read_text()
+            if rendered != numbered_diff(tools.diff):
+                raise ValueError("numbered input does not match the pinned patch")
+            if [
+                line.partition(LINE_NUM_SEP)[2] for line in rendered.splitlines()
+            ] != tools.diff.splitlines():
+                if mode == "lookup":
+                    raise ValueError("cannot compare a shortened patch")
+                mode = "per-file"
             conventions = {".claude/AGENTS.md", ".claude/CLAUDE.md"}
             for path in paths_in_diff(tools.diff):
                 ReviewTools._allowed_path(path)
@@ -206,8 +217,12 @@ def main() -> int:
             )
             calls = int(os.environ.get("PRA_REVIEW_MAX_CALLS", "8"))
             size = int(os.environ.get("PRA_REVIEW_MAX_BYTES", "16384"))
+            if mode == "lookup" and (
+                calls < 1 or args.numbered.stat().st_size > min(MAX_OUTPUT_BYTES, size)
+            ):
+                raise ValueError("the numbered patch must fit in one lookup")
             create(args.state, calls, size)
-            print(f"Bounded review allows {calls} calls and {size} source bytes across all roles.")
+            print(json.dumps(dict(patch_mode=mode, max_calls=calls, max_bytes=size)))
             return 0
         report = status(args.state)
         print(json.dumps(report, separators=(",", ":")))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 import tomllib
@@ -16,6 +17,7 @@ DAEMON = Path(__file__).parents[1] / "daemon"
 sys.path.insert(0, str(DAEMON))
 import codex_exec  # noqa: E402
 import review_budget  # noqa: E402
+from anchor_findings import numbered_diff  # noqa: E402
 
 
 def git(repo: Path, *args: str) -> str:
@@ -46,6 +48,8 @@ def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
     state = tmp_path / "budget.sqlite"
     diff = repo / "review.patch"
     diff.write_text(git(repo, "diff", base, head) + "\n")
+    numbered = tmp_path / "numbered"
+    numbered.write_text(numbered_diff(diff.read_text()))
     subprocess.run(
         [
             sys.executable,
@@ -54,7 +58,7 @@ def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
             "--init",
             diff,
             "--numbered",
-            diff,
+            numbered,
             "--head",
             head,
         ],
@@ -64,8 +68,10 @@ def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
     return repo, diff, head, state
 
 
-def parameters(repo: Path, diff: Path, head: str, state: Path) -> StdioServerParameters:
-    flags = codex_exec.bounded_options(str(state), str(repo), str(diff), head, "code")
+def parameters(
+    repo: Path, diff: Path, head: str, state: Path, mode: str = "per-file"
+) -> StdioServerParameters:
+    flags = codex_exec.bounded_options(str(state), str(repo), str(diff), head, "code", mode)
     config = tomllib.loads(flags[-1])["mcp_servers"]["review"]
     return StdioServerParameters(command=config["command"], args=config["args"])
 
@@ -143,3 +149,86 @@ def test_byte_limit_warning_starts_on_its_own_line(review):
             assert result.content[0].text.startswith("1: o\nReview incomplete")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["inline", "lookup"])
+def test_code_finder_receives_identical_patch_and_guidance_once(review, mode):
+    repo, patch, head, state = review
+    guidance = repo / "guidance.json"
+    guidance.write_text('{"REVIEW.md":"Base convention"}')
+    task = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+        source "$1/lib.sh"
+        SCRATCH="$2" BOUNDED_STATE="$3" BOUNDED_CODE_DIFF="$4" NUMBERED_FILE="$5"
+        print_role_task code unused "" guidance.json
+        """,
+            "_",
+            DAEMON,
+            repo,
+            state,
+            mode,
+            state.parent / "numbered",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout
+    assert (
+        task.count(state.with_suffix(".guides").read_text())
+        == task.count(guidance.read_text())
+        == 1
+    )
+    expected = numbered_diff(patch.read_text())
+    assert task.count(expected) == int(mode == "inline")
+
+    async def run():
+        async with (
+            stdio_client(parameters(repo, patch, head, state, mode)) as streams,
+            ClientSession(*streams) as session,
+        ):
+            await session.initialize()
+            actual = {tool.name for tool in (await session.list_tools()).tools}
+            assert actual == set(codex_exec.REVIEW_TOOLS[mode])
+            assert "file_read_diff" not in actual
+            if mode == "lookup":
+                response = await session.call_tool("review_patch", {})
+                assert response.content[0].text == expected
+            assert review_budget.status(state)["calls"] == int(mode == "lookup")
+
+    asyncio.run(run())
+
+
+def test_lookup_rejects_partial_or_shortened_patches(review, monkeypatch):
+    _, patch, head, state = review
+    numbered = state.parent / "numbered"
+    cmd = [
+        sys.executable,
+        DAEMON / "review_budget.py",
+        state.with_name("fresh.sqlite"),
+        "--init",
+        patch,
+        "--numbered",
+        numbered,
+        "--head",
+        head,
+    ]
+
+    def setup(mode):
+        monkeypatch.setenv("PRA_BOUNDED_DIFF", mode)
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    monkeypatch.setenv("PRA_REVIEW_MAX_BYTES", "1")
+    assert "must fit in one lookup" in setup("lookup").stderr
+    monkeypatch.delenv("PRA_REVIEW_MAX_BYTES")
+    data = "M1 2 " * 40
+    patch.write_text(
+        "diff --git a/icon.svg b/icon.svg\n--- a/icon.svg\n+++ b/icon.svg\n@@ -0,0 +1 @@\n"
+        + f'+<path d="{data}"/>\n'
+    )
+    assert "does not match" in setup("inline").stderr
+    numbered.write_text(numbered_diff(patch.read_text()))
+    assert "shortened patch" in setup("lookup").stderr
+    assert json.loads(setup("inline").stdout)["patch_mode"] == "per-file"

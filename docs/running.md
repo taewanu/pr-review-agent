@@ -256,7 +256,13 @@ python3 daemon/codex_exec.py check
 PRA_BOUNDED_REVIEW=shadow PRA_MCP_PYTHON="$PRA_MCP_PYTHON" bash daemon/review-pr.sh --dry-run "$PR_URL"
 ```
 
-Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search and per-file diffs. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
+Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search and patch lookups. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
+
+Code Finders receive the numbered patch inline by default. They can read files, find paths and search code. A per-file diff tool remains available when the numbered patch omits SVG geometry. Other Finders and Verifiers retain per-file diff access.
+
+Set `PRA_BOUNDED_DIFF=lookup` alongside `PRA_BOUNDED_REVIEW` to compare patch delivery. Both modes include the same repository guidance. In lookup mode each Code Finder must fetch the numbered patch through `review_patch`, which counts against the shared limits. Setup rejects shortened patches and patches exceeding 8,192 bytes or the configured byte budget. Keep the commit, models and guidance fixed when comparing runs.
+
+The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller.
 
 A numbered diff or applicable head conventions over 16 KiB each stop the experiment. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before rendering a successful dry run.
 

@@ -54,7 +54,8 @@ if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
     log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during setup"
     exit 1
   fi
-  log_info "$limits"
+  BOUNDED_CODE_DIFF="$(jq -er .patch_mode <<<"$limits")"
+  log_info "Bounded review $limits"
 fi
 DIFF_SECTIONS="$(LC_ALL=C awk '
   sub(/^ *│diff --git /, "") {

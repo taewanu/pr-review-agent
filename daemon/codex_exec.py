@@ -168,10 +168,17 @@ def build_argv(
     return argv
 
 
-REVIEW_TOOLS = ("file_read", "file_find", "code_search", "file_read_diff")
+SOURCE_TOOLS = ("file_read", "file_find", "code_search")
+REVIEW_TOOLS = {
+    "inline": SOURCE_TOOLS,
+    "lookup": (*SOURCE_TOOLS, "review_patch"),
+    "per-file": (*SOURCE_TOOLS, "file_read_diff"),
+}
 
 
-def bounded_options(state: str, repo: str, diff: str, head: str, role: str) -> list[str]:
+def bounded_options(
+    state: str, repo: str, diff: str, head: str, role: str, patch_mode: str = "per-file"
+) -> list[str]:
     flags = ["--disable", "shell_tool", "--disable", "shell_snapshot", "--no-subagents"]
     if role == "risk-check":
         return flags
@@ -187,18 +194,20 @@ def bounded_options(state: str, repo: str, diff: str, head: str, role: str) -> l
         diff,
         "--head",
         head,
+        "--patch-mode",
+        patch_mode,
         "--role",
         role,
     ]
     encoded = ",".join(map(_toml_string, args))
     config = (
         f"mcp_servers.review={{command={_toml_string(python)},args=[{encoded}],"
-        f"required=true,enabled_tools={json.dumps(REVIEW_TOOLS)}}}"
+        f"required=true,enabled_tools={json.dumps(REVIEW_TOOLS[patch_mode])}}}"
     )
     return [*flags, "-c", config]
 
 
-def allowed_item(item: dict, role: str, completed: bool) -> bool:
+def allowed_item(item: dict, role: str, completed: bool, patch_mode: str = "per-file") -> bool:
     # Codex wraps parallel MCP requests in a sparse exec event and reports each tool separately.
     if item.get("type") == "tool_call":
         return (
@@ -209,11 +218,24 @@ def allowed_item(item: dict, role: str, completed: bool) -> bool:
         )
     if item.get("type") in {"agent_message", "reasoning", "todo_list"}:
         return True
+    result = item.get("result") or {}
+    if not isinstance(result, dict) or result.get("isError"):
+        return False
+    if completed and item.get("tool") == "review_patch":
+        content = result.get("content")
+        if not isinstance(content, list) or not any(
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+            and part["text"].strip()
+            for part in content
+        ):
+            return False
     return (
         role != "risk-check"
         and item.get("type") == "mcp_tool_call"
         and item.get("server") == "review"
-        and item.get("tool") in REVIEW_TOOLS
+        and item.get("tool") in REVIEW_TOOLS[patch_mode]
         and (not completed or item.get("status") == "completed")
         and not item.get("error")
     )
@@ -393,6 +415,7 @@ def format_stream(
     usage_out: Path | None = None,
     quota_out: Path | None = None,
     bounded_role: str | None = None,
+    patch_mode: str = "per-file",
 ) -> int:
     """Exits 1 on turn.failed so a failure surfaces even if codex exits 0; on a
     timeout run_agent returns codex's own status."""
@@ -408,6 +431,7 @@ def format_stream(
     tool_calls = 0
     quota_reached = False
     invalid_tool = False
+    patch_read = False
     for line in lines:
         try:
             event = json.loads(line)
@@ -421,7 +445,7 @@ def format_stream(
             bounded_role
             and str(event_type).startswith("item.")
             and not allowed_item(
-                event.get("item") or {}, bounded_role, event_type == "item.completed"
+                event.get("item") or {}, bounded_role, event_type == "item.completed", patch_mode
             )
         ):
             invalid_tool = True
@@ -440,6 +464,8 @@ def format_stream(
                     usage[target] = usage.get(target, 0) + value
         if event.get("type") == "item.completed":
             item = event.get("item") or {}
+            if item.get("type") == "mcp_tool_call" and item.get("tool") == "review_patch":
+                patch_read = True
             tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
             if item.get("type") == "command_execution":
                 if (
@@ -461,6 +487,10 @@ def format_stream(
     if bounded_role and (invalid_tool or tokens is None):
         failed = True
         failure = "Bounded review incomplete. Unexpected tool, failed call or missing turn result."
+        emit(failure, prefix, None)
+    if bounded_role and patch_mode == "lookup" and not patch_read:
+        failed = True
+        failure = "Bounded review incomplete. Code Finder did not read the patch."
         emit(failure, prefix, None)
     if failure and stderr_out is not None:
         with stderr_out.open("a") as stream:
@@ -504,6 +534,8 @@ def main() -> int:
     fmt_p.add_argument("--usage-out", type=Path)
     fmt_p.add_argument("--quota-out", type=Path)
     fmt_p.add_argument("--bounded-role")
+    for command in (argv_p, fmt_p):
+        command.add_argument("--patch-mode", choices=REVIEW_TOOLS, default="per-file")
     sub.add_parser("check")
     args = parser.parse_args()
     if args.cmd == "format":
@@ -515,6 +547,7 @@ def main() -> int:
             usage_out=args.usage_out,
             quota_out=args.quota_out,
             bounded_role=args.bounded_role,
+            patch_mode=args.patch_mode,
         )
     codex, skipped = find_codex(os.environ.get("PATH", os.defpath))
     if args.cmd == "check":
@@ -532,7 +565,7 @@ def main() -> int:
         tuple(json.loads(args.gh_denies)),
     )
     if args.bounded:
-        argv[-1:-1] = bounded_options(*args.bounded)
+        argv[-1:-1] = bounded_options(*args.bounded, patch_mode=args.patch_mode)
     sys.stdout.write("".join(f"{a}\0" for a in argv))
     return 0
 

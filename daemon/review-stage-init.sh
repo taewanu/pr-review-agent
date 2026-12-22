@@ -75,6 +75,11 @@ if [[ $# -ne 1 ]]; then
 fi
 
 BOUNDED_STATE=""
+if [[ -n "${PRA_BOUNDED_DIFF:-}" && (-z "${PRA_BOUNDED_REVIEW:-}" ||
+  ! "$PRA_BOUNDED_DIFF" =~ ^(inline|lookup)$) ]]; then
+  log_err "PRA_BOUNDED_DIFF requires inline or lookup and a bounded dry run"
+  exit 1
+fi
 if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
   if [[ "$DRY_RUN" != 1 || "${SKIP_EDITOR:-0}" != 0 ||
     ! "$PRA_BOUNDED_REVIEW" =~ ^(shadow|selective)$ ]]; then

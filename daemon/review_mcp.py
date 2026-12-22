@@ -31,7 +31,7 @@ INCOMPLETE_WARNINGS = {
 }
 
 
-def build_server(state: Path, tools: ReviewTools, role: str) -> MCPServer:
+def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) -> MCPServer:
     server = MCPServer("bounded-pr-review")
 
     def call(tool: str, **args: Any) -> str:
@@ -63,10 +63,19 @@ def build_server(state: Path, tools: ReviewTools, role: str) -> MCPServer:
         """Find lines containing a literal query at the head commit."""
         return call("code_search", query=query)
 
-    @server.tool(annotations=ANNOTATIONS, structured_output=False)
-    def file_read_diff(path: str) -> str:
-        """Read a file's diff between the reviewed base and head commits."""
-        return call("file_read_diff", path=path)
+    if patch_mode == "lookup":
+
+        @server.tool(annotations=ANNOTATIONS, structured_output=False)
+        def review_patch() -> str:
+            """Read the complete numbered patch for this review."""
+            return call("review_patch")
+
+    if patch_mode == "per-file":
+
+        @server.tool(annotations=ANNOTATIONS, structured_output=False)
+        def file_read_diff(path: str) -> str:
+            """Read a file's diff between the reviewed base and head commits."""
+            return call("file_read_diff", path=path)
 
     return server
 
@@ -80,6 +89,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--head", required=True)
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--role", required=True)
+    parser.add_argument(
+        "--patch-mode", choices=("inline", "lookup", "per-file"), default="per-file"
+    )
     args = parser.parse_args()
     if not args.repo.is_absolute():
         parser.error("--repo must be an absolute path")
@@ -98,7 +110,7 @@ def main() -> None:
         raise RuntimeError("review budget status is invalid")
     if status["incomplete"]:
         raise RuntimeError(f"review budget is incomplete: {status['reason']}")
-    build_server(args.state, tools, args.role).run(transport="stdio")
+    build_server(args.state, tools, args.role, args.patch_mode).run(transport="stdio")
 
 
 if __name__ == "__main__":

@@ -150,3 +150,56 @@ def test_only_bare_exec_events_can_wrap_bounded_mcp_calls(tmp_path):
         {"error": "failure"},
     ):
         assert not codex_exec.allowed_item(wrapper | extra, "code", True)
+
+
+@pytest.mark.parametrize(
+    ("mode", "tool", "status", "rc"),
+    [
+        ("lookup", "review_patch", "completed", 0),
+        ("lookup", "review_patch", "failed", 1),
+        ("lookup", "code_search", "completed", 1),
+        ("inline", "file_read_diff", "completed", 1),
+        ("inline", "review_patch", "completed", 1),
+        ("inline", "file_read", "completed", 0),
+    ],
+)
+def test_code_finder_must_receive_patch_by_selected_method(tmp_path, mode, tool, status, rc):
+    item = {
+        "type": "mcp_tool_call",
+        "server": "review",
+        "tool": tool,
+        "status": status,
+        "result": {"content": [{"type": "text", "text": "1│+change"}]},
+    }
+    events = [
+        {"type": "item.completed", "item": item},
+        {"type": "turn.completed", "usage": {"input_tokens": 5}},
+    ]
+    assert (
+        codex_exec.format_stream(
+            map(json.dumps, events), "", tmp_path / "tokens", bounded_role="code-2", patch_mode=mode
+        )
+        == rc
+    )
+    assert (tmp_path / "tokens").read_text() == "5"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        "error",
+        {"content": []},
+        {"content": [{"type": "text", "text": " "}]},
+        {"isError": True, "content": [{"type": "text", "text": "error"}]},
+    ],
+)
+def test_patch_lookup_requires_text(result):
+    item = {
+        "type": "mcp_tool_call",
+        "server": "review",
+        "tool": "review_patch",
+        "status": "completed",
+        "result": result,
+    }
+    assert not codex_exec.allowed_item(item, "code", True, "lookup")

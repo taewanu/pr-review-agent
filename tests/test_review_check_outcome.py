@@ -828,24 +828,32 @@ def test_only_selective_mode_can_skip_a_contradicted_batch(tmp_path, mode):
 
 
 @pytest.mark.parametrize(
-    ("mode", "flags", "skip"),
+    ("mode", "flags", "skip", "patch"),
     [
-        ("shadow", [], "0"),
-        ("selective", [], "0"),
-        ("typo", ["--dry-run"], "0"),
-        ("shadow", ["--dry-run"], "1"),
+        ("shadow", [], "0", "lookup"),
+        ("selective", [], "0", ""),
+        ("typo", ["--dry-run"], "0", ""),
+        ("shadow", ["--dry-run"], "1", ""),
+        ("", ["--dry-run"], "0", "lookup"),
+        ("shadow", ["--dry-run"], "0", "invalid"),
     ],
 )
-def test_invalid_experiment_stops_before_review_preflight(mode, flags, skip):
+def test_invalid_experiment_stops_before_review_preflight(mode, flags, skip, patch):
     import os
 
     result = subprocess.run(
         ["bash", DAEMON / "review-pr.sh", *flags, "https://github.com/owner/repo/pull/1"],
-        env={**os.environ, "PRA_BOUNDED_REVIEW": mode, "SKIP_EDITOR": skip},
+        env={
+            **os.environ,
+            "PRA_BOUNDED_REVIEW": mode,
+            "PRA_BOUNDED_DIFF": patch,
+            "SKIP_EDITOR": skip,
+        },
         capture_output=True,
         text=True,
         timeout=10,
     )
     assert result.returncode == 1
-    assert "PRA_BOUNDED_REVIEW requires" in result.stderr
+    setting = "PRA_BOUNDED_DIFF" if not mode or patch == "invalid" else "PRA_BOUNDED_REVIEW"
+    assert f"{setting} requires" in result.stderr
     assert "harness:" not in result.stderr
