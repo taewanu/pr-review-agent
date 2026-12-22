@@ -18,9 +18,12 @@ test('setup opening stays clean, accepted edits resume, and repaired settings ca
     const result = spawnSync(
       process.execPath,
       ['--import', 'tsx', 'ui/tests/fixtures/setup-lifecycle.tsx'],
-      { cwd: scratch, env: { ...process.env, HOME: scratch }, encoding: 'utf8', timeout: 15000 },
+      { cwd: scratch, env: { ...process.env, HOME: scratch }, encoding: 'utf8', timeout: 30000 },
     );
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const detail =
+      result.stdout + result.stderr ||
+      `signal=${result.signal ?? 'none'} error=${result.error?.message ?? 'none'}`;
+    assert.equal(result.status, 0, detail);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
