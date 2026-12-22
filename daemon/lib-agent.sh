@@ -697,7 +697,7 @@ run_risk_check() (
 )
 
 context_map_enabled() {
-  [[ "${PRA_CONTEXT_MAP:-0}" == 1 || "${PRA_CONTEXT_MAP:-0}" == select ]]
+  [[ "${PRA_CONTEXT_MAP:-0}" == 1 || "${PRA_CONTEXT_MAP:-0}" == select || "${PRA_CONTEXT_MAP:-0}" == serena ]]
 }
 
 print_context_hint() {

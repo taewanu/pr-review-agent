@@ -409,6 +409,9 @@ def test_rank_counts_distinct_changed_functions_outside_the_diff(monkeypatch):
         (True, "select", True, True),
         (False, "select", True, True),
         (True, "select", False, False),
+        (True, "serena", True, True),
+        (False, "serena", True, True),
+        (True, "serena", False, False),
     ],
 )
 def test_only_opted_in_reviews_share_locations_when_available(
@@ -418,6 +421,8 @@ def test_only_opted_in_reviews_share_locations_when_available(
 
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
     monkeypatch.setenv("PRA_CONTEXT_MAP", flag)
+    if flag == "serena":
+        monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     if has_repo:
         commit(
             tmp_path,
@@ -433,10 +438,129 @@ def test_only_opted_in_reviews_share_locations_when_available(
     for prompt in ("finder-input", "verifier-input"):
         text = (tmp_path / prompt).read_text()
         assert (name in text) is expected
-        show = flag == "select" and expected and prompt == "finder-input"
+        show = flag in ("select", "serena") and expected and prompt == "finder-input"
         assert ('"caller.py":{"2":["refresh","src/main.py:41"]}' in text) is show
         assert "private value" not in text
     if expected:
         assert json.loads((tmp_path / name).read_text()) == [
             {"symbol": "refresh", "at": "src/main.py:41", "callers": ["caller.py:2"]}
         ]
+
+
+def test_serena_merges_calls_without_exporting_project_settings(tmp_path, monkeypatch):
+    import serena_context as sc
+
+    commit(
+        tmp_path,
+        {
+            "lib/api.py": "def run(): pass\n",
+            "alias.py": "from lib.api import run as go\ngo()\n",
+            "client.py": "from lib import api\napi.run()\n",
+            "tests/test_api.py": "from lib import api\n" + "api.run()\n" * 7,
+            "pyrightconfig.json": "untrusted",
+            ".serena/project.yml": "untrusted",
+            ".hidden/setup.py": "untrusted",
+        },
+    )
+    caller = tmp_path / "client.py"
+    caller.write_text("worktree edit")
+    monkeypatch.setenv("PRA_SERENA_PATHS", "lib:../outside:/tmp:missing")
+
+    def lookup(home, root, queries):
+        assert home != tmp_path
+        assert queries == [("lib/api.py", 1)]
+        assert not (root / ".serena").exists()
+        assert not (root / ".hidden").exists()
+        assert "api.run()" in (root / "client.py").read_text()
+        assert json.loads((root / "pyrightconfig.json").read_text()) == {"extraPaths": ["lib"]}
+        return [
+            [("client.py", 2), ("outside.py", 1)] + [("tests/test_api.py", i) for i in range(2, 9)]
+        ]
+
+    monkeypatch.setattr(sc, "_run", lookup)
+    patch = diff("lib/api.py", 1)
+    result = json.loads(cm.build_map(tmp_path, patch, select=True, serena=True))
+    record = result["map"][0]
+    assert record["callers"] == ["client.py:2", "alias.py:2"]
+    assert len(record["tests"]) == 7
+    assert result["selected"] == {"caller": {"alias.py": {"2": ["run", "lib/api.py:1"]}}}
+    monkeypatch.setattr(cm, "MAX_MAP_BYTES", 180)
+    small = cm.build_map(tmp_path, patch, serena=True)
+    assert len(small.encode()) <= 180
+    assert "client.py:2" in small
+
+
+def test_serena_matches_call_columns_and_skips_imports_and_values(tmp_path):
+    import serena_context as sc
+
+    file = tmp_path / "caller.py"
+    file.write_text(
+        "from lib import run\nasync def update():\n    label='🌿'; lib.run(); value=run\n"
+    )
+    definitions, calls = sc._positions(file)
+    assert definitions == {2: (1, 10)}
+    assert calls == {(2, 20)}
+
+
+@pytest.mark.parametrize("error", [ValueError(), OSError(), subprocess.TimeoutExpired("worker", 6)])
+def test_lookup_failure_preserves_local_callers(tmp_path, monkeypatch, error):
+    import serena_context as sc
+
+    commit(tmp_path, {"api.py": "def run(): pass\n", "client.py": "from api import run\nrun()\n"})
+    patch = diff("api.py", 1)
+
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(sc, "_run", fail)
+    expected = cm.build_map(tmp_path, patch, select=True)
+    assert expected and cm.build_map(tmp_path, patch, select=True, serena=True) == expected
+
+
+def test_partial_results_keep_name_based_test_candidates(tmp_path, monkeypatch):
+    import serena_context as sc
+
+    commit(
+        tmp_path,
+        {
+            "lib/api.py": "def run(): pass\nrun()\n",
+            "tests/test_api.py": "import api\napi.run()\n",
+        },
+    )
+    monkeypatch.setattr(sc, "_run", lambda *_: [[("lib/api.py", 2)]])
+    record = json.loads(cm.build_map(tmp_path, diff("lib/api.py", 1), serena=True))[0]
+    assert record["callers"] == ["lib/api.py:2"]
+    assert record["tests"] == ["tests/test_api.py:2"]
+
+
+def test_installed_serena_locates_module_call_despite_an_unrelated_same_name(tmp_path, monkeypatch):
+    import shutil
+
+    from test_review_check_outcome import _run_review
+
+    tools = Path.home() / ".local/share/pr-review-agent/serena"
+    if not (
+        (tools / "venv/bin/python").is_file()
+        and (tools / "node_modules/pyright/langserver.index.js").is_file()
+        and shutil.which("node")
+    ):
+        pytest.skip("requires the optional Serena and Pyright installation")
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=":")
+    monkeypatch.setenv("PRA_CONTEXT_MAP", "serena")
+    monkeypatch.setenv("PRA_SERENA_PATHS", "src")
+    commit(
+        tmp_path,
+        {
+            "src/main.py": "\n" * 40 + "def refresh(row):\n    return row\n",
+            "client.py": "import main\nmain.refresh('private value')\n",
+            "unrelated.py": "def refresh(row): pass\nrefresh(1)\n",
+        },
+    )
+    result = _run_review(tmp_path, "codex", "council", dry_run=True)
+    assert result.returncode == 0, result.stderr
+    record = json.loads((tmp_path / ".pr-review-context.json").read_text())[0]
+    assert record["callers"] == ["client.py:2"]
+    for name in ("finder-input", "verifier-input"):
+        prompt = (tmp_path / name).read_text()
+        assert ("client.py" in prompt) == (name == "finder-input")
+        assert "private value" not in prompt

@@ -153,13 +153,14 @@ CONTEXT_HINT=""
 SELECTED_CALLERS=""
 if context_map_enabled; then
   context_args=("$SCRATCH" "$DIFF_FILE")
-  if [[ "$PRA_CONTEXT_MAP" == select ]]; then
-    context_args+=(--select)
-  fi
+  case "$PRA_CONTEXT_MAP" in
+    select) context_args+=(--select) ;;
+    serena) context_args+=(--serena) ;;
+  esac
   if ! context_map="$(run_with_timeout 10 python3 "$SCRIPT_DIR/context_map.py" "${context_args[@]}")"; then
     log_info "context map unavailable, continuing without it"
   elif [[ -n "$context_map" ]]; then
-    if [[ "$PRA_CONTEXT_MAP" == select ]]; then
+    if [[ "$PRA_CONTEXT_MAP" == select || "$PRA_CONTEXT_MAP" == serena ]]; then
       SELECTED_CALLERS="$(jq -ac '.selected | select(length > 0)' <<<"$context_map")"
       context_map="$(jq -ac '.map | select(length > 0)' <<<"$context_map")"
     fi
