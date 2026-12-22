@@ -178,7 +178,9 @@ def status(path: Path) -> dict:
         connection.close()
 
 
-def require_callers(path: Path, roles: list[str], report: dict, *, plan=False) -> dict:
+def require_callers(
+    path: Path, roles: list[str], report: dict, *, plan=False, numbered: Path | None = None
+) -> dict:
     if not roles or report["incomplete"]:
         return report
     pages = read_pages(path.with_suffix(".callers"))
@@ -187,9 +189,14 @@ def require_callers(path: Path, roles: list[str], report: dict, *, plan=False) -
         if plan:
             limits = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
             size = sum(len(page_text(pages, n)) for n in range(1, len(pages) + 1))
+            patch_reads = sum(role != "verifier-code" for role in roles) if numbered else 0
+            calls = len(roles) * len(pages) + patch_reads
+            required_bytes = len(roles) * size + (
+                patch_reads * numbered.stat().st_size if numbered else 0
+            )
             if (
-                len(roles) * len(pages) > limits["max_calls"] - limits["calls"]
-                or len(roles) * size > limits["max_bytes"] - limits["text_bytes"]
+                calls > limits["max_calls"] - limits["calls"]
+                or required_bytes > limits["max_bytes"] - limits["text_bytes"]
             ):
                 return dict(report, incomplete=True, reason="caller_pages_exceed_budget")
             return report
@@ -267,7 +274,11 @@ def main() -> int:
             print(json.dumps(dict(patch_mode=mode, max_calls=calls, max_bytes=size)))
             return 0
         report = require_callers(
-            args.state, args.require_callers, status(args.state), plan=args.plan_callers
+            args.state,
+            args.require_callers,
+            status(args.state),
+            plan=args.plan_callers,
+            numbered=args.numbered,
         )
         print(json.dumps(report, separators=(",", ":")))
         return int(report["incomplete"])

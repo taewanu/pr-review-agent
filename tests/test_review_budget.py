@@ -146,6 +146,32 @@ def test_caller_check_requires_sidecar_and_preserves_failure(tmp_path):
     assert report == budget.status(path)
 
 
+@pytest.mark.parametrize(
+    ("calls", "spare_bytes", "fits"), [(5, 0, False), (6, -1, False), (6, 0, True)]
+)
+def test_lookup_plan_charges_each_finder_for_its_patch(tmp_path, calls, spare_bytes, fits):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n[]\n")
+    patch = tmp_path / "numbered"
+    patch.write_text("Δ\n")
+    page_bytes = sum(len(budget.page_text(["[]", "[]"], n)) for n in (1, 2))
+    budget.create(path, calls, 2 * (page_bytes + patch.stat().st_size) + spare_bytes)
+    command = [
+        sys.executable,
+        str(MODULE_PATH),
+        str(path),
+        "--plan-callers",
+        "--require-callers",
+        "code",
+        "--require-callers",
+        "code-2",
+    ]
+    subprocess.run(command, check=True, capture_output=True)
+    lookup = subprocess.run([*command, "--numbered", str(patch)], capture_output=True, check=False)
+    assert lookup.returncode == (0 if fits else 1)
+    assert json.loads(lookup.stdout)["incomplete"] is not fits
+
+
 def test_cli_requires_every_caller_page(tmp_path):
     path = tmp_path / "budget.sqlite"
     path.with_suffix(".callers").write_text("[]\n", encoding="ascii")

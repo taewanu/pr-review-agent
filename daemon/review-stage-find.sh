@@ -256,7 +256,11 @@ for role_i in "${!LENS_LABELS[@]}"; do
 done
 role_count="${#LENS_RAW_FILES[@]}"
 if [[ -n "${BOUNDED_STATE:-}" && "$CALLER_PAGE_COUNT" -gt 0 ]]; then
-  check_review_budget --plan-callers "${caller_checks[@]}"
+  if [[ "${BOUNDED_CODE_DIFF:-inline}" == lookup ]]; then
+    check_review_budget --plan-callers --numbered "$NUMBERED_FILE" "${caller_checks[@]}"
+  else
+    check_review_budget --plan-callers "${caller_checks[@]}"
+  fi
 fi
 review_rc=0
 PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}" || review_rc=$?
