@@ -198,6 +198,45 @@ def test_scoped_diff_never_falls_back_to_other_paths(tools, tmp_path):
             scoped.run("file_read_diff", path=path)
 
 
+def test_caller_locations_are_paged_from_only_the_fixed_sidecar(tools, tmp_path):
+    review, repo = tools
+    callers = tmp_path.parent / f"{tmp_path.name}.callers"
+    callers.write_text('["src/first.py:4"]\n["src/last.py:9"]\n')
+    paged = rt.ReviewTools(repo, review.base, review.head, callers=callers)
+    in_repo = repo / "budget.callers"
+    in_repo.write_text("[]\n")
+    with pytest.raises(ValueError, match="outside"):
+        rt.ReviewTools(repo, review.base, review.head, callers=in_repo)
+
+    first = paged.run("caller_locations")
+    assert first["page"] == 1 and first["total_pages"] == 2
+    assert first["text"] == (
+        'Caller locations page 1/2\n["src/first.py:4"]\n'
+        "More pages available. Call caller_locations(page=2).\n"
+    )
+    last = paged.run("caller_locations", page=2)
+    assert last["text"].endswith("Last page.\n")
+
+    for page in (0, 3, True):
+        with pytest.raises(ValueError):
+            paged.run("caller_locations", page=page)
+    with pytest.raises(ValueError, match="not available"):
+        review.run("caller_locations")
+
+    callers.write_text('{"not":"an array"}\n')
+    with pytest.raises(ValueError, match="invalid"):
+        paged.run("caller_locations")
+    callers.write_text('["' + "a" * 4092 + '"]\n')
+    assert paged.run("caller_locations")["text"].endswith("Last page.\n")
+    callers.write_text('["' + "a" * 4093 + '"]\n')
+    with pytest.raises(ValueError, match="invalid"):
+        paged.run("caller_locations")
+    callers.unlink()
+    callers.symlink_to(repo / "src/app.py")
+    with pytest.raises(ValueError, match="not available"):
+        paged.run("caller_locations")
+
+
 def test_search_preserves_every_location_when_matching_lines_are_too_long(tools, monkeypatch):
     review, repo = tools
     head = commit(repo, {"long:result.txt": "needle" + "한" * 3000 + "\nneedle\n"})

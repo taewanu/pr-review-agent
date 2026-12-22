@@ -344,7 +344,8 @@ if [[ "$scenario" == bounded* ]]; then
   fi
   PYTHONPATH="$SCRIPT_DIR" python3 -c 'import review_budget,sys
 from pathlib import Path
-review_budget.create(Path(sys.argv[1]), 0, 128)' "$BOUNDED_STATE"
+limits = (8, 16384) if sys.argv[2] == "bounded-unread" else (0, 128)
+review_budget.create(Path(sys.argv[1]), *limits)' "$BOUNDED_STATE" "$scenario"
 elif [[ "$scenario" == unset-council ]]; then
   CODE_FINDER_MODELS=2
 elif [[ "$scenario" == council* ]]; then

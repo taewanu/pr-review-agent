@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import tomllib
@@ -31,7 +32,7 @@ def git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
-    monkeypatch.setenv("PRA_MCP_PYTHON", sys.executable)
+    monkeypatch.setenv("PRA_MCP_PYTHON", os.environ.get("PRA_MCP_PYTHON", sys.executable))
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -69,9 +70,14 @@ def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
 
 
 def parameters(
-    repo: Path, diff: Path, head: str, state: Path, mode: str = "per-file"
+    repo: Path,
+    diff: Path,
+    head: str,
+    state: Path,
+    mode: str = "per-file",
+    role: str = "code",
 ) -> StdioServerParameters:
-    flags = codex_exec.bounded_options(str(state), str(repo), str(diff), head, "code", mode)
+    flags = codex_exec.bounded_options(str(state), str(repo), str(diff), head, role, mode)
     config = tomllib.loads(flags[-1])["mcp_servers"]["review"]
     return StdioServerParameters(command=config["command"], args=config["args"])
 
@@ -130,6 +136,52 @@ def test_budget_failure_returns_fixed_incomplete_warning(review) -> None:
                 "Review incomplete: the shared call budget is exhausted.\n"
             )
             assert str(repo) not in result.content[0].text
+
+    asyncio.run(run())
+
+
+def test_real_stdio_pages_caller_locations_through_the_shared_budget(review) -> None:
+    repo, patch, head, state = review
+    from context_map import _format_map
+
+    locations = [f"src/client.py:{n}" for n in range(1, 1501)]
+    records = [{"symbol": "run", "at": "src/lib.py:1", "callers": locations}]
+    payload = json.loads(_format_map(records, True, None, state.with_suffix(".callers")))
+    assert payload == {"map": [], "selected": [], "pages": 2}
+
+    async def run() -> None:
+        for role in ("code", "verifier-code"):
+            report = review_budget.status(state)
+            assert not review_budget.require_callers(state, [role], report, plan=True)["incomplete"]
+            async with (
+                stdio_client(parameters(repo, patch, head, state, role=role)) as streams,
+                ClientSession(*streams) as session,
+            ):
+                await session.initialize()
+                assert "caller_locations" in {t.name for t in (await session.list_tools()).tools}
+                delivered = []
+                for page in (1, 2):
+                    result = await session.call_tool("caller_locations", {"page": page})
+                    assert result.structured_content is None
+                    text = result.content[0].text
+                    rows = json.loads(text.splitlines()[1])
+                    delivered.extend(f"{path}:{n}" for _, _, _, path, lines in rows for n in lines)
+                    current = review_budget.status(state)
+                    assert current["calls"] == report["calls"] + 1
+                    assert current["text_bytes"] == report["text_bytes"] + len(text.encode())
+                    report = current
+                    check = review_budget.require_callers(state, [role], report)
+                    assert check.get("missing_callers", 0) == 2 - page
+                assert delivered == locations
+
+        async with (
+            stdio_client(parameters(repo, patch, head, state, role="intent")) as streams,
+            ClientSession(*streams) as session,
+        ):
+            await session.initialize()
+            assert "caller_locations" not in {
+                tool.name for tool in (await session.list_tools()).tools
+            }
 
     asyncio.run(run())
 

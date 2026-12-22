@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import Timer
 
+from caller_locations import page_text, read_pages
 from diff_paths import diff_for_paths, paths_in_diff
 
 MAX_OUTPUT_BYTES = 8192
@@ -30,7 +31,15 @@ SECRET_SUFFIXES = (".key", ".pem", ".p12", ".pfx")
 class ReviewTools:
     """Serve fixed review operations from two immutable Git commits."""
 
-    def __init__(self, repo: Path, base: str | None, head: str, *, diff: Path | None = None):
+    def __init__(
+        self,
+        repo: Path,
+        base: str | None,
+        head: str,
+        *,
+        diff: Path | None = None,
+        callers: Path | None = None,
+    ):
         self.repo = Path(repo)
         if not self.repo.is_dir():
             raise ValueError("repo must be a directory")
@@ -43,6 +52,9 @@ class ReviewTools:
         self.base = self._revision(base) if base is not None else None
         self.diff = diff.read_text() if diff is not None else None
         self.head = self._revision(head)
+        self.callers = Path(callers) if callers is not None else None
+        if self.callers is not None and self.callers.resolve().is_relative_to(self.repo.resolve()):
+            raise ValueError("caller locations must be outside the repository")
         self._trees: dict[str, dict[str, tuple[bytes, int] | None]] = {}
 
     def run(self, tool: str, **args) -> dict:
@@ -52,6 +64,7 @@ class ReviewTools:
             "code_search": self._code_search,
             "file_read_diff": self._file_read_diff,
             "review_patch": self._review_patch,
+            "caller_locations": self._caller_locations,
         }
         operation = operations.get(tool)
         if operation is None:
@@ -298,6 +311,12 @@ class ReviewTools:
         for path in paths_in_diff(self.diff):
             self._allowed_path(path)
         return self._finish(numbered_diff(self.diff))
+
+    def _caller_locations(self, page: int = 1) -> dict:
+        if self.callers is None:
+            raise ValueError("caller locations are not available")
+        pages = read_pages(self.callers)
+        return self._finish(page_text(pages, page), page=page, total_pages=len(pages))
 
     def _file_read_diff(self, path: str) -> dict:
         path = self._allowed_path(path)

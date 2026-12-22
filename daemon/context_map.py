@@ -11,15 +11,14 @@ from collections import defaultdict
 from io import BytesIO
 from pathlib import Path
 
-from anchor_findings import Diff, change_positions
+from anchor_findings import change_positions
+from caller_locations import CALLER_PAGE_BYTES
 from context_symbols import Positions, analyze, language
 
 MAX_FILE_BYTES = 256 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_FILES = 1000
-MAX_MAP_BYTES = 4096
-MAX_SELECTION_BYTES = 512
 TEST_PATH = re.compile(r"(^|/)(__tests__|tests?)/|(^|/)test_|[._](test|spec)\.", re.I)
 
 
@@ -150,30 +149,44 @@ def _module_path(source_path, lang, module, paths):
     return matches[0] if len(matches) == 1 else None
 
 
-def _select_callers(candidates, diff):
-    visible = {(path, line) for path, lines in Diff.parse(diff).lines.items() for line, _ in lines}
-    eligible = [link for link in candidates if link[-2:] not in visible]
-    functions = defaultdict(set)
-    for _, at, name, path, _ in eligible:
-        functions[path].add((at, name))
+def _caller_groups(records):
+    groups = []
+    for field in ("callers", "tests"):
+        for record in records:
+            lines = defaultdict(list)
+            for location in record.get(field, ()):
+                path, number = location.rsplit(":", 1)
+                lines[path].append(int(number))
+            for path, numbers in lines.items():
+                groups.append([record["symbol"], record["at"], field, path, sorted(numbers)])
+    return groups
 
-    def rank(link):
-        is_test, at, name, path, line = link
-        return is_test, -len(functions[path]), len(path), path, line, at, name
 
-    selected = {}
-    symbols = set()
-    for is_test, at, name, path, line in sorted(eligible, key=rank):
-        kind = "test" if is_test else "caller"
-        group = selected.get(kind, {})
-        lines = group.get(path, {})
-        if (at, name) in symbols or line in lines:
-            continue
-        trial = {**selected, kind: {**group, path: {**lines, line: [name, at]}}}
-        if len(json.dumps(trial, separators=(",", ":"))) <= MAX_SELECTION_BYTES:
-            selected = trial
-            symbols.add((at, name))
-    return selected
+def _caller_pages(groups):
+    page = []
+    size = 2
+    for *key, numbers in groups:
+        # Split a single hot caller file without losing the definition on subsequent pages.
+        prefix = json.dumps(key, separators=(",", ":"))[:-1] + ",["
+        chunk = []
+        used = len(prefix) + 2
+        for number in numbers:
+            value = str(number)
+            if size + bool(page) + used + bool(chunk) + len(value) > CALLER_PAGE_BYTES:
+                if chunk:
+                    page.append(prefix + ",".join(chunk) + "]]")
+                if not page:
+                    raise ValueError("caller identifier exceeds page size")
+                yield "[" + ",".join(page) + "]"
+                page, size, chunk, used = [], 2, [], len(prefix) + 2
+                if size + used + len(value) > CALLER_PAGE_BYTES:
+                    raise ValueError("caller identifier exceeds page size")
+            used += bool(chunk) + len(value)
+            chunk.append(value)
+        page.append(prefix + ",".join(chunk) + "]]")
+        size += (len(page) > 1) + used
+    if page:
+        yield "[" + ",".join(page) + "]"
 
 
 def build_map(
@@ -185,6 +198,7 @@ def build_map(
     serena=False,
     sandbox=False,
     report=False,
+    caller_pages=None,
 ) -> str:
     status = "skipped" if serena else "local"
     changed = defaultdict(set)
@@ -193,9 +207,9 @@ def build_map(
             changed[path].add(line)
     paths, selected = _source_tree(repo, changed, revision) if changed else (set(), [])
     if not selected or selected[0][0] not in changed:
-        return _format_map([], {}, select, status if report else None)
+        return _format_map([], select, status if report else None)
     if serena:
-        from serena_context import MAX_SYMBOLS, eligible_source, lookup
+        from serena_context import eligible_source, lookup
 
     sources = {}
     coordinates = {}
@@ -259,13 +273,10 @@ def build_map(
         if queries:
             # A completed lookup has a key even when the server found no calls.
             status = "fallback" if not semantic else "serena"
-            if 0 < len(semantic) < min(len(queries), MAX_SYMBOLS):
+            if 0 < len(semantic) < len(queries):
                 status = "partial"
 
     records = []
-    extra_locations = []
-    direct_callers = []
-    used = 3  # brackets and trailing newline
     for family, source_path, function, targets in touched:
         name = function.name
         locations = definitions_by_path[source_path, name]
@@ -274,15 +285,8 @@ def build_map(
         callers, tests = [], []
         hits = semantic.get((source_path, function.start, name), [])
         candidates = [*hits, *references[family, name, source_path]]
-        if select:
-            direct_callers.extend(
-                (bool(TEST_PATH.search(path)), locations[0], name, path, line)
-                for path, line in candidates
-                if path != source_path
-            )
         if len(definitions[family, name]) == 1:
             candidates.extend(references[family, name, None])
-        overflow = []
         seen = set()
         for path, line in candidates:
             if path == source_path and function.start <= line <= function.end:
@@ -292,10 +296,7 @@ def build_map(
             if location in seen:
                 continue
             seen.add(location)
-            if len(group) < 3:
-                group.append(location)
-            elif hits and len(overflow) < 128:
-                overflow.append((group, location))
+            group.append(location)
         callees = {}
         for target in targets:
             if target in imported_calls[source_path]:
@@ -319,29 +320,30 @@ def build_map(
             "callees": callees,
         }
         record = {k: v for k, v in record.items() if v}
-        encoded = json.dumps(record, separators=(",", ":"))
-        if used + len(encoded) + bool(records) <= MAX_MAP_BYTES:
-            used += len(encoded) + bool(records)
-            records.append(record)
-            extra_locations.extend(overflow)
-
-    # Spend remaining space on references only after every changed function got a turn.
-    for group, location in extra_locations:
-        size = len(json.dumps(location)) + 1
-        if used + size <= MAX_MAP_BYTES:
-            group.append(location)
-            used += size
-    links = _select_callers(direct_callers, diff) if direct_callers else {}
-    return _format_map(records, links, select, status if report else None)
+        records.append(record)
+    return _format_map(records, select, status if report else None, caller_pages)
 
 
-def _format_map(records, links, select, status):
-    if status:
-        output = {"lookup": status, "map": records, "selected": links}
-    elif not records and not links:
+def _format_map(records, select, status, caller_pages=None):
+    if not records and not status:
         return ""
-    else:
-        output = {"map": records, "selected": links} if select else records
+    output = records
+    if select or status:
+        links = _caller_groups(records) if select else []
+        output = {"map": records, "selected": links}
+        if status:
+            output["lookup"] = status
+        if caller_pages:
+            # The daemon should never capture a second, unpaged copy of a large caller list.
+            if len(json.dumps(records, separators=(",", ":"))) + 1 > CALLER_PAGE_BYTES:
+                output["map"] = []
+            if len(json.dumps(links, separators=(",", ":"))) > CALLER_PAGE_BYTES:
+                with caller_pages.open("x", encoding="ascii") as stream:
+                    count = 0
+                    for page in _caller_pages(links):
+                        count += 1
+                        print(page, file=stream)
+                output.update(selected=[], pages=count)
     return json.dumps(output, separators=(",", ":")) + "\n"
 
 
@@ -350,7 +352,9 @@ def main() -> int:
     parser.add_argument("repo", type=Path)
     parser.add_argument("diff", type=Path)
     parser.add_argument(
-        "--select", action="store_true", help="also select imported callers outside the diff"
+        "--select",
+        action="store_true",
+        help="group all discovered caller locations by symbol and file",
     )
     parser.add_argument(
         "--serena", action="store_true", help="include Python and TypeScript call sites from Serena"
@@ -359,15 +363,19 @@ def main() -> int:
     parser.add_argument(
         "--report", action="store_true", help="include lookup status for the review UI"
     )
+    parser.add_argument(
+        "--caller-pages", type=Path, help="write oversized caller lists as JSON lines"
+    )
     args = parser.parse_args()
     try:
         output = build_map(
             args.repo,
             args.diff.read_text(errors="replace"),
-            select=args.select or args.serena,
+            select=args.select or args.serena or bool(args.caller_pages),
             serena=args.serena,
             sandbox=args.sandbox,
             report=args.report,
+            caller_pages=args.caller_pages,
         )
     except (ImportError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Context map unavailable ({type(exc).__name__})", file=sys.stderr)
