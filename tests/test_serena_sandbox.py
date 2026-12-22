@@ -59,6 +59,7 @@ def test_worker_can_read_snapshot_but_cannot_modify_it_or_read_siblings(tmp_path
     worker = tmp_path / "probe.py"
     worker.write_text(
         """
+import subprocess
 import sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -70,6 +71,12 @@ for path, mode in ((root / "input", "a"), (root.parent / "sibling", "r")):
     except PermissionError:
         continue
     raise SystemExit("unexpected access")
+try:
+    subprocess.run(["/bin/sh", "-c", "exit 0"], check=True)
+except PermissionError:
+    pass
+else:
+    raise SystemExit("unexpected shell access")
 """
     )
     tools = Path.home() / ".local/share/pr-review-agent/serena"
