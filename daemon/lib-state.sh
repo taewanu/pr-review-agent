@@ -21,16 +21,24 @@ log_route_ledger_rollup() {
 
 # Persist measurements even for foreground runs, but don't fail the review over an unwritable ledger.
 record_route_observation() {
-  local pr="$1" sha="$2" verdict="$3" cost="$4" dir ledger
+  local pr="$1" sha="$2" verdict="$3" cost="$4" dir ledger cost_json="null"
   dir="$(_state_dir)"
   [[ -d "$dir" ]] || return 0
   ledger="$dir/route-observations.jsonl"
   # Dedup retries by SHA; this can undercount a later retry's cost.
-  if [[ -r "$ledger" ]] && grep -q "\"sha\":\"${sha}\"" "$ledger" 2>/dev/null; then
+  if [[ -r "$ledger" ]] && grep -Fq "\"sha\":\"${sha}\"" "$ledger" 2>/dev/null; then
     return 0
   fi
-  printf '{"ts":"%s","pr":"%s","sha":"%s","verdict":"%s","cost_usd":%s}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pr" "$sha" "$verdict" "${cost:-null}" \
+  if [[ "$cost" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    cost_json="$cost"
+  fi
+  jq -cn \
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg pr "$pr" \
+    --arg sha "$sha" \
+    --arg verdict "$verdict" \
+    --argjson cost "$cost_json" \
+    '{ts: $ts, pr: $pr, sha: $sha, verdict: $verdict, cost_usd: $cost}' \
     >>"$ledger" 2>/dev/null || true
 }
 
