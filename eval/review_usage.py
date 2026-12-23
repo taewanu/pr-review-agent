@@ -88,17 +88,40 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pr_url")
     parser.add_argument("--sha")
+    parser.add_argument(
+        "--attribution",
+        action="store_true",
+        help="Show per-role and per-turn token, input-byte, cache-read, and wall-time attribution",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit the attribution report as JSON",
+    )
     args = parser.parse_args()
     pr = pr_key(args.pr_url)
     if pr is None:
         parser.error("expected a GitHub pull request URL")
     state_dir = Path(os.environ.get("PR_REVIEW_STATE_DIR") or "~/.pr-review-agent").expanduser()
-    found = False
-    for record in matching_records(state_dir / "usage-observations.jsonl", pr, args.sha):
-        print(render(record))
-        found = True
-    if not found:
+    records = list(matching_records(state_dir / "usage-observations.jsonl", pr, args.sha))
+    if not records:
         print("No matching local usage records.", file=sys.stderr)
+        return
+    if args.attribution or args.as_json:
+        daemon_dir = str(Path(__file__).resolve().parents[1] / "daemon")
+        if daemon_dir not in sys.path:
+            sys.path.insert(0, daemon_dir)
+        from cost_attribution import build_report, render_text
+
+        report = build_report(records)
+        if args.as_json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print(render_text(report))
+        return
+    for record in records:
+        print(render(record))
 
 
 if __name__ == "__main__":

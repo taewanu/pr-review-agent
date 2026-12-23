@@ -172,6 +172,8 @@ _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
 _LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"
 trap 'ui_event review-end --code "$?"' EXIT
+REVIEW_START_MS="$(_now_ms)"
+stage_timer_start preflight
 ui_event phase-start --name preflight --message "Checking review CLI and GitHub App access"
 
 ask_to_setup_review_model() {
@@ -271,6 +273,22 @@ log_total_review_cost() {
   done < <(find "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} -maxdepth 1 -name ".pr-review-*.cost" -type f)
   if [[ -n "$total_cost" ]]; then
     log_info "total review cost: \$${total_cost}"
+  fi
+  if [[ -n "${REVIEW_START_MS:-}" ]]; then
+    local now_ms total_wall_ms
+    now_ms="$(_now_ms)"
+    total_wall_ms=$((now_ms - REVIEW_START_MS))
+    ((total_wall_ms >= 0)) || total_wall_ms=0
+    stage_timer_record review_total "$total_wall_ms"
+    REVIEW_START_MS=""
+  fi
+  local attribution_summary=""
+  if attribution_summary="$(python3 "$SCRIPT_DIR/cost_attribution.py" summarize \
+    ${TIMINGS_FILE:+--timings "$TIMINGS_FILE"} \
+    --json-out "$SCRATCH/.pr-review-cost-attribution.json" \
+    --summary-line "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} ${INTENT_DIR:+"$INTENT_DIR"} 2>/dev/null)" &&
+    [[ -n "$attribution_summary" && (-n "${WORKFLOW_MODE:-}" || "${DRY_RUN:-0}" -eq 1) ]]; then
+    log_info "$attribution_summary"
   fi
   # Exclude dry-run attempts so eval repetitions don't skew production routing metrics.
   if [[ -n "${ROUTE_VERDICT:-}" && $DRY_RUN -eq 0 ]]; then

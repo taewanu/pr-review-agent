@@ -335,6 +335,23 @@ run_agent() (
       ui_event agent-start --name "$step" --raw "$4" --model "$model" --harness "$harness" ${note[@]+"${note[@]}"}
       REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" \
         "run_agent_$harness" "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$?
+      if [[ -f "$4.usage.json" && ! -L "$4.usage.json" ]]; then
+        local attach_args=(--usage "$4.usage.json" --role "$step" --harness "$harness" --model "$model" --prompt "$3")
+        [[ -z "${6:-}" || ! -f "$4.system.md" ]] || attach_args+=(--instructions "$4.system.md")
+        if [[ "$harness" == codex && -n "${BOUNDED_STATE:-}" && "$step" != risk-check ]]; then
+          local mcp_patch_mode=per-file
+          case "$step" in
+            code | code-*) mcp_patch_mode="${BOUNDED_CODE_DIFF:-inline}" ;;
+          esac
+          attach_args+=(--mcp-patch-mode "$mcp_patch_mode")
+          if [[ -s "${BOUNDED_STATE%.*}.callers" ]]; then
+            case "$step" in
+              code | code-* | verifier-code) attach_args+=(--mcp-callers) ;;
+            esac
+          fi
+        fi
+        python3 "$here/cost_attribution.py" attach-inputs "${attach_args[@]}" 2>/dev/null || true
+      fi
       record_usage_observation "$4.usage.json" "$harness" "$model" "$step"
       if [[ "$prior" =~ ^[0-9]+$ ]]; then
         local current=0
