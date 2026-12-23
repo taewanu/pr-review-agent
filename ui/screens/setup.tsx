@@ -67,7 +67,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
       setList(true);
     }
   });
-  const editing = setup.steps.find((step) => step.id === setup.editingStep);
+  const { pickerTarget } = setup;
+  const stepId = pickerTarget && 'id' in pickerTarget ? pickerTarget.id : undefined;
+  const editing = setup.steps.find((step) => step.id === stepId);
   const role =
     screen === 'stepEffort' ? setup.steps.find((step) => step.id === setup.lastMenuId) : undefined;
   const currentEffort = role
@@ -85,9 +87,9 @@ export function Setup({ onBack }: { onBack: () => void }) {
   const defaultDisplay = `${settings.harness}:${workflowModelName(settings, defaultModel)}`;
   const councilList = councilMembers(settings);
   const unusedCount = Math.max(0, councilList.length - codeFinderModelLimit);
-  const councilAdd = setup.editingStep === 'council-add';
-  const councilReplaceMatch = /^council-(\d+)$/.exec(setup.editingStep);
-  const councilReplaceIndex = councilReplaceMatch ? Number(councilReplaceMatch[1]) : undefined;
+  const councilAdd = pickerTarget?.kind === 'add-council-member';
+  const councilReplaceIndex =
+    pickerTarget?.kind === 'replace-council-member' ? pickerTarget.index : undefined;
   const pickerLabel = councilAdd
     ? 'Add council member'
     : councilReplaceIndex !== undefined
@@ -98,13 +100,6 @@ export function Setup({ onBack }: { onBack: () => void }) {
     : councilReplaceIndex !== undefined
       ? councilList[councilReplaceIndex]
       : editing?.model;
-  const pickerCouncilIndex =
-    councilReplaceIndex ??
-    (setup.editingStep === 'code'
-      ? 0
-      : /^code-\d+$/.test(setup.editingStep)
-        ? Number(setup.editingStep.slice(5)) - 1
-        : undefined);
   const configuredModels = uniqueEditableModels(setup.steps);
   const councilSummary =
     councilList.length === 0
@@ -401,7 +396,6 @@ export function Setup({ onBack }: { onBack: () => void }) {
           label={pickerLabel}
           current={pickerCurrentModel}
           workflowDefault={defaultDisplay}
-          councilIndex={pickerCouncilIndex}
         />
       )}
 

@@ -9,7 +9,10 @@ import {
   stepEffortKeys,
   stepModelKeys,
   isSettingsRecord,
+  isSettingsPatch,
   type Settings,
+  type SetupDraft,
+  type SettingsPatch,
 } from '../domain/setup.js';
 
 const stateDir = join(homedir(), '.pr-review-agent');
@@ -53,19 +56,30 @@ export function readConfiguration(effective = false): { settings: Settings; defa
   return { settings: configuration.settings, defaultModel: configuration.defaultModel };
 }
 
-export function readDraft(): Settings | undefined {
+export function readDraft(): SetupDraft | undefined {
   try {
-    const draft: unknown = JSON.parse(readFileSync(draftPath, 'utf8'));
-    if (isSettingsRecord(draft)) return draft;
+    const draft = JSON.parse(readFileSync(draftPath, 'utf8')) as {
+      version: unknown;
+      patch: unknown;
+      baseHarness: unknown;
+    } | null;
+    if (draft?.version === 1 && isSettingsPatch(draft.patch)) return { patch: draft.patch };
+    if (
+      draft?.version === 2 &&
+      typeof draft.baseHarness === 'string' &&
+      draft.baseHarness.length <= 2000 &&
+      isSettingsPatch(draft.patch)
+    )
+      return { baseHarness: draft.baseHarness, patch: draft.patch };
   } catch {
     /* No saved setup prompts. */
   }
 }
 
-export function writeDraft(settings: Settings) {
+export function writeDraft(baseHarness: string, patch: SettingsPatch) {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const tmp = `${draftPath}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(settings), { mode: 0o600 });
+  writeFileSync(tmp, JSON.stringify({ version: 2, baseHarness, patch }), { mode: 0o600 });
   renameSync(tmp, draftPath);
 }
 

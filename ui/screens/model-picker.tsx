@@ -8,25 +8,25 @@ export function ModelPicker({
   label,
   current,
   workflowDefault,
-  councilIndex,
 }: {
   setup: ReturnType<typeof useSetup>;
   label: string;
   current?: string;
   workflowDefault: string;
-  councilIndex?: number;
 }) {
-  const { settings, defaultModel, steps, editingStep, pickerHarness, setScreen } = setup;
+  const { settings, defaultModel, steps, pickerTarget, pickerHarness, setScreen } = setup;
   const council = councilMembers(settings);
-  const adding = editingStep === 'council-add';
+  const adding = pickerTarget?.kind === 'add-council-member';
+  const councilIndex = pickerTarget && 'index' in pickerTarget ? pickerTarget.index : undefined;
+  const stepId = pickerTarget && 'id' in pickerTarget ? pickerTarget.id : undefined;
   const member = councilIndex !== undefined && !!council[councilIndex];
   const otherMembers = adding || member ? council.filter((_, i) => i !== councilIndex) : [];
-  const step = steps.find((item) => item.id === editingStep);
+  const step = steps.find((item) => item.id === stepId);
   const fallback =
     member || adding
       ? undefined
       : workflowModelSettings({ ...settings, steps: {} }, defaultModel).find(
-          (item) => item.id === editingStep,
+          (item) => item.id === stepId,
         )?.model;
   const catalog = new Map(setup.catalogModels.map((model) => [model.value, model]));
   const active = steps.filter((item) => item.origin !== 'unused');
@@ -88,7 +88,9 @@ export function ModelPicker({
         items={items}
         onSelect={(value) => {
           if (value === current)
-            setScreen(editingStep.startsWith('council-') ? 'council' : 'summary');
+            setScreen(
+              adding || pickerTarget?.kind === 'replace-council-member' ? 'council' : 'summary',
+            );
           else if (value === 'inherit' || value === 'remove') setup.chooseModel('');
           else if (value === 'cli') setScreen('stepHarness');
           else if (value === 'custom') setScreen('stepModel');

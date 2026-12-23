@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import stringWidth from 'string-width';
 import { demoEvents } from '../domain/demo.js';
 import { emptyState, reduceEvent, type Review } from '../domain/review.js';
 import { defaultSettings, liveWorkflow, workflowSteps } from '../domain/workflow.js';
@@ -30,7 +31,7 @@ test('wide diagram aligns every connector, box border, and lane center across wi
   );
   for (const columns of [100, 105, 112, 120, 136, 160, 200]) {
     const innerWidth = Math.max(20, columns - 6);
-    const rows = buildWorkflowDiagram(steps, columns, 200, review.route);
+    const rows = buildWorkflowDiagram(steps, columns, 200, stringWidth, review.route);
     for (const row of rows) {
       const text = rowText(row);
       assert.ok(
@@ -120,7 +121,7 @@ test('parallel council members are grouped in the Code Finder box, never shown a
     review,
   );
   for (const columns of [80, 128]) {
-    const rows = buildWorkflowDiagram(steps, columns, 200, review.route);
+    const rows = buildWorkflowDiagram(steps, columns, 200, stringWidth, review.route);
     const full = rows.map(rowText).join('\n');
     assert.match(full, /CODE · 2 parallel/);
     assert.match(full, /║ ✓ Code Finder 1 · done/);
@@ -137,7 +138,7 @@ test('running Code Finders with opaque event IDs stay inside the CODE lane at ev
   for (const settings of [defaultSettings, { ...defaultSettings, council: 'claude:a,codex:b' }]) {
     const steps = liveWorkflow(workflowSteps(settings), review);
     for (const columns of [40, 60, 80, 99, 100, 118, 160]) {
-      const rows = buildWorkflowDiagram(steps, columns, 120, review.route);
+      const rows = buildWorkflowDiagram(steps, columns, 120, stringWidth, review.route);
       const wide = columns >= 100;
       const codeStart = rows.indexOf(rowByKey(rows, wide ? 'finder-header' : 'lane-code-head'));
       const codeEnd = rows.indexOf(rowByKey(rows, wide ? 'finder-bottom' : 'lane-intent-head'));
@@ -185,7 +186,7 @@ test('all route combinations render skipped lanes as inactive and stay within wi
           );
           for (const columns of [50, 80, 99, 100, 130]) {
             const innerWidth = Math.max(20, columns - 6);
-            const rows = buildWorkflowDiagram(steps, columns, 10, route);
+            const rows = buildWorkflowDiagram(steps, columns, 10, stringWidth, route);
             for (const row of rows) {
               assert.ok(
                 rowText(row).length <= innerWidth,
@@ -223,7 +224,7 @@ test('running and failed steps propagate semantic tones to their lane boxes and 
     workflowSteps({ ...defaultSettings, council: 'claude:a,codex:b' }),
     midReview,
   );
-  const midRows = buildWorkflowDiagram(midSteps, 128, 100, midReview.route);
+  const midRows = buildWorkflowDiagram(midSteps, 128, 100, stringWidth, midReview.route);
   const finderTop = rowByKey(midRows, 'finder-top');
   assert.ok(
     finderTop.segments.filter((s) => s.text.includes('╭')).every((s) => s.tone === 'running'),
@@ -253,7 +254,7 @@ test('running and failed steps propagate semantic tones to their lane boxes and 
     ],
   };
   const failedSteps = liveWorkflow(workflowSteps(defaultSettings), failedReview);
-  const failedRows = buildWorkflowDiagram(failedSteps, 128, 10, failedReview.route);
+  const failedRows = buildWorkflowDiagram(failedSteps, 128, 10, stringWidth, failedReview.route);
   assert.equal(rowByKey(failedRows, 'finder-top').segments[0]?.tone, 'failed');
   const firstCheck = rowByKey(failedRows, 'extra-0-thread-1');
   const secondCheck = rowByKey(failedRows, 'extra-1-thread-2');
@@ -261,4 +262,29 @@ test('running and failed steps propagate semantic tones to their lane boxes and 
   assert.match(rowText(secondCheck), /× judge-fix · failed 1s/);
   assert.equal(firstCheck.segments[0]?.tone, 'done');
   assert.equal(secondCheck.segments[0]?.tone, 'failed');
+});
+
+test('CJK and emoji fit by display cells without splitting graphemes', () => {
+  const message = '失敗👩🏽‍💻'.repeat(45);
+  const steps = workflowSteps(defaultSettings).map((step) =>
+    step.id === 'code'
+      ? { ...step, label: '審査👩🏽‍💻'.repeat(10), error: message, status: 'failed' }
+      : step,
+  );
+  for (const columns of [40, 76, 100, 110, 130]) {
+    const rows = buildWorkflowDiagram(steps, columns, 1, stringWidth);
+    for (const row of rows)
+      assert.ok(stringWidth(rowText(row)) <= columns - 6, `${columns}: ${row.key}`);
+    const errorText = rowText(rowByKey(rows, 'finder-error-code'));
+    assert.match(errorText, /審査👩🏽‍💻/u);
+    assert.match(errorText, /…$/);
+    const finder = rowByKey(rows, columns < 100 ? 'code' : 'finder-row-0');
+    const finderText = rowText(finder);
+    assert.match(finderText, /審査👩🏽‍💻/u);
+    for (const content of [errorText, finderText])
+      assert.doesNotMatch(content.replaceAll('👩🏽‍💻', ''), /👩|🏽|\u200D|💻|[\uD800-\uDFFF]/u);
+    if (columns >= 100)
+      assert.equal(stringWidth(finderText), stringWidth(rowText(rowByKey(rows, 'finder-top'))));
+  }
+  assert.ok(buildWorkflowDiagram([], 40, 1, stringWidth).length > 0);
 });

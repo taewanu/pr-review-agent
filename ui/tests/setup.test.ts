@@ -3,11 +3,14 @@ import { test } from 'node:test';
 import {
   changeHarness,
   harnesses,
+  isSettingsPatch,
   isSettingsRecord,
   isValidMaxParallel,
+  mergeSettings,
   normalizedMaxParallel,
   parseModelCatalog,
   saveArguments,
+  settingsPatch,
   type Settings,
 } from '../domain/setup.js';
 
@@ -87,6 +90,34 @@ test('malformed and oversized saved drafts cannot restore UI state', () => {
   assert.equal(isSettingsRecord(settings), true);
   assert.equal(isSettingsRecord({ ...settings, maxParallel: '4' }), true);
   assert.equal(isSettingsRecord({ ...settings, harness: 'needs-repair' }), true);
+});
+
+test('setup patches accept omitted settings and explicit clears but reject malformed edits', () => {
+  assert.equal(isSettingsPatch({}), true);
+  assert.equal(isSettingsPatch({ council: '', steps: { 'risk-check': '' } }), true);
+  for (const patch of [null, [], { unknown: '' }, { model: 5 }, { steps: { unknown: '' } }])
+    assert.equal(isSettingsPatch(patch), false);
+});
+
+test('draft defaults resume only for their original or explicitly drafted CLI', () => {
+  const patch = { model: 'draft-model', effort: 'low', maxParallel: '3' };
+  const original = { ...settings, steps: { 'risk-check': 'claude:risk' }, stepEfforts: {} };
+  const newer = { ...original, harness: 'codex', model: 'new-model' };
+  assert.deepEqual(mergeSettings(original, { baseHarness: 'claude', patch }), {
+    ...original,
+    ...patch,
+  });
+  for (const baseHarness of ['claude', undefined])
+    assert.deepEqual(mergeSettings(newer, { baseHarness, patch }), {
+      ...newer,
+      maxParallel: '3',
+    });
+  assert.deepEqual(
+    mergeSettings(newer, { baseHarness: 'claude', patch: { ...patch, harness: 'agy' } }),
+    { ...newer, ...patch, harness: 'agy' },
+  );
+  const harnessSwitch = settingsPatch(settings, changeHarness(settings, 'agy'));
+  assert.equal(mergeSettings(newer, { baseHarness: 'claude', patch: harnessSwitch }).model, '');
 });
 
 test('parallel review count validates integer range 1..16 and passes --max-parallel', () => {
