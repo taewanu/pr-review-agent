@@ -164,13 +164,10 @@ fi
 
 PR_URL="$1"
 
-if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-  log_err "invalid PR URL: $PR_URL"
-  exit 1
-fi
-BASE_OWNER="${BASH_REMATCH[1]}"
-BASE_REPO="${BASH_REMATCH[2]}"
-PR_NUMBER="${BASH_REMATCH[3]}"
+parse_pr_url "$PR_URL" || exit 1
+BASE_OWNER="$PRA_PR_OWNER"
+BASE_REPO="$PRA_PR_REPO"
+PR_NUMBER="$PRA_PR_NUMBER"
 _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
 _LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"
@@ -351,16 +348,14 @@ on_exit() {
 
 # Parse the `file_level_failed=<n>` count; a missing count means none failed.
 extract_file_level_failed() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^file_level_failed=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field file_level_failed "$1")"
   [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n" || printf '0'
 }
 
 extract_truncated_count() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^truncated_count=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field truncated_count "$1")"
   [[ -n "$n" ]] && printf '%s' "$n" || printf '0'
 }
 
@@ -418,16 +413,9 @@ resolution() {
         printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
       } >"$judge_prompt"
       rc=0
-      (
-        slot="$(acquire_claude_slot judge-fix)"
-        cd "$SCRATCH"
-        inner_rc=0
-        run_agent read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
-          judge-fix review-agent-fix-check ||
-          inner_rc=$?
-        release_claude_slot "$slot"
-        exit "$inner_rc"
-      ) || rc=$?
+      (run_agent_in_slot "$SCRATCH" judge-fix \
+        read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
+        judge-fix review-agent-fix-check) || rc=$?
       if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"

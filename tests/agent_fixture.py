@@ -181,12 +181,19 @@ def _terminate_once_claude_runs(proc: subprocess.Popen, log: Path) -> None:
 
 
 def run_agent_calls(script: Path) -> list[list[str]]:
-    """Every run_agent call in the script, split into words, continuations joined."""
+    """Every run_agent (or run_agent_in_slot) call in the script, normalized to run_agent words."""
     text = re.sub(r"\\\n\s*", " ", review_script_text(script))
     calls = []
     for line in text.splitlines():
-        if re.match(r"^\s*run_agent ", line):
-            calls.append(shlex.split(line.split("||")[0]))
+        m = re.search(r"(?:^|[\s(])(run_agent(?:_in_slot)?)\s+(.*)", line)
+        if not m:
+            continue
+        name, rest = m.group(1), m.group(2)
+        rest = re.split(r"\|\||[)&]", rest, maxsplit=1)[0]
+        words = shlex.split(rest)
+        if name == "run_agent_in_slot":
+            words = words[2:]
+        calls.append(["run_agent", *words])
     return calls
 
 

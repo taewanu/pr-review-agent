@@ -492,23 +492,33 @@ fill_xcrun_cache() {
   cp "${shared%/}/xcrun_db" "$1" 2>/dev/null || true
 }
 
-# Codex exposes shared temp roots to commands, so refuse clones there.
-run_agent_codex() {
-  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
-  local here workdir arg argv=() pid rc=0 format_rc=0
-  # Clear outputs so clone-planted paths cannot redirect or spoof them.
+# Clear outputs so clone-planted paths cannot redirect or spoof them.
+_prepare_agent_outputs() {
+  local raw="$1"
   rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
   if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
     log_err "run_agent: cannot write ${raw}"
     return 1
   fi
-  workdir="$(pwd -P)"
+}
+
+_reject_shared_temp_workdir() {
+  local harness="$1" workdir="$2"
   case "$workdir/" in
     /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "run_agent: refusing to run codex in ${workdir}: its sandbox denies the system temp directories to every command, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
+      log_err "run_agent: refusing to run ${harness} in ${workdir}: its sandbox denies the system temp directories to every command, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
       return 1
       ;;
   esac
+}
+
+# Codex exposes shared temp roots to commands, so refuse clones there.
+run_agent_codex() {
+  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
+  local here workdir arg argv=() pid rc=0 format_rc=0
+  _prepare_agent_outputs "$raw" || return 1
+  workdir="$(pwd -P)"
+  _reject_shared_temp_workdir codex "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     agent_system_prompt "$agent" "$raw.system.md" || return 1
   fi
@@ -568,22 +578,13 @@ run_agent_agy() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
   local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS" bounded_risk=0
   local agy_audit=()
-  rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
-  if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
-    log_err "run_agent: cannot write ${raw}"
-    return 1
-  fi
+  _prepare_agent_outputs "$raw" || return 1
   if [[ "$(uname -s)" != Darwin ]]; then
     log_err "run_agent: the agy harness is tested on macOS only, where its login lives in the keychain"
     return 1
   fi
   workdir="$(pwd -P)"
-  case "$workdir/" in
-    /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "run_agent: refusing to run agy in ${workdir}: its sandbox is set to deny the system temp directories, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
-      return 1
-      ;;
-  esac
+  _reject_shared_temp_workdir agy "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
@@ -650,15 +651,37 @@ run_agent_agy() {
   return "$rc"
 }
 
-run_finder() (
-  local secs="$1" slot rc=0
-  shift
-  cd "${PRA_ROLE_WORKDIR:-.}" || exit 1
-  slot="$(acquire_claude_slot "$1 role")" || exit 1
-  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
-  release_claude_slot "$slot"
+# Run in a subshell (via `&` or `( ... )`) so `cd`, traps, and `_PRA_SLOT_*`
+# stay scoped to the worker and remain visible to the EXIT trap on teardown.
+run_agent_in_slot() {
+  local workdir="$1" slot_label="$2" rc=0 slot_path
+  shift 2
+  [[ -d "$workdir" ]] || exit 1
+  _PRA_SLOT_HANDLE=""
+  _PRA_SLOT_CHILD=""
+  trap '[[ -z "${_PRA_SLOT_CHILD:-}" ]] || kill -TERM "$_PRA_SLOT_CHILD" 2>/dev/null || true; release_claude_slot "${_PRA_SLOT_HANDLE:-}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  _PRA_SLOT_HANDLE="$(acquire_claude_slot "$slot_label")" || exit 1
+  slot_path="${_PRA_SLOT_HANDLE#*:}"
+  if [[ "$slot_path" != /* ]]; then
+    _PRA_SLOT_HANDLE="${_PRA_SLOT_HANDLE%%:*}:$(pwd -P)/${slot_path}"
+  fi
+  cd "$workdir" || exit 1
+  run_agent "$@" &
+  _PRA_SLOT_CHILD=$!
+  wait "$_PRA_SLOT_CHILD" || rc=$?
+  _PRA_SLOT_CHILD=""
   exit "$rc"
-)
+}
+
+run_finder() {
+  local secs="$1"
+  shift
+  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" \
+    run_agent_in_slot "${PRA_ROLE_WORKDIR:-.}" "$1 role" \
+    read-only "$secs" "$2" "$3" "$1" "$4"
+}
 
 # Wait for all roles before scratch cleanup, even after one fails.
 run_role_agents() {
@@ -700,7 +723,7 @@ run_role_agents() {
     elif [[ -n "${REVIEW_FALLBACK_TARGETS:-}" ]]; then
       i="$quota_index"
       rc=0
-      retry_council=1 run_finder "$secs" "${args[@]:i*6:6}" || rc=$?
+      (retry_council=1 run_finder "$secs" "${args[@]:i*6:6}") || rc=$?
       results[i]="$rc"
       if ((rc == 0)); then
         rm -f -- "${quota_raws[@]}"

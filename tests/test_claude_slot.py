@@ -410,3 +410,94 @@ def test_acquire_with_zero_pool_size_still_acquires(tmp_path: Path):
     out, rc = _acquire(tmp_path, pool_size=0)
     assert rc == 0
     assert out.startswith(str(tmp_path))
+
+
+def test_run_agent_in_slot_releases_slot_on_sigterm(tmp_path: Path):
+    # Subshells inherit the parent's $$, so a killed worker whose parent stays
+    # alive would leak its slot until CLAUDE_SLOT_STALE_SECONDS without a trap.
+    ready = tmp_path / "ready"
+    script = f"""
+    set -euo pipefail
+    source {LIB}
+    run_agent() {{
+      : >"{ready}"
+      exec sleep 30
+    }}
+    run_agent_in_slot "{tmp_path}" test-role read-only 30 p r phase agent &
+    worker=$!
+    while [[ ! -e "{ready}" ]]; do sleep 0.05; done
+    kill -TERM "$worker"
+    rc=0
+    wait "$worker" || rc=$?
+    printf 'rc=%d\n' "$rc"
+    ls "{tmp_path}"/claude-slot-*.lock 2>/dev/null || printf 'slots=0\n'
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env=_env(tmp_path, pool_size=1, stale=3600),
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=143" in result.stdout
+    assert "slots=0" in result.stdout
+    assert list(tmp_path.glob("claude-slot-*.lock")) == []
+
+
+def test_run_agent_in_slot_does_not_acquire_slot_on_bad_workdir(tmp_path: Path):
+    missing = tmp_path / "does-not-exist"
+    script = f"""
+    set -euo pipefail
+    source {LIB}
+    run_agent() {{ return 0; }}
+    rc=0
+    (run_agent_in_slot "{missing}" test-role read-only 30 p r phase agent) || rc=$?
+    printf 'rc=%d\n' "$rc"
+    """
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env=_env(tmp_path, pool_size=1),
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=1" in result.stdout
+    assert list(tmp_path.glob("claude-slot-*.lock")) == []
+
+
+def test_run_agent_in_slot_uses_caller_cwd_for_relative_state_dir(tmp_path: Path):
+    caller_dir = tmp_path / "caller"
+    workdir = tmp_path / "clone"
+    caller_dir.mkdir()
+    workdir.mkdir()
+    seen_lock = tmp_path / "seen_lock"
+    script = f"""
+    set -euo pipefail
+    source {LIB}
+    run_agent() {{
+      ls "{caller_dir}/rel-state"/claude-slot-*.lock >"{seen_lock}"
+      pwd -P
+    }}
+    (run_agent_in_slot "{workdir}" test-role read-only 30 p r phase agent)
+    """
+    env = {
+        **os.environ,
+        "PR_REVIEW_STATE_DIR": "rel-state",
+        "CLAUDE_SLOT_POOL_SIZE": "1",
+        "CLAUDE_SLOT_POLL_SECONDS": "0.05",
+    }
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=caller_dir,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(workdir.resolve())
+    assert seen_lock.read_text().strip().endswith("claude-slot-1.lock")
+    assert list((caller_dir / "rel-state").glob("claude-slot-*.lock")) == []
+    assert not (workdir / "rel-state").exists()

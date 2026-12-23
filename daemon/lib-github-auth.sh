@@ -90,8 +90,8 @@ _app_get() {
 }
 
 # A 404 means not installed (1); a transport or server failure is inconclusive (2).
-app_installation_id() {
-  local owner="$1" repo="$2" app_id="$3" jwt response id http_code
+_app_installation_body() {
+  local owner="$1" repo="$2" app_id="$3" jwt response http_code
 
   jwt="$(_app_jwt "$app_id")" || return 2
   response="$(_app_get "$jwt" "https://api.github.com/repos/${owner}/${repo}/installation")" || return 2
@@ -106,7 +106,17 @@ app_installation_id() {
       ;;
   esac
 
-  if ! id="$(sed '$d' <<<"$response" | jq -r '.id // empty' 2>/dev/null)"; then
+  sed '$d' <<<"$response"
+}
+
+# A 404 means not installed (1); a transport or server failure is inconclusive (2).
+app_installation_id() {
+  local owner="$1" repo="$2" app_id="$3" body id rc=0
+
+  body="$(_app_installation_body "$owner" "$repo" "$app_id")" || rc=$?
+  ((rc == 0)) || return "$rc"
+
+  if ! id="$(jq -r '.id // empty' <<<"$body" 2>/dev/null)"; then
     log_err "installation probe for ${owner}/${repo} returned unparseable JSON"
     return 2
   fi
@@ -139,22 +149,11 @@ discover_missing_installations() {
 
 # REST comment logins add [bot]; GraphQL author logins do not.
 app_auth_init() {
-  local owner="$1" repo="$2" app_id="$3" jwt response http_code body id slug
+  local owner="$1" repo="$2" app_id="$3" body id slug rc=0
 
-  jwt="$(_app_jwt "$app_id")" || return 2
-  response="$(_app_get "$jwt" "https://api.github.com/repos/${owner}/${repo}/installation")" || return 2
+  body="$(_app_installation_body "$owner" "$repo" "$app_id")" || rc=$?
+  ((rc == 0)) || return "$rc"
 
-  http_code="$(tail -1 <<<"$response")"
-  case "$http_code" in
-    200) ;;
-    404) return 1 ;;
-    *)
-      log_err "installation probe for ${owner}/${repo} answered ${http_code}"
-      return 2
-      ;;
-  esac
-
-  body="$(sed '$d' <<<"$response")"
   if ! id="$(jq -r '.id // empty' <<<"$body" 2>/dev/null)"; then
     log_err "installation probe for ${owner}/${repo} returned unparseable JSON"
     return 2
@@ -176,6 +175,23 @@ app_auth_init() {
 # Command substitutions lose newly minted cache entries with their subshell.
 app_auth_warm() {
   _gh_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" || return 1
+}
+
+app_auth_bootstrap() {
+  local owner="$1" repo="$2" app_id="$3" env_file="$4"
+  [[ -n "$app_id" ]] || app_id="$(resolve_tunable GITHUB_APP_ID "$env_file")"
+  if [[ -z "$app_id" ]]; then
+    log_err "no GITHUB_APP_ID (pass --app-id or set it in .env) — cannot authenticate as the App (ADR 0036)"
+    return 1
+  fi
+  if ! app_auth_init "$owner" "$repo" "$app_id"; then
+    log_err "App not installed on ${owner}/${repo}, or the installation probe failed"
+    return 1
+  fi
+  app_auth_warm || {
+    log_err "could not mint an App token for ${owner}/${repo}"
+    return 1
+  }
 }
 
 _rfc3339_to_epoch() {

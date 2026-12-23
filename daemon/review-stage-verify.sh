@@ -116,17 +116,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     batch_idx="${#batch_pids[@]}"
     batch_raw="$INTENT_DIR/.pr-review-edit-raw-${batch_idx}.txt"
     log_step "verifier (${batch_finder}): running"
-    (
-      slot="$(acquire_claude_slot editor)"
-      trap 'release_claude_slot "$slot"' EXIT
-      cd "$SCRATCH" || exit 1
-      rc=0
-      PRA_UI_AGENT_NAME="verifier-$batch_finder"
-      run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
-        editor review-agent-editor ||
-        rc=$?
-      exit "$rc"
-    ) &
+    PRA_UI_AGENT_NAME="verifier-$batch_finder" \
+      run_agent_in_slot "$SCRATCH" editor \
+      read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
+      editor review-agent-editor &
     batch_finders+=("$batch_finder")
     batch_raw_files+=("$batch_raw")
     batch_pids+=("$!")
@@ -199,7 +192,7 @@ python3 "$SCRIPT_DIR/anchor_findings.py" split \
   --file-level "$FILE_LEVEL_FILE" \
   --unanchored "$UNANCHORED_FILE" \
   >"$ANCHOR_OUT"
-DROPPED_COMBO="$(grep -m1 '^dropped_forbidden_combo=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
+DROPPED_COMBO="$(extract_kv_field dropped_forbidden_combo "$ANCHOR_OUT")"
 DROPPED_COMBO="${DROPPED_COMBO:-0}"
 
 jq -r '.summary' "$FINDINGS_FILE" >"$SUMMARY_FILE"
@@ -211,7 +204,7 @@ new_findings_total=$((anchored_count + file_level_count + unanchored_count))
 threaded_count=$((anchored_count + file_level_count))
 advisory_count=$unanchored_count
 if [[ "$file_level_count" -gt 0 ]]; then
-  quote_miss="$(grep -m1 '^file_level_quote_miss=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
+  quote_miss="$(extract_kv_field file_level_quote_miss "$ANCHOR_OUT")"
   quote_miss="${quote_miss:-0}"
   log_info "file-level: ${file_level_count} finding(s), ${quote_miss} from a quote that matched no diff line"
 fi

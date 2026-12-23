@@ -1,19 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153
 
-[[ -n "$APP_ID" ]] || APP_ID="$(resolve_tunable GITHUB_APP_ID "$SCRIPT_DIR/../.env")"
-if [[ -z "$APP_ID" ]]; then
-  log_err "no GITHUB_APP_ID (pass --app-id or set it in .env) — cannot authenticate as the App (ADR 0036)"
-  exit 1
-fi
-if ! app_auth_init "$BASE_OWNER" "$BASE_REPO" "$APP_ID"; then
-  log_err "App not installed on ${BASE_OWNER}/${BASE_REPO}, or the installation probe failed"
-  exit 1
-fi
-app_auth_warm || {
-  log_err "could not mint an App token for ${BASE_OWNER}/${BASE_REPO}"
-  exit 1
-}
+app_auth_bootstrap "$BASE_OWNER" "$BASE_REPO" "$APP_ID" "$SCRIPT_DIR/../.env" || exit 1
+APP_ID="$PRA_APP_ID"
 ui_event phase-end --name preflight --code 0
 ui_event phase-start --name metadata --message "Reading PR metadata and checking the review lock"
 
