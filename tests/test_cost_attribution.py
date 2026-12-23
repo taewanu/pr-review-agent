@@ -673,3 +673,65 @@ def test_timing_ledger_persists_after_scratch_cleanup_for_review_usage(tmp_path)
     assert report["timings"]["prep_ms"] == 750
     assert report["timings"]["stages"]["intent_prep"] == 450
     assert report["timings"]["total_wall_ms"] == 2750
+
+    # Second review of the same commit aggregates both token usage and stage timings.
+    uo.append_observation(
+        state_dir / "usage-observations.jsonl",
+        scratch / ".pr-review-raw.txt.usage.json"
+        if (scratch / ".pr-review-raw.txt.usage.json").exists()
+        else _write_sidecar(
+            scratch / ".pr-review-raw.txt.usage.json",
+            {
+                "role": "code",
+                "harness": "codex",
+                "model": "gpt-5.6-luna",
+                "elapsed_ms": 1000,
+                "usage": [
+                    {"input_tokens": 3000, "cache_read_input_tokens": 1000, "output_tokens": 50}
+                ],
+            },
+        ),
+        harness="codex",
+        model="gpt-5.6-luna",
+        role="code",
+        pr="https://github.com/owner/repo/pull/99",
+        sha="deadbeef1234567890",
+        dry_run=True,
+    )
+    ca.append_timing_observation(
+        state_dir / "timing-observations.jsonl",
+        {
+            "prep_ms": 250,
+            "prep_non_model_ms": 250,
+            "execution_ms": 1000,
+            "total_wall_ms": 1250,
+            "stages": {"preflight": 250, "find": 1000},
+        },
+        pr="https://github.com/owner/repo/pull/99",
+        sha="deadbeef1234567890",
+        dry_run=True,
+    )
+    out2 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "eval" / "review_usage.py"),
+            "https://github.com/owner/repo/pull/99",
+            "--sha",
+            "deadbeef1234567890",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    report2 = json.loads(out2.stdout)
+    assert report2["totals"]["total_tokens"] == 8150
+    assert report2["timings"]["prep_ms"] == 1000
+    assert report2["timings"]["total_wall_ms"] == 4000
+    assert report2["timings"]["stages"]["preflight"] == 550
+
+
+def _write_sidecar(path: Path, data: dict) -> Path:
+    path.write_text(json.dumps(data))
+    return path

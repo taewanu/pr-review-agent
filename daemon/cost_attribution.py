@@ -453,6 +453,36 @@ def load_timings(path: Path | None) -> dict[str, object] | None:
     }
 
 
+def merge_timings(items: list[dict[str, object]]) -> dict[str, object] | None:
+    """Sum timing summaries across multiple matching review runs."""
+    valid = [item for item in items if isinstance(item, dict)]
+    if not valid:
+        return None
+    stages: dict[str, int] = {}
+    prep_ms = 0
+    prep_non_model_ms = 0
+    execution_ms = 0
+    total_wall_ms = 0
+    for item in valid:
+        prep_ms += nonneg_int(item.get("prep_ms")) or 0
+        prep_non_model_ms += nonneg_int(item.get("prep_non_model_ms")) or 0
+        execution_ms += nonneg_int(item.get("execution_ms")) or 0
+        total_wall_ms += nonneg_int(item.get("total_wall_ms")) or 0
+        raw_stages = item.get("stages")
+        if isinstance(raw_stages, dict):
+            for name, ms in raw_stages.items():
+                val = nonneg_int(ms)
+                if isinstance(name, str) and val is not None:
+                    stages[name] = stages.get(name, 0) + val
+    return {
+        "prep_ms": prep_ms,
+        "prep_non_model_ms": prep_non_model_ms,
+        "execution_ms": execution_ms,
+        "total_wall_ms": total_wall_ms,
+        "stages": stages,
+    }
+
+
 def summarize_role(record: dict[str, object]) -> dict[str, object]:
     role = record.get("role")
     role_name = role if isinstance(role, str) and role else "unknown"

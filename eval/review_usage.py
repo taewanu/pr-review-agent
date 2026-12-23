@@ -112,15 +112,13 @@ def main() -> None:
         daemon_dir = str(Path(__file__).resolve().parents[1] / "daemon")
         if daemon_dir not in sys.path:
             sys.path.insert(0, daemon_dir)
-        from cost_attribution import build_report, render_text
+        from cost_attribution import build_report, merge_timings, render_text
 
         timing_records = list(
             matching_records(state_dir / "timing-observations.jsonl", pr, args.sha)
         )
-        timings = (
-            timing_records[-1].get("timings")
-            if timing_records and isinstance(timing_records[-1].get("timings"), dict)
-            else None
+        timings = merge_timings(
+            [rec["timings"] for rec in timing_records if isinstance(rec.get("timings"), dict)]
         )
         report = build_report(records, timings=timings)
         if args.as_json:
