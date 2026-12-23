@@ -58,7 +58,7 @@ log_degradation_warnings() {
   [[ -r "$stderr_file" ]] || return 0
   while IFS= read -r line; do
     log_info "$line"
-  done < <(grep -E '^(merge-skip|finding-skip|confidence-gate|voice-warning|voice-drop|editor-drop)' "$stderr_file" || true)
+  done < <(grep -E '^(merge-skip|finding-skip|confidence-gate|voice-warning|voice-drop|editor-drop|cross-role-consolidate:)' "$stderr_file" || true)
 }
 
 # Subprocess failures report `category=<slug>` on their first stderr line so the daemon can classify them without parsing prose.
