@@ -9,6 +9,8 @@ import io
 import json
 import sys
 from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -369,7 +371,7 @@ def comparison(left: list, right: list) -> dict:
 
 
 def rollout_gates(
-    report: dict, min_repeats: int, max_token_pct: float, max_wall_pct: float
+    report: dict, min_repeats: int, max_token_pct: Fraction, max_wall_pct: Fraction
 ) -> dict:
     base, cand = report["baseline"], report["candidate"]
     short = [case["id"] for case in report["cases"] if case["matched_repeats"] < min_repeats]
@@ -423,8 +425,8 @@ def evaluate(
     baseline: str = "baseline",
     candidate: str = "candidate",
     min_repeats: int = 3,
-    max_token_pct: float = 0,
-    max_wall_pct: float = 0,
+    max_token_pct: Fraction = Fraction(0),
+    max_wall_pct: Fraction = Fraction(0),
 ) -> dict:
     all_left, all_right, case_reports = [], [], []
     for case in cases:
@@ -541,8 +543,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--candidate", choices=VARIANTS, default="candidate")
     parser.add_argument("--min-repeats", type=int, default=3)
     parser.add_argument("--filter", default="", help="only replay case IDs containing this text")
-    parser.add_argument("--max-token-regression-pct", type=float, default=0)
-    parser.add_argument("--max-wall-regression-pct", type=float, default=0)
+    parser.add_argument("--max-token-regression-pct", default="0")
+    parser.add_argument("--max-wall-regression-pct", default="0")
     parser.add_argument("--json", action="store_true", help="print a JSON report")
     parser.add_argument("--out", type=Path, help="also write the JSON report to this path")
     try:
@@ -551,23 +553,23 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("baseline and candidate must be different configurations")
         if args.min_repeats < 1:
             raise ValueError("--min-repeats must be positive")
-        thresholds = (args.max_token_regression_pct, args.max_wall_regression_pct)
-        if not all(0 <= limit < float("inf") for limit in thresholds):
+        thresholds = (Decimal(args.max_token_regression_pct), Decimal(args.max_wall_regression_pct))
+        if not all(limit.is_finite() and limit >= 0 for limit in thresholds):
             raise ValueError("regression allowances must be finite nonnegative percentages")
         report = evaluate(
             load_cases(args.fixtures, args.filter),
             baseline=args.baseline,
             candidate=args.candidate,
             min_repeats=args.min_repeats,
-            max_token_pct=thresholds[0],
-            max_wall_pct=thresholds[1],
+            max_token_pct=Fraction(thresholds[0]),
+            max_wall_pct=Fraction(thresholds[1]),
         )
         payload = json.dumps(report, indent=2, allow_nan=False)
         if args.out is not None:
             args.out.write_text(payload + "\n", encoding="utf-8")
         print(payload if args.json else render_text(report))
         return 0 if report["passed"] else 1
-    except (argparse.ArgumentError, OSError, ValueError) as exc:
+    except (argparse.ArgumentError, InvalidOperation, OSError, ValueError) as exc:
         print(f"controlled eval: {exc}", file=sys.stderr)
         return 1
 

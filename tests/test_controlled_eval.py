@@ -265,6 +265,32 @@ def test_swap_variants_and_report_reversed_delta():
     assert report["delta"]["total_tokens"] > 0
 
 
+@pytest.mark.parametrize("over", [None, "input_tokens", "elapsed_ms"])
+def test_resource_threshold_is_inclusive_and_exact(tmp_path, over):
+    case = fixture("standard-multifile")
+    for sample in case["runs"]:
+        sample["overhead_ms"] = 0
+        usage = {"harness": "codex", "input_tokens": 6000, "output_tokens": 0, "elapsed_ms": 6000}
+        sample["finders"]["code"]["usage"] = usage
+        verifier = sample["verifiers"]["code"]
+        verifier["usage"] = usage
+        verifier["selective_usage"] = {**usage, "input_tokens": 7560, "elapsed_ms": 7560}
+        if over:
+            verifier["selective_usage"][over] += 1
+    result = cli(
+        "--fixtures",
+        write_fixture(tmp_path, case),
+        "--max-token-regression-pct",
+        "13",
+        "--max-wall-regression-pct",
+        "13",
+        "--json",
+    )
+    assert result.returncode == (1 if over else 0), result.stderr
+    report = json.loads(result.stdout)
+    assert report["gates"]["cost_or_latency_improved"]["passed"] is (over is None)
+
+
 @pytest.mark.parametrize(
     ("content", "error"),
     [("", "no matching cases"), ("no JSON", ":1:"), ("[]", ":1:"), ("{}", ":1:")],
