@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -53,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import links  # noqa: E402
 import resolution  # noqa: E402
 import voice  # noqa: E402
+from json_fence import last_json_fence_body  # noqa: E402
 
 REQUIRED = ("in_reply_to_id", "addressed_comment_id", "bucket")
 
@@ -98,11 +98,11 @@ def extract_payload(raw: str) -> dict:
     to that bucket's "holds" verdict. An empty body is rejected: under the "has
     body" poster discriminator it would silently post nothing.
     """
-    matches = re.findall(r"```json\s*\n(.*?)\n```", raw, re.DOTALL)
-    if not matches:
+    body = last_json_fence_body(raw)
+    if body is None:
         raise PayloadError("no-fence", "reply agent: no ```json fence in output")
     try:
-        data = json.loads(matches[-1])
+        data = json.loads(body)
     except json.JSONDecodeError as exc:
         raise PayloadError("parse-error", f"reply agent: JSON decode failed: {exc}") from exc
 

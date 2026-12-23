@@ -18,7 +18,6 @@ duplicates or fixes a voice violation. Findings without a valid body are omitted
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Literal
@@ -40,8 +39,7 @@ import merge_findings  # noqa: E402
 import verifier_prompt  # noqa: E402
 import voice  # noqa: E402
 from anchor_findings import Diff  # noqa: E402
-
-FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
+from json_fence import last_json_fence_body  # noqa: E402
 
 
 class ApplyError(Exception):
@@ -115,11 +113,11 @@ class EditorPayload(BaseModel):
 def _parse_edits(raw: str) -> EditorPayload:
     if not raw.strip():
         raise ApplyError("edit-empty", "editor output is empty or whitespace-only")
-    matches = FENCE_RE.findall(raw)
-    if not matches:
+    body = last_json_fence_body(raw)
+    if body is None:
         raise ApplyError("edit-no-fence", "no ```json fence found in editor output")
     try:
-        data = json.loads(matches[-1])
+        data = json.loads(body)
     except json.JSONDecodeError as exc:
         raise ApplyError("edit-parse-error", f"JSON decode failed: {exc}") from exc
     try:

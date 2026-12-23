@@ -3,7 +3,6 @@
 
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from typing import Literal, Self
@@ -13,8 +12,8 @@ from pydantic import BaseModel, Field, StrictBool, ValidationError, model_valida
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice  # noqa: E402
+from json_fence import last_json_fence_body  # noqa: E402
 
-FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 DEFAULT_MAX_FINDINGS = 10
 DEFAULT_CONFIDENCE_THRESHOLD = 60
 
@@ -74,11 +73,11 @@ def parse_payload(
     path; `merge_findings.py` calls it per lens and gates the union."""
     if not raw.strip():
         raise ExtractError("empty-stdout", "input is empty or whitespace-only")
-    matches = FENCE_RE.findall(raw)
-    if not matches:
+    body = last_json_fence_body(raw)
+    if body is None:
         raise ExtractError("no-fence", "no ```json fence found in input")
     try:
-        data = json.loads(matches[-1])
+        data = json.loads(body)
     except json.JSONDecodeError as exc:
         raise ExtractError("parse-error", f"JSON decode failed: {exc}") from exc
     if not isinstance(data, dict):
