@@ -190,6 +190,26 @@ def test_verifier_keeps_old_line_and_file_evidence(tmp_path, side, line, patch):
     assert report["baseline"]["recall_hits"] == report["candidate"]["recall_hits"] == 3
 
 
+def test_github_linked_issue_metadata_activates_intent(tmp_path):
+    case = fixture("pr-review-agent-152")
+    case["pr_body"] = ""
+    requirement = "Report coverage even when no files changed."
+    case["linked_issues"] = [
+        {"number": 431, "repository": {"owner": {"login": "taewanu"}, "name": "pr-review-agent"}},
+        {"number": 432, "title": None, "body": requirement},
+    ]
+    for sample in case["runs"]:
+        sample["finders"]["code"]["findings"] = []
+        sample["finders"]["intent"]["findings"] = ["zero-files"]
+        sample["verifiers"]["intent"] = sample["verifiers"].pop("code")
+        sample["verifiers"]["intent"]["intent_quotes"] = {"zero-files": requirement}
+    result = cli("--fixtures", write_fixture(tmp_path, case), "--json")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["candidate"]["recall_hits"] == 3
+    assert report["candidate"]["roles"]["intent"]["calls"] == 3
+
+
 @pytest.mark.parametrize("repeat_count", [0, 2])
 def test_insufficient_matched_runs(tmp_path, repeat_count):
     case = fixture("pr-review-agent-210")

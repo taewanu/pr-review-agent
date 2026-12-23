@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "daemon"))
 import apply_edits  # noqa: E402
@@ -98,7 +98,7 @@ class Case(FixtureModel):
     diff: str
     pr_title: str = ""
     pr_body: str
-    linked_issues: list[dict[str, str]] = Field(default_factory=list)
+    linked_issues: list[dict[str, JsonValue]] = Field(default_factory=list)
     model_risky: bool = False
     expected_risky: bool
     labels: list[Label]
@@ -243,7 +243,12 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
     with contextlib.redirect_stderr(io.StringIO()):
         intent_text = "\n\n".join(
             [case.pr_title, case.pr_body]
-            + [issue.get(key, "") for issue in case.linked_issues for key in ("title", "body")]
+            + [
+                text
+                for issue in case.linked_issues
+                for key in ("title", "body")
+                if isinstance(text := issue.get(key), str)
+            ]
         )
         final = apply_edits.apply_edits(
             selected, batches, diff=diff, intent_text=intent_text, require_intent_quote=True
