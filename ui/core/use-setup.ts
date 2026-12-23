@@ -93,9 +93,10 @@ export function useSetup() {
   });
   const [savedSettings, setSavedSettings] = useState<Settings>(configuration.settings);
   const [draft] = useState(() => readDraft());
-  const [settings, setSettings] = useState<Settings>(() =>
+  const [initialSettings] = useState<Settings>(() =>
     draft ? mergeSettings(configuration.settings, draft) : configuration.settings,
   );
+  const [settings, setSettings] = useState(initialSettings);
   const [screen, setScreen] = useState<SetupScreen>('summary');
   const [notice, setNotice] = useState(
     configuration.error ||
@@ -140,7 +141,7 @@ export function useSetup() {
   }, [busyOperation]);
 
   useEffect(() => {
-    if (!saved)
+    if (!saved && settings !== initialSettings)
       try {
         const patch = settingsPatch(savedSettings, settings);
         if (Object.keys(patch).length) writeDraft(patch);
@@ -148,7 +149,7 @@ export function useSetup() {
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
       }
-  }, [settings, saved, savedSettings]);
+  }, [initialSettings, settings, saved, savedSettings]);
   useEffect(() => () => operation.current?.abort(), []);
 
   const selectHarness = (harness: Harness) => {

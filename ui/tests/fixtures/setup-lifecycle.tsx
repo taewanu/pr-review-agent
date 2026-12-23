@@ -52,7 +52,26 @@ saveConfig('claude', 'initial');
 writeFileSync(join(root, 'bin/setup-model.sh'), '#!/usr/bin/env bash\nexit 0\n');
 await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
+await act(async () => current.update('model', 'edited'));
+const legacyPath = join(stateDir, drafts()[0]);
 await unmount();
+
+const legacyDraft = JSON.stringify({
+  harness: 'claude',
+  model: 'legacy-model',
+  effort: 'low',
+  council: '',
+});
+writeFileSync(legacyPath, legacyDraft);
+await mount();
+assert.equal(current.settings.model, 'initial', 'legacy snapshots cannot override saved settings');
+assert.equal(
+  readFileSync(legacyPath, 'utf8'),
+  legacyDraft,
+  'opening setup preserves legacy drafts',
+);
+await unmount();
+clearDraft();
 
 const setupBack = {
   summary: 'home',
