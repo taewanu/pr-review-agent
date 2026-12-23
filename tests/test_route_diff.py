@@ -666,6 +666,15 @@ def test_frozen_empty_linked_issue_skips_intent_while_preserving_risk_override()
     assert route["run_security_finder"] is True
 
 
+def test_bare_issue_ref_check_is_linear_on_repeated_urls():
+    adversarial = "https://example.com/a," * 100 + " trailing"
+    assert route_diff.classify_intent_input(adversarial, 0) == (True, "actionable_description")
+    assert route_diff.classify_intent_input("https://example.com/a," * 100, 0) == (
+        False,
+        "no_actionable_requirement",
+    )
+
+
 def test_route_cli_reads_metadata(tmp_path):
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(_diff("src/auth.py", "README.md"))

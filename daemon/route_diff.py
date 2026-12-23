@@ -391,15 +391,27 @@ _TRAILER_RE = re.compile(
     r"^(?:co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by|reported-by|change-id)\s*:",
     re.IGNORECASE,
 )
-_ISSUE_REF_TOKEN = r"(?:(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#\d*|https?://\S+)"
-_BARE_ISSUE_REF_RE = re.compile(
-    rf"^(?:(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|related(?:\s+to)?|refs?|part\s+of|see|tracking)\s*:?\s*)?"
-    rf"{_ISSUE_REF_TOKEN}(?:[\s,;]+{_ISSUE_REF_TOKEN})*\.?$",
+_ISSUE_REF_PREFIX_RE = re.compile(
+    r"^(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|related(?:\s+to)?|refs?|part\s+of|see|tracking)\s*:?\s*",
     re.IGNORECASE,
 )
+_ISSUE_REF_TOKEN_RE = re.compile(
+    r"^(?:(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#\d*|https?://[^\s,;]+)$",
+    re.IGNORECASE,
+)
+_ISSUE_REF_SEP_RE = re.compile(r"[\s,;]+")
 _BARE_LINK_OR_IMAGE_RE = re.compile(
     r"^(?:!?\[[^\]]*\]\([^)]+\)|\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)|https?://\S+)$"
 )
+
+
+def _is_bare_issue_ref_line(content: str) -> bool:
+    """Linear-time check for lines containing only issue references or bare URLs."""
+    rest = _ISSUE_REF_PREFIX_RE.sub("", content).rstrip(".").strip()
+    if not rest:
+        return False
+    tokens = [tok for tok in _ISSUE_REF_SEP_RE.split(rest) if tok]
+    return bool(tokens) and all(_ISSUE_REF_TOKEN_RE.fullmatch(tok) for tok in tokens)
 
 
 def _strip_html_comments(text: str) -> str:
@@ -432,7 +444,7 @@ def _has_actionable_text(text: str) -> bool:
             not content
             or _DOOR_RE.fullmatch(content)
             or _TRAILER_RE.match(content)
-            or _BARE_ISSUE_REF_RE.fullmatch(content)
+            or _is_bare_issue_ref_line(content)
             or _BARE_LINK_OR_IMAGE_RE.fullmatch(content)
         ):
             continue
