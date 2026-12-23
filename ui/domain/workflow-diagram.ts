@@ -16,6 +16,17 @@ export type DiagramRow = {
 };
 
 const prepLabels = ['Access', 'PR', 'Clone', 'Checkout', 'Diff'] as const;
+type MeasureWidth = (text: string) => number;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+function takeCells(text: string, width: number, measureWidth: MeasureWidth): string {
+  let prefix = '';
+  for (const { segment } of graphemes.segment(text)) {
+    if (measureWidth(prefix + segment) > width) break;
+    prefix += segment;
+  }
+  return prefix;
+}
 
 export function rowText(row: DiagramRow): string {
   return row.segments.map((segment) => segment.text).join('');
@@ -65,12 +76,13 @@ function publishLabel(step: WorkflowStep, now: number, publishDetail?: string): 
   return `${stepLabel(step, now)} · ${detail}`;
 }
 
-function finderErrorRow(step: WorkflowStep, width: number): DiagramRow {
+function finderErrorRow(step: WorkflowStep, width: number, measureWidth: MeasureWidth): DiagramRow {
   return {
     key: 'finder-error-' + step.id,
     segments: truncateSegments(
       [{ text: '  ↳ ' + step.label + ': ' + step.error, tone: 'failed' }],
       width,
+      measureWidth,
     ),
   };
 }
@@ -84,11 +96,13 @@ function routerLabel(step: WorkflowStep, now: number, route?: Review['route']): 
   return `${stepLabel(step, now)} · ${step.model}`;
 }
 
-function fit(text: string, width: number): string {
+function fit(text: string, width: number, measureWidth: MeasureWidth): string {
   if (width <= 0) return '';
   const trimmed =
-    text.length > width ? (width === 1 ? text.slice(0, 1) : `${text.slice(0, width - 1)}…`) : text;
-  return trimmed.padEnd(width);
+    measureWidth(text) > width
+      ? takeCells(text, width - measureWidth('…'), measureWidth) + '…'
+      : text;
+  return trimmed + ' '.repeat(width - measureWidth(trimmed));
 }
 
 function borderLine(
@@ -171,32 +185,42 @@ function laneTitle(lane: Lane): string {
   return lane.title;
 }
 
-function prepSegments(preparation: WorkflowStep[], maxWidth: number): DiagramSegment[] {
+function prepSegments(
+  preparation: WorkflowStep[],
+  maxWidth: number,
+  measureWidth: MeasureWidth,
+): DiagramSegment[] {
   const raw: DiagramSegment[] = [{ text: 'Prep  ', tone: 'muted' }];
   preparation.forEach((step, index) => {
     if (index > 0) raw.push({ text: ' → ', tone: 'muted' });
     const name = prepLabels[index] ?? step.label;
     raw.push({ text: `${symbol(step)} ${name}`, tone: stepTone(step) });
   });
-  return truncateSegments(raw, maxWidth);
+  return truncateSegments(raw, maxWidth, measureWidth);
 }
 
-function truncateSegments(segments: DiagramSegment[], maxWidth: number): DiagramSegment[] {
+function truncateSegments(
+  segments: DiagramSegment[],
+  maxWidth: number,
+  measureWidth: MeasureWidth,
+): DiagramSegment[] {
   if (maxWidth <= 0) return [];
-  const total = segments.reduce((sum, segment) => sum + segment.text.length, 0);
+  const total = segments.reduce((sum, segment) => sum + measureWidth(segment.text), 0);
   if (total <= maxWidth) return segments;
-  const limit = Math.max(0, maxWidth - 1);
+  const limit = maxWidth - measureWidth('…');
   const out: DiagramSegment[] = [];
   let used = 0;
   for (const segment of segments) {
     if (used >= limit) break;
     const remaining = limit - used;
-    if (segment.text.length <= remaining) {
+    const width = measureWidth(segment.text);
+    if (width <= remaining) {
       out.push(segment);
-      used += segment.text.length;
+      used += width;
     } else {
-      out.push({ ...segment, text: segment.text.slice(0, remaining) });
-      used = limit;
+      const text = takeCells(segment.text, remaining, measureWidth);
+      if (text) out.push({ ...segment, text });
+      break;
     }
   }
   out.push({ text: '…', tone: 'muted' });
@@ -207,13 +231,14 @@ function buildNarrowDiagram(
   steps: WorkflowStep[],
   innerWidth: number,
   now: number,
+  measureWidth: MeasureWidth,
   route?: Review['route'],
   publishDetail?: string,
 ): DiagramRow[] {
   const { preparation, preReview, lanes, publish, extra } = buildLanes(steps);
   const rows: DiagramRow[] = [];
   if (preparation.length) {
-    rows.push({ key: 'prep', segments: prepSegments(preparation, innerWidth) });
+    rows.push({ key: 'prep', segments: prepSegments(preparation, innerWidth, measureWidth) });
   }
   for (const step of preReview) {
     if (rows.length)
@@ -230,6 +255,7 @@ function buildNarrowDiagram(
           { text, tone: stepTone(step), bold: step.status === 'running' },
         ],
         innerWidth,
+        measureWidth,
       ),
     });
   }
@@ -255,6 +281,7 @@ function buildNarrowDiagram(
           },
         ],
         innerWidth,
+        measureWidth,
       ),
     });
     for (const finder of lane.finders) {
@@ -272,9 +299,10 @@ function buildNarrowDiagram(
             },
           ],
           innerWidth,
+          measureWidth,
         ),
       });
-      if (finder.error) rows.push(finderErrorRow(finder, innerWidth));
+      if (finder.error) rows.push(finderErrorRow(finder, innerWidth, measureWidth));
     }
     if (lane.verifier) {
       const verifierInactive = isInactive(lane.verifier) || laneInactive;
@@ -291,6 +319,7 @@ function buildNarrowDiagram(
             },
           ],
           innerWidth,
+          measureWidth,
         ),
       });
     }
@@ -309,6 +338,7 @@ function buildNarrowDiagram(
           },
         ],
         innerWidth,
+        measureWidth,
       ),
     });
   }
@@ -318,6 +348,7 @@ function buildNarrowDiagram(
       segments: truncateSegments(
         [{ text: `  ${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
         innerWidth,
+        measureWidth,
       ),
     });
   });
@@ -328,6 +359,7 @@ function buildWideDiagram(
   steps: WorkflowStep[],
   innerWidth: number,
   now: number,
+  measureWidth: MeasureWidth,
   route?: Review['route'],
   publishDetail?: string,
 ): DiagramRow[] {
@@ -347,8 +379,8 @@ function buildWideDiagram(
   const rows: DiagramRow[] = [];
 
   if (preparation.length) {
-    const prep = prepSegments(preparation, innerWidth);
-    const prepLen = prep.reduce((sum, segment) => sum + segment.text.length, 0);
+    const prep = prepSegments(preparation, innerWidth, measureWidth);
+    const prepLen = prep.reduce((sum, segment) => sum + measureWidth(segment.text), 0);
     const prepPad = Math.max(0, Math.min(innerWidth - prepLen, c1 - Math.floor(prepLen / 2)));
     rows.push({
       key: 'prep',
@@ -400,7 +432,7 @@ function buildWideDiagram(
           { text: topPad },
           { text: '│ ', tone: topBorderTone },
           {
-            text: fit(text, topInner),
+            text: fit(text, topInner, measureWidth),
             tone: stepTone(step),
             bold: step.status === 'running',
           },
@@ -476,7 +508,7 @@ function buildWideDiagram(
     joinColumns('finder-header', (meta) => [
       { text: '│ ', tone: meta.finderTone },
       {
-        text: fit(laneTitle(meta.lane), boxInner),
+        text: fit(laneTitle(meta.lane), boxInner, measureWidth),
         tone: meta.inactive ? 'inactive' : 'header',
         bold: !meta.inactive,
       },
@@ -503,14 +535,14 @@ function buildWideDiagram(
             ? [
                 { text: prefix, tone: 'header' as DiagramTone },
                 {
-                  text: fit(stepLabel(finder, now), boxInner - prefix.length),
+                  text: fit(stepLabel(finder, now), boxInner - measureWidth(prefix), measureWidth),
                   tone: stepTone(finder),
                   bold: finder.status === 'running',
                 },
               ]
             : [
                 {
-                  text: fit(stepLabel(finder, now), boxInner),
+                  text: fit(stepLabel(finder, now), boxInner, measureWidth),
                   tone: stepTone(finder),
                   bold: finder.status === 'running',
                 },
@@ -531,7 +563,7 @@ function buildWideDiagram(
   );
   for (const lane of lanes) {
     for (const finder of lane.finders) {
-      if (finder.error) rows.push(finderErrorRow(finder, innerWidth));
+      if (finder.error) rows.push(finderErrorRow(finder, innerWidth, measureWidth));
     }
   }
 
@@ -551,7 +583,7 @@ function buildWideDiagram(
       return [
         { text: '│ ', tone },
         {
-          text: fit(verifier ? stepLabel(verifier, now) : '—', boxInner),
+          text: fit(verifier ? stepLabel(verifier, now) : '—', boxInner, measureWidth),
           tone: meta.inactive ? 'inactive' : stepTone(verifier),
           bold: verifier?.status === 'running',
         },
@@ -606,7 +638,7 @@ function buildWideDiagram(
         { text: topPad },
         { text: '│ ', tone: publishBorderTone },
         {
-          text: fit(publishLabel(publish, now, publishDetail), topInner),
+          text: fit(publishLabel(publish, now, publishDetail), topInner, measureWidth),
           tone: stepTone(publish),
           bold: publish.status === 'running',
         },
@@ -628,6 +660,7 @@ function buildWideDiagram(
       segments: truncateSegments(
         [{ text: `${stepLabel(step, now)} · ${step.model}`, tone: stepTone(step) }],
         innerWidth,
+        measureWidth,
       ),
     });
   });
@@ -639,10 +672,12 @@ export function buildWorkflowDiagram(
   steps: WorkflowStep[],
   columns: number,
   now: number,
+  measureWidth: MeasureWidth,
   route?: Review['route'],
   publishDetail?: string,
 ): DiagramRow[] {
   const innerWidth = Math.max(20, columns - 6);
-  if (columns < 100) return buildNarrowDiagram(steps, innerWidth, now, route, publishDetail);
-  return buildWideDiagram(steps, innerWidth, now, route, publishDetail);
+  if (columns < 100)
+    return buildNarrowDiagram(steps, innerWidth, now, measureWidth, route, publishDetail);
+  return buildWideDiagram(steps, innerWidth, now, measureWidth, route, publishDetail);
 }
