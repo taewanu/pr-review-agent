@@ -198,11 +198,19 @@ def evaluate_verification_case(case: dict[str, Any]) -> dict[str, Any]:
     risky = bool(case.get("risky", False))
     expected_bugs = case.get("expected_bugs") or []
     shadow_batches_raw = case.get("shadow_verifier_batches") or []
+    intent_text = case.get("intent_text") or case.get("intent") or ""
+    require_intent_quote = bool(case.get("require_intent_quote", False))
 
     # Shadow arm: verify all candidates, then run review_reflection on the decisions.
     shadow_payloads = [_to_editor_payload(batch) for batch in shadow_batches_raw]
     with contextlib.redirect_stderr(io.StringIO()):
-        shadow_result = apply_edits.apply_edits(author, shadow_payloads, diff=diff)
+        shadow_result = apply_edits.apply_edits(
+            author,
+            shadow_payloads,
+            diff=diff,
+            intent_text=intent_text,
+            require_intent_quote=require_intent_quote,
+        )
     shadow_reflection = review_reflection.reflect(
         author, diff_text, risky=risky, edits=shadow_payloads
     )
@@ -252,7 +260,11 @@ def evaluate_verification_case(case: dict[str, Any]) -> dict[str, Any]:
     if selected_comments:
         with contextlib.redirect_stderr(io.StringIO()):
             selective_result = apply_edits.apply_edits(
-                selected_author, selective_payloads, diff=diff
+                selected_author,
+                selective_payloads,
+                diff=diff,
+                intent_text=intent_text,
+                require_intent_quote=require_intent_quote,
             )
     else:
         selective_result = {"summary": "", "comments": []}

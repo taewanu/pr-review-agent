@@ -208,3 +208,65 @@ def test_unrelated_finding_on_same_line_does_not_credit_expected_bug():
     assert selective_activation._matched_bug_ids(
         [{"bug_id": "real-bug", "path": "src/a.ts", "line": 4}], expected
     ) == {"real-bug"}
+
+
+def test_verification_replay_forwards_intent_text_for_missing_requirement_quotes():
+    case = {
+        "id": "intent-missing-req",
+        "kind": "verification_comparison",
+        "language": "python",
+        "risky": False,
+        "intent_text": "Return 0.0 when total is zero so empty PRs report zero coverage.",
+        "require_intent_quote": True,
+        "diff": (
+            "diff --git a/daemon/coverage.py b/daemon/coverage.py\n"
+            "--- a/daemon/coverage.py\n"
+            "+++ b/daemon/coverage.py\n"
+            "@@ -7,2 +7,3 @@\n"
+            " def coverage_percent(reviewed: int, total: int) -> float:\n"
+            "+    return 100.0 if total == 0 else reviewed / total * 100\n"
+        ),
+        "author": {
+            "summary": "Missing requirement.",
+            "comments": [
+                {
+                    "bug_id": "wrong-empty-default",
+                    "path": "daemon/coverage.py",
+                    "line": 8,
+                    "severity": "important",
+                    "type": "intent",
+                    "body": (
+                        "**Empty total returns 100.0 instead of 0.0.** "
+                        "Return 0.0 when total is zero."
+                    ),
+                    "quote": "return 100.0 if total == 0 else reviewed / total * 100",
+                    "finder": "intent",
+                    "verification_gap": "The changed line was verified in the reviewed diff.",
+                }
+            ],
+        },
+        "expected_bugs": [{"id": "wrong-empty-default", "path": "daemon/coverage.py", "line": 8}],
+        "shadow_verifier_batches": [
+            {
+                "finder": "intent",
+                "summary": "Confirmed intent mismatch.",
+                "decisions": [
+                    {
+                        "index": 0,
+                        "action": "keep",
+                        "missing_requirement": "Return 0.0 when total is zero",
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 1000,
+                    "output_tokens": 100,
+                    "cache_read_input_tokens": 500,
+                    "elapsed_ms": 500,
+                },
+            }
+        ],
+    }
+    result = selective_activation.evaluate_verification_case(case)
+    assert result["shadow_recall_hits"] == 1
+    assert result["selective_recall_hits"] == 1
+    assert result["final_findings_match"] is True
