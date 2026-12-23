@@ -194,23 +194,17 @@ log_info "model: ${REVIEW_MODEL}"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
 log_info "effort: ${REVIEW_EFFORT}"
 
+reply_prompt="$SCRATCH/.pr-review-reply-prompt.txt"
+{
+  printf 'Process these reply threads per your instructions and emit the replies JSON.\n'
+  printf 'The PR under review: %s\n' "$PR_URL"
+  printf 'The unaddressed reply threads are at: %s\n' "$THREADS_BASENAME"
+} >"$reply_prompt"
+
 reply_rc=0
-(
-  slot="$(acquire_claude_slot reply)"
-  cd "$SCRATCH"
-  rc=0
-  reply_prompt="$SCRATCH/.pr-review-reply-prompt.txt"
-  {
-    printf 'Process these reply threads per your instructions and emit the replies JSON.\n'
-    printf 'The PR under review: %s\n' "$PR_URL"
-    printf 'The unaddressed reply threads are at: %s\n' "$THREADS_BASENAME"
-  } >"$reply_prompt"
-  run_agent read-only "$REPLY_AGENT_TIMEOUT" "$reply_prompt" "$RAW_FILE" \
-    reply review-agent-reply ||
-    rc=$?
-  release_claude_slot "$slot"
-  exit "$rc"
-) || reply_rc=$?
+(run_agent_in_slot "$SCRATCH" reply \
+  read-only "$REPLY_AGENT_TIMEOUT" "$reply_prompt" "$RAW_FILE" \
+  reply review-agent-reply) || reply_rc=$?
 if [[ "$reply_rc" -eq "$TIMEOUT_EXIT" ]]; then
   log_failure "$FAIL_REPLY_TIMEOUT" "$PR_URL" "$HEAD_OID" \
     "reply agent exceeded ${REPLY_AGENT_TIMEOUT}s"

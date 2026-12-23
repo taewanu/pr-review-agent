@@ -650,15 +650,30 @@ run_agent_agy() {
   return "$rc"
 }
 
-run_finder() (
-  local secs="$1" slot rc=0
-  shift
-  cd "${PRA_ROLE_WORKDIR:-.}" || exit 1
-  slot="$(acquire_claude_slot "$1 role")" || exit 1
-  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
-  release_claude_slot "$slot"
+# Run in a subshell (via `&` or `( ... )`) so `cd` and traps stay scoped to
+# the worker and `$!` owns the signal/EXIT traps directly.
+run_agent_in_slot() {
+  local workdir="$1" slot_label="$2" slot="" rc=0 child=""
+  shift 2
+  trap '[[ -z "$child" ]] || kill -TERM "$child" 2>/dev/null || true; release_claude_slot "$slot"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cd "$workdir" || exit 1
+  slot="$(acquire_claude_slot "$slot_label")" || exit 1
+  run_agent "$@" &
+  child=$!
+  wait "$child" || rc=$?
+  child=""
   exit "$rc"
-)
+}
+
+run_finder() {
+  local secs="$1"
+  shift
+  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" \
+    run_agent_in_slot "${PRA_ROLE_WORKDIR:-.}" "$1 role" \
+    read-only "$secs" "$2" "$3" "$1" "$4"
+}
 
 # Wait for all roles before scratch cleanup, even after one fails.
 run_role_agents() {
@@ -700,7 +715,7 @@ run_role_agents() {
     elif [[ -n "${REVIEW_FALLBACK_TARGETS:-}" ]]; then
       i="$quota_index"
       rc=0
-      retry_council=1 run_finder "$secs" "${args[@]:i*6:6}" || rc=$?
+      (retry_council=1 run_finder "$secs" "${args[@]:i*6:6}") || rc=$?
       results[i]="$rc"
       if ((rc == 0)); then
         rm -f -- "${quota_raws[@]}"

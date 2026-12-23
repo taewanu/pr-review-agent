@@ -418,16 +418,9 @@ resolution() {
         printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
       } >"$judge_prompt"
       rc=0
-      (
-        slot="$(acquire_claude_slot judge-fix)"
-        cd "$SCRATCH"
-        inner_rc=0
-        run_agent read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
-          judge-fix review-agent-fix-check ||
-          inner_rc=$?
-        release_claude_slot "$slot"
-        exit "$inner_rc"
-      ) || rc=$?
+      (run_agent_in_slot "$SCRATCH" judge-fix \
+        read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
+        judge-fix review-agent-fix-check) || rc=$?
       if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"

@@ -116,17 +116,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     batch_idx="${#batch_pids[@]}"
     batch_raw="$INTENT_DIR/.pr-review-edit-raw-${batch_idx}.txt"
     log_step "verifier (${batch_finder}): running"
-    (
-      slot="$(acquire_claude_slot editor)"
-      trap 'release_claude_slot "$slot"' EXIT
-      cd "$SCRATCH" || exit 1
-      rc=0
-      PRA_UI_AGENT_NAME="verifier-$batch_finder"
-      run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
-        editor review-agent-editor ||
-        rc=$?
-      exit "$rc"
-    ) &
+    PRA_UI_AGENT_NAME="verifier-$batch_finder" \
+      run_agent_in_slot "$SCRATCH" editor \
+      read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
+      editor review-agent-editor &
     batch_finders+=("$batch_finder")
     batch_raw_files+=("$batch_raw")
     batch_pids+=("$!")
