@@ -192,7 +192,7 @@ python3 "$SCRIPT_DIR/anchor_findings.py" split \
   --file-level "$FILE_LEVEL_FILE" \
   --unanchored "$UNANCHORED_FILE" \
   >"$ANCHOR_OUT"
-DROPPED_COMBO="$(grep -m1 '^dropped_forbidden_combo=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
+DROPPED_COMBO="$(extract_kv_field dropped_forbidden_combo "$ANCHOR_OUT")"
 DROPPED_COMBO="${DROPPED_COMBO:-0}"
 
 jq -r '.summary' "$FINDINGS_FILE" >"$SUMMARY_FILE"
@@ -204,7 +204,7 @@ new_findings_total=$((anchored_count + file_level_count + unanchored_count))
 threaded_count=$((anchored_count + file_level_count))
 advisory_count=$unanchored_count
 if [[ "$file_level_count" -gt 0 ]]; then
-  quote_miss="$(grep -m1 '^file_level_quote_miss=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
+  quote_miss="$(extract_kv_field file_level_quote_miss "$ANCHOR_OUT")"
   quote_miss="${quote_miss:-0}"
   log_info "file-level: ${file_level_count} finding(s), ${quote_miss} from a quote that matched no diff line"
 fi

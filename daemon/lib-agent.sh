@@ -492,23 +492,33 @@ fill_xcrun_cache() {
   cp "${shared%/}/xcrun_db" "$1" 2>/dev/null || true
 }
 
-# Codex exposes shared temp roots to commands, so refuse clones there.
-run_agent_codex() {
-  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
-  local here workdir arg argv=() pid rc=0 format_rc=0
-  # Clear outputs so clone-planted paths cannot redirect or spoof them.
+# Clear outputs so clone-planted paths cannot redirect or spoof them.
+_prepare_agent_outputs() {
+  local raw="$1"
   rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
   if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
     log_err "run_agent: cannot write ${raw}"
     return 1
   fi
-  workdir="$(pwd -P)"
+}
+
+_reject_shared_temp_workdir() {
+  local harness="$1" workdir="$2"
   case "$workdir/" in
     /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "run_agent: refusing to run codex in ${workdir}: its sandbox denies the system temp directories to every command, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
+      log_err "run_agent: refusing to run ${harness} in ${workdir}: its sandbox denies the system temp directories to every command, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
       return 1
       ;;
   esac
+}
+
+# Codex exposes shared temp roots to commands, so refuse clones there.
+run_agent_codex() {
+  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
+  local here workdir arg argv=() pid rc=0 format_rc=0
+  _prepare_agent_outputs "$raw" || return 1
+  workdir="$(pwd -P)"
+  _reject_shared_temp_workdir codex "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     agent_system_prompt "$agent" "$raw.system.md" || return 1
   fi
@@ -568,22 +578,13 @@ run_agent_agy() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
   local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS" bounded_risk=0
   local agy_audit=()
-  rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
-  if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
-    log_err "run_agent: cannot write ${raw}"
-    return 1
-  fi
+  _prepare_agent_outputs "$raw" || return 1
   if [[ "$(uname -s)" != Darwin ]]; then
     log_err "run_agent: the agy harness is tested on macOS only, where its login lives in the keychain"
     return 1
   fi
   workdir="$(pwd -P)"
-  case "$workdir/" in
-    /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "run_agent: refusing to run agy in ${workdir}: its sandbox is set to deny the system temp directories, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
-      return 1
-      ;;
-  esac
+  _reject_shared_temp_workdir agy "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1

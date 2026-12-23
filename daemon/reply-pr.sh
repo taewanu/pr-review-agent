@@ -217,7 +217,7 @@ cat "$POST_ERR" >&2
 refresh_review_verdict "$OWNER" "$REPO" "$PR_NUMBER" "$HEAD_OID" "https://github.com/${HEAD_REPO}"
 
 if [[ "$post_rc" -ne 0 ]]; then
-  category="$(grep -m1 '^category=' "$POST_ERR" | cut -d= -f2 || true)"
+  category="$(extract_kv_field category "$POST_ERR")"
   log_failure "${category:-$FAIL_POST_FAILED}" "$PR_URL" "$HEAD_OID" "reply posting failed"
   exit 1
 fi

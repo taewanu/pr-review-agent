@@ -348,16 +348,14 @@ on_exit() {
 
 # Parse the `file_level_failed=<n>` count; a missing count means none failed.
 extract_file_level_failed() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^file_level_failed=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field file_level_failed "$1")"
   [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n" || printf '0'
 }
 
 extract_truncated_count() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^truncated_count=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field truncated_count "$1")"
   [[ -n "$n" ]] && printf '%s' "$n" || printf '0'
 }
 
