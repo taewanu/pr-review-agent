@@ -33,15 +33,19 @@ AGENT = "review-agent-editor"
 
 _FAKE_AGY = """#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
 here = os.path.dirname(os.path.abspath(__file__))
 control = json.load(open(os.path.join(here, "control.json")))
 argv = sys.argv[1:]
 with open(os.path.join(here, "calls.jsonl"), "a") as f:
     link = os.path.join(os.environ.get("HOME", ""), "Library", "Keychains")
+    config = Path(os.environ["HOME"], ".gemini", "config", "mcp_config.json")
+    mcp = json.loads(config.read_text()) if config.exists() else None
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "env": dict(os.environ),
                         "tree": sorted(os.listdir(".")),
                         "input": json.load(sys.stdin) if "--input-format" in argv else None,
-                        "keychains": os.readlink(link) if os.path.islink(link) else None}) + "\\n")
+                        "keychains": os.readlink(link) if os.path.islink(link) else None,
+                        "mcp": mcp}) + "\\n")
 if argv[:1] in (["models"], ["usage"]):
     sys.stdout.write(control.get(argv[0], ""))
     sys.exit(control.get(argv[0] + "_rc", 0))
@@ -51,6 +55,8 @@ emit({"event": "init", "init": {"permission_mode": "proceed-in-sandbox"}})
 if not control.get("no_tool"):
     emit({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
           "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "cat in.txt"}}}})
+for step in control.get("steps", []):
+    emit({"event": "step_update", "step_update": step})
 emit({"event": "result", "result": {"status": control.get("status", "SUCCESS"),
       "response": control.get("response", ""), "error": control.get("error", ""),
       "usage": {"input_tokens": 100, "output_tokens": 7}}})
@@ -210,6 +216,7 @@ def test_bounded_risk_check_uses_an_empty_workspace_and_disables_all_tools(base)
     assert result.stdout == "false\n"
     (call,) = _calls(base)
     assert call["tree"] == []
+    assert call["mcp"] is None
     assert _flag(call["argv"], "--model") == "gemini-test"
     assert {"--sandbox", "--no-server", "--disable-slash-commands"} <= set(call["argv"])
     deny = set(json.loads(_flag(call["argv"], "--settings"))["permissions"]["deny"])
@@ -252,15 +259,129 @@ def test_bounded_risk_check_rejects_non_gemini_or_invalid_targets(base, target):
     assert _calls(base) == []
 
 
-def test_bounded_agy_is_rejected_outside_the_risk_check_role(base):
+@pytest.mark.parametrize(
+    ("mode", "expected_tools", "steps"),
+    [
+        ("inline", [], []),
+        (
+            "lookup",
+            ["review_patch", "caller_locations"],
+            [
+                {
+                    "step_type": "tool",
+                    "state": "DONE",
+                    "tool_name": "mcp_review_review_patch",
+                    "tool_info": {"output": "numbered patch"},
+                }
+            ],
+        ),
+    ],
+)
+def test_bounded_agy_loads_only_review_mcp_in_a_private_empty_workspace(
+    base, mode, expected_tools, steps
+):
+    clone = base / "clone"
+    clone.mkdir()
+    (clone / "secret.txt").write_text("not in the agy workspace")
+    state = base / "budget.sqlite"
+    if mode == "lookup":
+        state.with_suffix(".callers").write_text("caller pages")
+    (clone / "diff").touch()
+    result, raw = _run_agent(
+        base,
+        agent="review-agent-code",
+        control={"no_tool": True, "steps": steps},
+        mock_darwin=True,
+        env={
+            "BOUNDED_STATE": str(state),
+            "BOUNDED_CODE_DIFF": mode,
+            "DIFF_FILE": str(clone / "diff"),
+            "HEAD_OID": "a" * 40,
+            "PRA_MCP_PYTHON": str(base / "mcp-python"),
+            "PRA_UI_AGENT_NAME": "code-2",
+            "SCRATCH": str(clone),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert raw.read_text() == RESULT
+    (call,) = _calls(base)
+    assert call["tree"] == []
+    assert "--no-server" in call["argv"]
+    assert str(Path.home()) != call["env"]["HOME"]
+    assert not Path(call["env"]["HOME"]).exists()
+    assert "not in the agy workspace" not in call["input"]["message"]["content"]
+    assert "The working directory is empty." in call["input"]["message"]["content"]
+    names = ["file_read", "file_find", "code_search", *expected_tools]
+    assert call["mcp"] == {
+        "mcpServers": {
+            "review": {
+                "command": str(base / "mcp-python"),
+                "args": [
+                    "-I",
+                    str(DAEMON / "review_mcp.py"),
+                    "--state",
+                    str(state),
+                    "--repo",
+                    str(clone),
+                    "--diff",
+                    str(clone / "diff"),
+                    "--head",
+                    "a" * 40,
+                    "--patch-mode",
+                    mode,
+                    "--role",
+                    "code-2",
+                ],
+                "tools": {name: {"eager": True} for name in names},
+            }
+        }
+    }
+    settings = json.loads(_flag(call["argv"], "--settings"))
+    assert settings["toolPermission"] == "request-review"
+    assert settings["permissions"]["allow"] == [f"mcp(review/{name})" for name in names]
+    assert {"command(*)", "read_file(*)", "write_file(*)", "read_url(*)"} <= set(
+        settings["permissions"]["deny"]
+    )
+    assert "mcp(*)" not in settings["permissions"]["deny"]
+    usage = json.loads(raw.with_suffix(".txt.usage.json").read_text())
+    assert usage["inputs"]["mcp_tool_count"] == len(names)
+
+
+def test_bounded_agy_does_not_launch_if_review_config_fails(base):
     result, _ = _run_agent(
         base,
         mock_darwin=True,
-        env={"BOUNDED_STATE": str(base / "budget.sqlite")},
+        env={
+            "BOUNDED_STATE": str(base / "budget.sqlite"),
+            "BOUNDED_CODE_DIFF": "unsupported",
+            "DIFF_FILE": str(base / "diff"),
+            "HEAD_OID": "a" * 40,
+            "PRA_UI_AGENT_NAME": "code",
+            "SCRATCH": str(base),
+        },
     )
     assert result.returncode != 0
-    assert "Cannot run phase with agy" in result.stderr
+    assert "invalid choice" in result.stderr
     assert _calls(base) == []
+
+
+def test_bounded_agy_review_checks_codex_overrides_in_bounded_mode():
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1"; '
+            'require_real_codex() { printf "%s\\n" "$*"; }; '
+            "BOUNDED_STATE=budget.sqlite require_review_harness codex --bounded-risk-check",
+            "_",
+            str(LIB),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "--bounded\n"
 
 
 @pytest.mark.parametrize("role", ["code", "intent", "security"])
@@ -467,6 +588,54 @@ def test_bounded_formatter_rejects_incomplete_or_active_streams(tmp_path, lines)
         == 1
     )
     assert not raw.exists()
+
+
+@pytest.mark.parametrize(
+    ("review_tools", "step", "expected"),
+    [
+        (["file_read"], {}, 0),
+        (
+            ["file_read"],
+            {
+                "tool_name": "call_mcp_tool",
+                "tool_info": {"parameters": {"ServerName": "review", "ToolName": "file_read"}},
+            },
+            0,
+        ),
+        (
+            ["file_read"],
+            {
+                "tool_name": "call_mcp_tool",
+                "tool_info": {"parameters": {"ServerName": "other", "ToolName": "file_read"}},
+            },
+            1,
+        ),
+        (["file_read"], {"tool_name": "view_file"}, 1),
+        (["file_read"], {"tool_name": "mcp_review_code_search"}, 1),
+        (["file_read"], {"tool_name": "mcp_review_file_read", "state": "ERROR"}, 1),
+        (
+            ["file_read"],
+            {"tool_name": "mcp_review_file_read", "tool_info": {"error": {"message": "failed"}}},
+            1,
+        ),
+        (["file_read"], {"step_type": "subagent"}, 1),
+        (["review_patch"], {}, 1),
+        (["review_patch"], {"tool_name": "mcp_review_review_patch"}, 1),
+    ],
+)
+def test_bounded_formatter_accepts_only_successful_review_tools(
+    tmp_path, review_tools, step, expected
+):
+    raw = tmp_path / "raw"
+    lines = []
+    if step:
+        lines.append(json.dumps({"step_update": {"step_type": "tool", "state": "DONE", **step}}))
+    lines.append(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}))
+    assert (
+        agy_exec.format_stream(lines, "", raw, tmp_path / "tokens", review_tools=review_tools)
+        == expected
+    )
+    assert raw.exists() == (expected == 0)
 
 
 @darwin_only

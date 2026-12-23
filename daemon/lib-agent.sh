@@ -133,14 +133,16 @@ CLAUDE_MIN_VERSION=2.1.281
 
 _checked_harnesses=" "
 require_review_harness() {
-  if [[ -n "${BOUNDED_STATE:-}" && "$1" != codex ]]; then
-    if [[ "$1" != agy || "${2:-}" != --bounded-risk-check || ! "${3:-}" =~ ^gemini- ]]; then
+  local key="$1" codex_args=()
+  if [[ -n "${BOUNDED_STATE:-}" || "${2:-}" == --bounded ]]; then
+    if [[ ("$1" != codex && "$1" != agy) ||
+      ("$1" == agy && "${2:-}" == --bounded-risk-check && ! "${3:-}" =~ ^gemini-) ]]; then
       log_err "Bounded review cannot use $1"
       return 1
     fi
+    key="$1:bounded"
+    codex_args=(--bounded)
   fi
-  local key="$1"
-  [[ "${2:-}" != --bounded ]] || key="$1:bounded"
   [[ "${2:-}" != --bounded-risk-check ]] || key="$1:bounded-risk-check"
   [[ "$_checked_harnesses" != *" $key "* ]] || return 0
   case "$1" in
@@ -148,7 +150,7 @@ require_review_harness() {
       require_claude_version || return 1
       check_claude_sandbox || return 1
       ;;
-    codex) require_real_codex "${@:2}" || return 1 ;;
+    codex) require_real_codex ${codex_args[@]+"${codex_args[@]}"} || return 1 ;;
     agy) require_commands agy || return 1 ;;
   esac
   _checked_harnesses+="$key "
@@ -299,10 +301,12 @@ run_agent() (
   fi
   rm -rf -- "$4.quota" "$4.codex-quota"
   while IFS=: read -r harness model; do
-    if [[ -n "${BOUNDED_STATE:-}" && "$harness" != codex ]]; then
-      if [[ "${PRA_BOUNDED_RISK_CHECK:-0}" != 1 || "$step" != risk-check ||
-        "$harness" != agy || ! "$model" =~ ^gemini- || "${6:-}" != review-agent-risk-check ||
-        "$harness:$model" != "$primary" ]]; then
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
+      if [[ ("$harness" != codex && "$harness" != agy) ||
+        "$harness" != "${primary%%:*}" ||
+        ("$harness" == agy && "$step" == risk-check &&
+        ("${PRA_BOUNDED_RISK_CHECK:-0}" != 1 || ! "$model" =~ ^gemini- ||
+        "${6:-}" != review-agent-risk-check || "$harness:$model" != "$primary")) ]]; then
         log_err "Bounded review incomplete. Cannot run $step with $harness."
         return 1
       fi
@@ -338,7 +342,7 @@ run_agent() (
       if [[ -f "$4.usage.json" && ! -L "$4.usage.json" ]]; then
         local attach_args=(--usage "$4.usage.json" --role "$step" --harness "$harness" --model "$model" --prompt "$3")
         [[ -z "${6:-}" || ! -f "$4.system.md" ]] || attach_args+=(--instructions "$4.system.md")
-        if [[ "$harness" == codex && -n "${BOUNDED_STATE:-}" && "$step" != risk-check ]]; then
+        if [[ -n "${BOUNDED_STATE:-}" && "$step" != risk-check ]]; then
           local mcp_patch_mode=per-file
           case "$step" in
             code | code-*) mcp_patch_mode="${BOUNDED_CODE_DIFF:-inline}" ;;
@@ -593,8 +597,9 @@ strip_agy_customizations() {
 # A private HOME exposes only the login keychain, not the operator's settings or hooks.
 run_agent_agy() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
-  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS" bounded_risk=0
-  local agy_audit=()
+  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
+  local role="${PRA_UI_AGENT_NAME:-$phase}" patch_mode=per-file agy_audit=()
+  here="$(dirname "${BASH_SOURCE[0]}")"
   _prepare_agent_outputs "$raw" || return 1
   if [[ "$(uname -s)" != Darwin ]]; then
     log_err "run_agent: the agy harness is tested on macOS only, where its login lives in the keychain"
@@ -606,19 +611,33 @@ run_agent_agy() {
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
   fi
-  if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    if [[ "$phase" != risk-check || "$agent" != review-agent-risk-check || ! "$REVIEW_MODEL" =~ ^gemini- ]]; then
+  if [[ -n "${BOUNDED_STATE:-}" && "$role" == risk-check ]]; then
+    if [[ "$agent" != review-agent-risk-check || ! "$REVIEW_MODEL" =~ ^gemini- ]]; then
       log_err "Bounded review cannot use agy for $phase"
       return 1
     fi
-    bounded_risk=1
     agy_audit=(--bounded-risk-check)
     settings="$(jq -c '.permissions.deny += ["run_command(*)", "read_file(*)", "view_file(*)", "list_directory(*)", "search_files(*)", "mcp(*)"] | .permissions.deny |= unique' <<<"$settings")" || return 1
+  elif [[ -n "${BOUNDED_STATE:-}" ]]; then
+    case "$role" in
+      code | code-*) patch_mode="${BOUNDED_CODE_DIFF:-inline}" ;;
+    esac
+    if [[ -n "$agent" ]]; then
+      bounded_instructions "$role" "$patch_mode" >>"$system" || return 1
+    fi
   fi
   if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor || "$agent" == review-agent-risk-check ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
+  if [[ -n "${BOUNDED_STATE:-}" && "$role" != risk-check ]]; then
+    if ! settings="$(python3 "$here/agy_exec.py" bounded-settings "$run/home" "$settings" \
+      "$BOUNDED_STATE" "$SCRATCH" "$DIFF_FILE" "$HEAD_OID" "$role" "$patch_mode")"; then
+      rm -rf "$run"
+      return 1
+    fi
+    agy_audit=(--mcp-home "$run/home")
+  fi
   if ! { mkdir -p "$run/home/Library" "$run/tmp" &&
     ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains" &&
     jq -cn --rawfile system "$system" --rawfile prompt "$prompt" '
@@ -631,7 +650,7 @@ run_agent_agy() {
   trap 'rm -rf "$run"; exit 130' INT
   trap 'rm -rf "$run"; exit 143' TERM
   if ! {
-    if ((bounded_risk)); then
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
       mkdir "$run/workspace"
     else
       cp -RP "$workdir" "$run/workspace" && strip_agy_customizations "$run/workspace"
@@ -643,9 +662,8 @@ run_agent_agy() {
     eval "$traps"
     return 1
   fi
-  here="$(dirname "${BASH_SOURCE[0]}")"
   local argv=(agy --print= --model "$REVIEW_MODEL")
-  ((bounded_risk == 0)) || argv+=(--no-server)
+  [[ -z "${BOUNDED_STATE:-}" ]] || argv+=(--no-server)
   if [[ -n "$REVIEW_EFFORT" ]]; then
     argv+=(--effort "$REVIEW_EFFORT")
   fi

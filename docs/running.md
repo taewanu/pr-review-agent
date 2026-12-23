@@ -296,7 +296,7 @@ The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.j
 
 ### Bounded dry runs
 
-Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex for source access, verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
+Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex or Antigravity CLI (`REVIEW_HARNESS=agy`, macOS, 1.6.0 or later), verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
 
 With `PR_URL` set to the full PR URL, check the tool environment first. The last command calls models and consumes quota.
 
@@ -309,6 +309,8 @@ PRA_BOUNDED_REVIEW=shadow PRA_MCP_PYTHON="$PRA_MCP_PYTHON" bash daemon/review-pr
 Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search, patch lookups and caller pages. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
 
 The bounded preflight checks the Codex arguments with an empty prompt and confirms that the CLI reports the shell and subagent features disabled. Standard reviews still require the sandboxed command probe. A bounded run rejects unexpected tool events and fails on incomplete evidence.
+
+For `agy`, skip the Codex preflight command and select `REVIEW_HARNESS=agy` with a supported `REVIEW_MODEL`. A bounded agy run opens an empty workspace and loads only the review MCP server from its private HOME. The operator's MCP configuration is unchanged. Risk Check still has no tools and requires a Gemini model on agy; set `RISK_CHECK_MODEL=agy:<gemini-model>` if your primary model is not Gemini.
 
 Code and Intent Finders start with the supplied evidence and request source for unresolved questions. Code Finders receive the numbered patch inline by default. They can read files, find paths and search code. A per-file diff tool remains available when the numbered patch omits SVG geometry. Other Finders and Verifiers retain per-file diff access.
 

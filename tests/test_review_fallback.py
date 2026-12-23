@@ -235,3 +235,11 @@ def test_bounded_review_never_retries_on_an_unrestricted_provider(tmp_path):
         "run_agent read-only 1 prompt out code",
         rc=1,
     ) == ["codex:blocked code"]
+
+
+def test_bounded_agy_review_can_retry_on_another_agy_model(tmp_path):
+    assert dispatch(
+        tmp_path,
+        "BOUNDED_STATE=state REVIEW_FALLBACK_TARGETS=agy:gemini-test "
+        "run_agent read-only 1 prompt out code",
+    ) == ["agy:claude-test code", "agy:gemini-test code"]
