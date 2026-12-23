@@ -117,10 +117,12 @@ def test_claude_token_counters_do_not_subtract_cache_reads():
 
 def test_recall_regression_from_skipping_intent(tmp_path):
     case = fixture("pr-review-agent-152")
+    case["pr_title"] = "Report coverage even when no files changed."
     for sample in case["runs"]:
         sample["finders"]["code"]["findings"] = []
         sample["finders"]["intent"]["findings"] = ["zero-files"]
         sample["verifiers"]["intent"] = sample["verifiers"].pop("code")
+        sample["verifiers"]["intent"]["intent_quotes"] = {"zero-files": case["pr_title"]}
     result = cli("--fixtures", write_fixture(tmp_path, case), "--json")
     assert result.returncode == 1, result.stderr
     report = json.loads(result.stdout)
@@ -146,6 +148,7 @@ def test_critical_miss_fails_even_without_recall_regression(tmp_path):
 
 def test_false_positive_and_duplicate_rate_can_regress(tmp_path):
     case = fixture("sounds-abroad")
+    case["pr_title"] = case["pr_body"]
     case["pr_body"] = "N/A"
     result = cli("--fixtures", write_fixture(tmp_path, case), "--json")
     assert result.returncode == 1, result.stderr
@@ -155,6 +158,19 @@ def test_false_positive_and_duplicate_rate_can_regress(tmp_path):
     assert not report["gates"]["fp_rate_within_bound"]["passed"]
     assert not report["gates"]["duplicate_rate_within_bound"]["passed"]
     assert report["gates"]["no_recall_regression"]["passed"]
+
+
+def test_intent_verifier_requires_matching_frozen_claims(tmp_path):
+    case = fixture("sounds-abroad")
+    for sample in case["runs"]:
+        quotes = sample["verifiers"]["intent"]["intent_quotes"]
+        quotes.pop("5")
+        quotes["6"] = "An unsupported requirement."
+    result = cli("--fixtures", write_fixture(tmp_path, case), "--json")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["baseline"]["description_mismatches"] == 3
+    assert report["candidate"]["description_mismatches"] == 3
 
 
 @pytest.mark.parametrize("repeat_count", [0, 2])

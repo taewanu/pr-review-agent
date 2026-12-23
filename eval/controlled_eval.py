@@ -71,6 +71,7 @@ class Finder(FixtureModel):
 
 class Verifier(FixtureModel):
     drop: list[str]
+    intent_quotes: dict[str, Nonempty] = Field(default_factory=dict)
     usage: Usage
     selective_usage: Usage | None = None
 
@@ -88,6 +89,7 @@ class Case(FixtureModel):
     base_sha: Sha | None = None
     at_sha: Sha | None = None
     diff: str
+    pr_title: str = ""
     pr_body: str
     linked_issues: list[dict[str, str]] = Field(default_factory=list)
     model_risky: bool = False
@@ -122,8 +124,10 @@ class Case(FixtureModel):
                     if name.split("-")[0] == role
                     for label in finder.findings
                 }
-                if unknown := set(verifier.drop) - role_findings:
-                    raise ValueError(f"{run.id}: {role} verifier cannot drop {sorted(unknown)}")
+                if unknown := (set(verifier.drop) | verifier.intent_quotes.keys()) - role_findings:
+                    raise ValueError(
+                        f"{run.id}: {role} verifier refers to unknown findings {sorted(unknown)}"
+                    )
         return self
 
 
@@ -218,6 +222,7 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
                     apply_edits.EditDecision(
                         index=index,
                         action="keep",
+                        intent_quote=observed.intent_quotes.get(comment["label_id"]),
                         changed_path=apply_edits.ChangedPath(
                             path=comment["path"],
                             side="new",
@@ -228,7 +233,13 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
                 )
         batches.append(apply_edits.EditorPayload(summary="", decisions=decisions))
     with contextlib.redirect_stderr(io.StringIO()):
-        final = apply_edits.apply_edits(selected, batches, diff=diff)["comments"]
+        intent_text = "\n\n".join(
+            [case.pr_title, case.pr_body]
+            + [issue.get(key, "") for issue in case.linked_issues for key in ("title", "body")]
+        )
+        final = apply_edits.apply_edits(
+            selected, batches, diff=diff, intent_text=intent_text, require_intent_quote=True
+        )["comments"]
     return {
         **score(labels, final),
         "roles": {role: normalize_usage(role, raw) for role, raw in usage.items()},
