@@ -164,13 +164,10 @@ fi
 
 PR_URL="$1"
 
-if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-  log_err "invalid PR URL: $PR_URL"
-  exit 1
-fi
-BASE_OWNER="${BASH_REMATCH[1]}"
-BASE_REPO="${BASH_REMATCH[2]}"
-PR_NUMBER="${BASH_REMATCH[3]}"
+parse_pr_url "$PR_URL" || exit 1
+BASE_OWNER="$PRA_PR_OWNER"
+BASE_REPO="$PRA_PR_REPO"
+PR_NUMBER="$PRA_PR_NUMBER"
 _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
 _LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"

@@ -96,6 +96,14 @@ _lock_path() {
   printf '%s/%s-%s-%s.lock' "$(_state_dir)" "$1" "$2" "$3"
 }
 
+_write_file_noclobber() {
+  local path="$1" content="$2"
+  (
+    set -o noclobber
+    printf '%s\n' "$content" >"$path"
+  ) 2>/dev/null
+}
+
 acquire_pr_lock() {
   local owner="$1" repo="$2" pr="$3"
   local dir lockfile stale holder created now
@@ -103,10 +111,7 @@ acquire_pr_lock() {
   mkdir -p "$dir"
   lockfile="$(_lock_path "$owner" "$repo" "$pr")"
   stale="${PR_REVIEW_LOCK_STALE_SECONDS:-1800}"
-  if (
-    set -o noclobber
-    printf '%s %s\n' "$$" "$(date +%s)" >"$lockfile"
-  ) 2>/dev/null; then
+  if _write_file_noclobber "$lockfile" "$$ $(date +%s)"; then
     printf '%s\n' "$lockfile"
     return 0
   fi
@@ -116,10 +121,7 @@ acquire_pr_lock() {
   if { [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; } ||
     { [[ -n "$created" ]] && ((now - created > stale)); }; then
     rm -f "$lockfile"
-    if (
-      set -o noclobber
-      printf '%s %s\n' "$$" "$(date +%s)" >"$lockfile"
-    ) 2>/dev/null; then
+    if _write_file_noclobber "$lockfile" "$$ $(date +%s)"; then
       printf '%s\n' "$lockfile"
       return 0
     fi
@@ -146,10 +148,7 @@ acquire_daemon_singleton() {
   dir="$(_state_dir)"
   mkdir -p "$dir"
   pidfile="$(_daemon_pid_path)"
-  if (
-    set -o noclobber
-    printf '%s\n' "$$" >"$pidfile"
-  ) 2>/dev/null; then
+  if _write_file_noclobber "$pidfile" "$$"; then
     printf '%s\n' "$pidfile"
     return 0
   fi
@@ -157,10 +156,7 @@ acquire_daemon_singleton() {
   read -r holder <"$pidfile" 2>/dev/null || true
   if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
     rm -f "$pidfile"
-    if (
-      set -o noclobber
-      printf '%s\n' "$$" >"$pidfile"
-    ) 2>/dev/null; then
+    if _write_file_noclobber "$pidfile" "$$"; then
       printf '%s\n' "$pidfile"
       return 0
     fi

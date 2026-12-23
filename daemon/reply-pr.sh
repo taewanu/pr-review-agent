@@ -52,13 +52,10 @@ fi
 
 PR_URL="$1"
 
-if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-  log_err "invalid PR URL: $PR_URL"
-  exit 1
-fi
-OWNER="${BASH_REMATCH[1]}"
-REPO="${BASH_REMATCH[2]}"
-PR_NUMBER="${BASH_REMATCH[3]}"
+parse_pr_url "$PR_URL" || exit 1
+OWNER="$PRA_PR_OWNER"
+REPO="$PRA_PR_REPO"
+PR_NUMBER="$PRA_PR_NUMBER"
 
 log_set_pr_context "$REPO" "$PR_NUMBER"
 
@@ -69,19 +66,7 @@ if ! REPLY_LOCK_FILE="$(acquire_pr_lock "$OWNER" "$REPO" "${PR_NUMBER}-reply")";
 fi
 trap 'release_pr_lock "${REPLY_LOCK_FILE:-}"' EXIT
 
-[[ -n "$APP_ID" ]] || APP_ID="$(resolve_tunable GITHUB_APP_ID "$SCRIPT_DIR/../.env")"
-if [[ -z "$APP_ID" ]]; then
-  log_err "no GITHUB_APP_ID (pass --app-id or set it in .env) — cannot authenticate as the App (ADR 0036)"
-  exit 1
-fi
-if ! app_auth_init "$OWNER" "$REPO" "$APP_ID"; then
-  log_err "App not installed on ${OWNER}/${REPO}, or the installation probe failed"
-  exit 1
-fi
-app_auth_warm || {
-  log_err "could not mint an App token for ${OWNER}/${REPO}"
-  exit 1
-}
+app_auth_bootstrap "$OWNER" "$REPO" "$APP_ID" "$SCRIPT_DIR/../.env" || exit 1
 
 HEAD_OID=""
 
