@@ -49,13 +49,14 @@ DIFF_FILE="$5"
 INTENT_FILE="$3/missing-intent"
 EXTRACT_ERR="$2/extract.err"
 TRUNCATED_COUNT=0
-code_member_count=1
+defer_cap=0
 TIMEOUT_EXIT=124
 FAIL_EDIT_TIMEOUT=edit-timeout
 FAIL_EDIT_EMPTY=edit-empty
 FAIL_EDIT_AGENT=edit-agent
 PR_URL=https://example.test/pr/1
 HEAD_OID=deadbeef
+source "{REPO_ROOT / "daemon" / "lib-agent.sh"}"
 resolve_tunable() {{ :; }}
 log_step() {{ printf 'step:%s\\n' "$*"; }}
 log_failure() {{ printf 'failure:%s:%s\\n' "$1" "$4" >&2; }}

@@ -27,16 +27,20 @@ save_dry_run_result() {
   fi
 }
 
+extract_kv_field() {
+  local key="$1" path="$2"
+  grep -m1 "^${key}=" "$path" 2>/dev/null | cut -d= -f2- || true
+}
+
 extract_category() {
   local stderr_path="$1"
   local cat
-  cat="$(grep -m1 '^category=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  cat="$(extract_kv_field category "$stderr_path")"
   [[ -n "$cat" ]] && printf '%s' "$cat" || printf '%s' "$FAIL_UNKNOWN"
 }
 
 extract_session_limit_deadline() {
-  local stderr_path="$1"
-  grep -m1 '^session_limit_deadline=' "$stderr_path" 2>/dev/null | cut -d= -f2- || true
+  extract_kv_field session_limit_deadline "$1"
 }
 
 # Only Claude may trigger a quota pause from this message; under Codex it may

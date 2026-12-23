@@ -11,6 +11,7 @@ import { clean } from '../domain/review.js';
 import {
   addCouncilMember,
   chooseStepModel,
+  codeFinderIndex,
   councilMembers,
   cycleModelRing,
   cycleStepModel,
@@ -33,16 +34,17 @@ import {
   maxParallelMax,
   maxParallelMin,
   maxParallelPresets,
+  mergeSettings,
   normalizedMaxParallel,
   parseMaxParallel,
   saveArguments,
+  settingsPatch,
   type CatalogModel,
   type Effort,
   type EffortStep,
   stepEffortKeys,
   type Harness,
   type Settings,
-  type ModelStep,
 } from '../domain/setup.js';
 import { useModelCatalogs } from './use-model-catalogs.js';
 
@@ -67,17 +69,15 @@ export type SetupScreen =
 export type BusyOperation =
   { kind: 'saving'; probe: boolean; models: string[] } | { kind: 'discover'; harness: string };
 
+export type PickerTarget =
+  | { kind: 'step'; id: string }
+  | { kind: 'code-finder'; id: string; index: number }
+  | { kind: 'add-council-member' }
+  | { kind: 'replace-council-member'; index: number };
+
 const noAlternative = 'No other model available. Press Enter to pick or enter a model.';
 const waitingForCatalog =
   'Still discovering CLI models in the background. Press Enter to pick a model.';
-
-function changedEfforts(settings: Settings, saved: Settings) {
-  return Object.fromEntries(
-    Object.entries(settings.stepEfforts ?? {}).filter(
-      ([step, level]) => level !== (saved.stepEfforts?.[step as EffortStep] ?? ''),
-    ),
-  );
-}
 
 export function useSetup() {
   const [configuration] = useState(() => {
@@ -93,29 +93,23 @@ export function useSetup() {
   });
   const [savedSettings, setSavedSettings] = useState<Settings>(configuration.settings);
   const [draft] = useState(() => readDraft());
-  const [settings, setSettings] = useState<Settings>(() =>
-    draft
-      ? {
-          ...configuration.settings,
-          ...draft,
-          stepEfforts: { ...configuration.settings.stepEfforts, ...draft.stepEfforts },
-          steps: { ...configuration.settings.steps, ...draft.steps },
-        }
-      : configuration.settings,
+  const [initialSettings] = useState<Settings>(() =>
+    draft ? mergeSettings(configuration.settings, draft) : configuration.settings,
   );
+  const [settings, setSettings] = useState(initialSettings);
   const [screen, setScreen] = useState<SetupScreen>('summary');
   const [notice, setNotice] = useState(
     configuration.error ||
       (!isHarness(configuration.settings.harness)
         ? 'The saved CLI is invalid. Choose a supported CLI to repair it.'
         : '') ||
-      (draft
+      (draft && Object.keys(settingsPatch(savedSettings, initialSettings)).length
         ? 'Resumed unsaved draft. Nothing has been written to .env yet.'
         : 'Changes stay in a draft until you save.'),
   );
   const [models, setModels] = useState<CatalogModel[]>([]);
   const [rememberedModels, setRememberedModels] = useState<string[]>([]);
-  const [editingStep, setEditingStep] = useState('');
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget>();
   const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
   const [lastMenuId, setLastMenuId] = useState('risk-check');
   const [pickerHarness, setPickerHarness] = useState<Harness>('claude');
@@ -147,29 +141,19 @@ export function useSetup() {
   }, [busyOperation]);
 
   useEffect(() => {
-    if (!saved)
-      try {
-        if (JSON.stringify(settings) !== JSON.stringify(savedSettings)) {
-          const { maxParallel, ...rest } = settings;
-          const draftParallel =
-            normalizedMaxParallel(settings) !== normalizedMaxParallel(savedSettings)
-              ? { maxParallel }
-              : {};
-          writeDraft({
-            ...rest,
-            ...draftParallel,
-            stepEfforts: changedEfforts(settings, savedSettings),
-            steps: Object.fromEntries(
-              Object.entries(settings.steps ?? {}).filter(
-                ([step, model]) => model !== savedSettings.steps?.[step as ModelStep],
-              ),
-            ),
-          });
-        } else clearDraft();
-      } catch {
-        setNotice('Could not save the draft; keep this terminal open until you save.');
-      }
-  }, [settings, saved, savedSettings]);
+    if (saved) return;
+    const patch = settingsPatch(savedSettings, settings);
+    if (settings === initialSettings) {
+      if (draft && !configuration.error && !Object.keys(patch).length) clearDraft();
+      return;
+    }
+    try {
+      if (Object.keys(patch).length) writeDraft(savedSettings.harness, patch);
+      else clearDraft();
+    } catch {
+      setNotice('Could not save the draft; keep this terminal open until you save.');
+    }
+  }, [configuration.error, draft, initialSettings, settings, saved, savedSettings]);
   useEffect(() => () => operation.current?.abort(), []);
 
   const selectHarness = (harness: Harness) => {
@@ -228,15 +212,19 @@ export function useSetup() {
       setNotice('Router uses rules, not a model. Choose a Finder, Verifier, or Risk Check.');
       return;
     }
-    setEditingStep(id);
+    const index = codeFinderIndex(id);
+    setPickerTarget(
+      index === undefined ? { kind: 'step', id } : { kind: 'code-finder', id, index },
+    );
     setLastMenuId(id);
     const harness = step.model.split(':')[0];
     setPickerHarness(isHarness(harness) ? harness : 'claude');
     setScreen('picker');
   };
   const chooseModel = (target: string) => {
-    if (editingStep === 'council-add') {
-      setEditingStep('');
+    if (!pickerTarget) return;
+    if (pickerTarget.kind === 'add-council-member') {
+      setPickerTarget(undefined);
       setScreen('council');
       const trimmed = target.trim();
       if (!trimmed) {
@@ -255,10 +243,9 @@ export function useSetup() {
       setNotice(`Added ${normalized} to Code Finder council in draft. Save settings to apply.`);
       return;
     }
-    const councilMatch = /^council-(\d+)$/.exec(editingStep);
-    if (councilMatch) {
-      const index = Number(councilMatch[1]);
-      setEditingStep('');
+    if (pickerTarget.kind === 'replace-council-member') {
+      const { index } = pickerTarget;
+      setPickerTarget(undefined);
       setScreen('council');
       const trimmed = target.trim();
       if (trimmed) {
@@ -277,8 +264,8 @@ export function useSetup() {
       );
       return;
     }
-    if (target.trim() && (editingStep === 'code' || /^code-\d+$/.test(editingStep))) {
-      const index = editingStep === 'code' ? 0 : Number(editingStep.slice(5)) - 1;
+    if (target.trim() && pickerTarget.kind === 'code-finder') {
+      const { index } = pickerTarget;
       const normalized = modelTarget(target.trim(), settings.harness);
       if (councilMembers(settings).some((member, i) => i !== index && member === normalized)) {
         setScreen('summary');
@@ -288,7 +275,7 @@ export function useSetup() {
     }
     setSaved(false);
     setSettings((settings) =>
-      chooseStepModel(settings, editingStep, target, configuration.defaultModel),
+      chooseStepModel(settings, pickerTarget.id, target, configuration.defaultModel),
     );
     setScreen('summary');
     setNotice('Model changed in the draft. Save settings to apply it.');
@@ -299,7 +286,7 @@ export function useSetup() {
     setScreen('councilItem');
   };
   const startAddCouncilMember = () => {
-    setEditingStep('council-add');
+    setPickerTarget({ kind: 'add-council-member' });
     setLastMenuId('council');
     setPickerHarness(isHarness(settings.harness) ? settings.harness : 'claude');
     setScreen('picker');
@@ -307,7 +294,7 @@ export function useSetup() {
   const startReplaceCouncilMember = (index: number) => {
     const member = councilMembers(settings)[index] ?? '';
     const harness = member.split(':')[0];
-    setEditingStep(`council-${index}`);
+    setPickerTarget({ kind: 'replace-council-member', index });
     setCouncilIndex(index);
     setLastMenuId('council');
     setPickerHarness(
@@ -423,7 +410,7 @@ export function useSetup() {
     setBusyOperation(undefined);
     setBusyElapsed(0);
   };
-  const discover = async (step = editingStep) => {
+  const discover = async (step: boolean) => {
     const harness = step ? pickerHarness : settings.harness;
     const { controller, result } = catalogs.discover(harness);
     begin({ kind: 'discover', harness }, controller);
@@ -455,7 +442,7 @@ export function useSetup() {
       args = saveArguments(
         {
           ...settings,
-          stepEfforts: changedEfforts(settings, savedSettings),
+          stepEfforts: settingsPatch(savedSettings, settings).stepEfforts,
           maxParallel: parallelChanged || parallelInvalid ? settings.maxParallel : undefined,
           model:
             settings.harness === 'claude' && !settings.model
@@ -474,8 +461,16 @@ export function useSetup() {
     setNotice(
       probe ? 'Testing models before writing .env…' : 'Validating and writing settings to .env…',
     );
-    const result = await capture('bin/setup-model.sh', args, controller.signal);
-    end();
+    let result: Awaited<ReturnType<typeof capture>>;
+    try {
+      result = await capture('bin/setup-model.sh', args, controller.signal);
+    } catch (error) {
+      setNotice(clean((error as Error).message) || 'Could not start setup. Your draft is kept.');
+      setScreen('summary');
+      return;
+    } finally {
+      end();
+    }
     if (controller.signal.aborted) {
       setNotice('Save cancelled. Your draft is still kept.');
       setScreen('summary');
@@ -536,7 +531,7 @@ export function useSetup() {
     selectMaxParallel,
     update,
     steps,
-    editingStep,
+    pickerTarget,
     councilIndex,
     lastMenuId,
     setLastMenuId,
@@ -559,15 +554,15 @@ export function useSetup() {
     submitStepModel: (model: string) => chooseModel(model ? modelTarget(model, pickerHarness) : ''),
     selectCatalogModel: (model: string) => update('model', model),
     editDefault: () => {
-      setEditingStep('');
+      setPickerTarget(undefined);
       setLastMenuId('model');
       setScreen('model');
     },
-    discover,
+    discover: () => discover(pickerTarget !== undefined),
     discoverDefault: () => {
-      setEditingStep('');
+      setPickerTarget(undefined);
       setLastMenuId('discover-default');
-      return discover('');
+      return discover(false);
     },
     save,
     editMore: () => {

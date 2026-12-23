@@ -29,6 +29,12 @@ export const defaultSettings: Settings = {
 
 export const codeFinderModelLimit = 2;
 
+export function codeFinderIndex(id: string): number | undefined {
+  if (id === 'code') return 0;
+  const match = /^code-(\d+)$/.exec(id);
+  return match ? Number(match[1]) - 1 : undefined;
+}
+
 const preparationPhases = [
   ['preflight', 'Check access'],
   ['metadata', 'Read PR'],
@@ -241,7 +247,7 @@ export function workflowModelSettings(settings: Settings, defaultModel = '') {
     { section: 'Security review · Finder → Verifier', ids: ['security', 'verifier-security'] },
   ];
   const originFor = (id: string): StepOrigin => {
-    if (id === 'code' || /^code-\d+$/.test(id)) return settings.council ? 'council' : 'default';
+    if (codeFinderIndex(id) !== undefined) return settings.council ? 'council' : 'default';
     return settings.steps?.[id as ModelStep] ? 'custom' : 'default';
   };
   return [
@@ -377,10 +383,10 @@ export function cycleStepModel(
   discovered: readonly string[] = [],
 ): { settings: Settings; changed: boolean } {
   const ring = cycleModelRing(saved, current, defaultModel, discovered);
-  const isCouncil = id === 'code' || /^code-\d+$/.test(id);
+  const index = codeFinderIndex(id);
   const step = workflowModelSettings(current, defaultModel).find((entry) => entry.id === id);
   if (!step?.editable) return { settings: current, changed: false };
-  if (isCouncil) {
+  if (index !== undefined) {
     const members = councilMembers(current);
     if (id === 'code' && members.length <= 1) {
       const fallback = modelTarget(workflowModelName(current, defaultModel), current.harness);
@@ -394,7 +400,6 @@ export function cycleStepModel(
         changed: true,
       };
     }
-    const index = id === 'code' ? 0 : Number(id.slice(5)) - 1;
     const otherMembers = new Set(members.filter((_, i) => i !== index));
     const available = ring.filter((model) => !otherMembers.has(model));
     if (available.length < 2) return { settings: current, changed: false };
@@ -421,9 +426,9 @@ export function chooseStepModel(
   target: string,
   defaultModel = '',
 ): Settings {
-  if (id === 'code' || /^code-\d+$/.test(id)) {
+  const index = codeFinderIndex(id);
+  if (index !== undefined) {
     const members = codeModels(settings, defaultModel);
-    const index = id === 'code' ? 0 : Number(id.slice(5)) - 1;
     if (!settings.council && !target) return settings;
     if (!target) members.splice(index, 1);
     else members[index] = target;

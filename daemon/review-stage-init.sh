@@ -5,6 +5,8 @@ KEEP_SCRATCH=0
 DRY_RUN=0
 LAST_SHA=""
 AT_SHA=""
+REPLAY_BASE=""
+REPLAY_SNAPSHOT=""
 APP_ID=""
 WORKFLOW_MODE=""
 WORKFLOW_HEAD=""
@@ -43,7 +45,6 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --at-sha)
-      # Pin code, not the live PR description, which can bias recall measurement.
       # Force dry-run: old commit findings can mis-anchor on the live PR.
       if [[ $# -lt 2 ]]; then
         log_err "--at-sha requires a value"
@@ -57,6 +58,22 @@ while [[ $# -gt 0 ]]; do
       AT_SHA="$2"
       DRY_RUN=1
       KEEP_SCRATCH=1
+      shift 2
+      ;;
+    --base-sha)
+      if [[ ! "${2:-}" =~ $full_sha ]]; then
+        log_err "--base-sha requires the full historical diff base SHA"
+        exit 1
+      fi
+      REPLAY_BASE="$2"
+      shift 2
+      ;;
+    --replay-snapshot)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        log_err "--replay-snapshot requires a local JSON file"
+        exit 1
+      fi
+      REPLAY_SNAPSHOT="$2"
       shift 2
       ;;
     --dry-run)
@@ -91,9 +108,24 @@ if [[ $# -ne 1 ]]; then
     printf -v extra_args ' %q' "${@:2}"
     log_err "$(($# - 1)) extra argument(s) after the PR URL:$extra_args"
   fi
-  log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--at-sha <sha>] [--last-sha <sha>] <pr-url>"
+  log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--last-sha <sha>] <pr-url>"
+  log_err "       review-pr.sh [--workflow-test] --at-sha <sha> (--base-sha <sha> | --replay-snapshot <file>) <pr-url>"
   log_err "       review-pr.sh (--workflow-test | --workflow-live <head-sha>) <pr-url>"
   printf 'Example: bash daemon/review-pr.sh https://github.com/taewanu/pr-review-agent/pull/374\n' >&2
+  exit 1
+fi
+
+if [[ -n "$AT_SHA" ]]; then
+  if [[ -n "$LAST_SHA" || "${PR_REVIEW_FROM_POLL:-0}" == 1 ]]; then
+    log_err "--at-sha does not accept incremental or polling reviews"
+    exit 1
+  fi
+  if [[ (-z "$REPLAY_BASE" && -z "$REPLAY_SNAPSHOT") || (-n "$REPLAY_BASE" && -n "$REPLAY_SNAPSHOT") ]]; then
+    log_err "--at-sha requires exactly one of --base-sha or --replay-snapshot"
+    exit 1
+  fi
+elif [[ -n "$REPLAY_BASE" || -n "$REPLAY_SNAPSHOT" ]]; then
+  log_err "--base-sha and --replay-snapshot require --at-sha"
   exit 1
 fi
 
@@ -132,17 +164,16 @@ fi
 
 PR_URL="$1"
 
-if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-  log_err "invalid PR URL: $PR_URL"
-  exit 1
-fi
-BASE_OWNER="${BASH_REMATCH[1]}"
-BASE_REPO="${BASH_REMATCH[2]}"
-PR_NUMBER="${BASH_REMATCH[3]}"
+parse_pr_url "$PR_URL" || exit 1
+BASE_OWNER="$PRA_PR_OWNER"
+BASE_REPO="$PRA_PR_REPO"
+PR_NUMBER="$PRA_PR_NUMBER"
 _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
 _LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"
 trap 'ui_event review-end --code "$?"' EXIT
+REVIEW_START_MS="$(_now_ms)"
+stage_timer_start preflight
 ui_event phase-start --name preflight --message "Checking review CLI and GitHub App access"
 
 ask_to_setup_review_model() {
@@ -243,6 +274,32 @@ log_total_review_cost() {
   if [[ -n "$total_cost" ]]; then
     log_info "total review cost: \$${total_cost}"
   fi
+  if [[ -n "${REVIEW_START_MS:-}" ]]; then
+    local now_ms total_wall_ms
+    now_ms="$(_now_ms)"
+    total_wall_ms=$((now_ms - REVIEW_START_MS))
+    ((total_wall_ms >= 0)) || total_wall_ms=0
+    stage_timer_record review_total "$total_wall_ms"
+    REVIEW_START_MS=""
+  fi
+  local attribution_summary="" timing_ledger_args=()
+  if [[ -n "${PR_URL:-}" ]]; then
+    mkdir -p "$(_state_dir)" 2>/dev/null || true
+    timing_ledger_args=(
+      --timing-ledger "$(_state_dir)/timing-observations.jsonl"
+      --pr "$PR_URL"
+      --sha "${HEAD_OID:-}"
+    )
+    [[ "${DRY_RUN:-0}" -ne 1 ]] || timing_ledger_args+=(--dry-run)
+  fi
+  if attribution_summary="$(python3 "$SCRIPT_DIR/cost_attribution.py" summarize \
+    ${TIMINGS_FILE:+--timings "$TIMINGS_FILE"} \
+    "${timing_ledger_args[@]}" \
+    --json-out "$SCRATCH/.pr-review-cost-attribution.json" \
+    --summary-line "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} ${INTENT_DIR:+"$INTENT_DIR"} 2>/dev/null)" &&
+    [[ -n "$attribution_summary" && (-n "${WORKFLOW_MODE:-}" || "${DRY_RUN:-0}" -eq 1) ]]; then
+    log_info "$attribution_summary"
+  fi
   # Exclude dry-run attempts so eval repetitions don't skew production routing metrics.
   if [[ -n "${ROUTE_VERDICT:-}" && $DRY_RUN -eq 0 ]]; then
     record_route_observation "$PR_URL" "$HEAD_OID" "$ROUTE_VERDICT" "$total_cost"
@@ -319,16 +376,14 @@ on_exit() {
 
 # Parse the `file_level_failed=<n>` count; a missing count means none failed.
 extract_file_level_failed() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^file_level_failed=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field file_level_failed "$1")"
   [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n" || printf '0'
 }
 
 extract_truncated_count() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^truncated_count=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field truncated_count "$1")"
   [[ -n "$n" ]] && printf '%s' "$n" || printf '0'
 }
 
@@ -386,16 +441,9 @@ resolution() {
         printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
       } >"$judge_prompt"
       rc=0
-      (
-        slot="$(acquire_claude_slot judge-fix)"
-        cd "$SCRATCH"
-        inner_rc=0
-        run_agent read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
-          judge-fix review-agent-fix-check ||
-          inner_rc=$?
-        release_claude_slot "$slot"
-        exit "$inner_rc"
-      ) || rc=$?
+      (run_agent_in_slot "$SCRATCH" judge-fix \
+        read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
+        judge-fix review-agent-fix-check) || rc=$?
       if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"

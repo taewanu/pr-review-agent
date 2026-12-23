@@ -57,8 +57,8 @@ flush_idle_line() {
 log_step "loading config"
 if ! CONFIG="$(python3 "$SCRIPT_DIR/load_config.py" "$REPO_ROOT" 2>"$CONFIG_ERR")"; then
   cat "$CONFIG_ERR" >&2
-  category="$(grep -m1 '^category=' "$CONFIG_ERR" | cut -d= -f2 || true)"
-  log_failure "${category:-$FAIL_UNKNOWN}" "" "" "config load failed"
+  category="$(extract_category "$CONFIG_ERR")"
+  log_failure "$category" "" "" "config load failed"
   exit 1
 fi
 

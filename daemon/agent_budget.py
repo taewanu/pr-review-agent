@@ -15,7 +15,8 @@ from threading import Thread
 from typing import Any
 
 from apply_edits import EditDecision, EditorPayload
-from extract_json import FENCE_RE, ExtractError, parse_payload
+from extract_json import ExtractError, parse_payload
+from json_fence import json_fence_bodies
 from pydantic import ValidationError
 from verifier_prompt import CANDIDATE_HEADING
 
@@ -79,7 +80,7 @@ class Transcript:
         return [
             checkpoint
             for message in [*self.messages, *self.agy_responses.values()]
-            for checkpoint in FENCE_RE.findall(message)
+            for checkpoint in json_fence_bodies(message)
         ]
 
 

@@ -1,9 +1,19 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+stage_timer_start publish
 if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
   current_meta="$(derive_pr_metadata "$PR_URL")" || exit 1
   check_workflow_head "$(jq -r '.headRefOid' <<<"$current_meta")"
+fi
+
+if [[ -n "${REPLAY_MODE:-}" ]]; then
+  jq --arg mode "$REPLAY_MODE" --arg repo "$BASE_OWNER/$BASE_REPO" --argjson pr "$PR_NUMBER" \
+    --arg head "$HEAD_OID" --arg base "$BASE_OID" '
+    {mode:$mode, repo:$repo, pr:$pr, head_sha:$head, base_sha:$base,
+      source:(.source // "operator-pinned Git trees"),
+      omitted:(if $mode == "code-only" then ["title","body","commits","linked_issues"] else [] end)}
+  ' <<<"$review_meta" >"$SCRATCH/.pr-review-replay.json"
 fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -137,6 +147,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   CHECK_RUN_CONCLUDED=1
 fi
 
+stage_timer_end publish
 ui_event phase-end --name publish --code 0
 log_total_review_cost
 log_step "done"

@@ -5,8 +5,12 @@ import argparse
 import json
 import os
 import stat
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cost_attribution import nonneg_int, sanitize_inputs, sanitize_turns  # noqa: E402
 
 
 def append_observation(
@@ -64,6 +68,15 @@ def append_observation(
             for key in ("read", "search", "shell", "other", "repeat", "reread", "context")
             if type(value := tools.get(key)) is int and 0 <= value <= observation["tool_calls"]
         }
+    elapsed_ms = nonneg_int(raw.get("elapsed_ms"))
+    if elapsed_ms is not None:
+        observation["elapsed_ms"] = elapsed_ms
+    turns = sanitize_turns(raw.get("turns"))
+    if turns:
+        observation["turns"] = turns
+    inputs = sanitize_inputs(raw.get("inputs"))
+    if inputs:
+        observation["inputs"] = inputs
     data = (json.dumps(observation, separators=(",", ":"), sort_keys=True) + "\n").encode()
     if ledger.exists() and not ledger.is_file():
         return

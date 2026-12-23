@@ -369,13 +369,22 @@ def test_codex_finder_cap_is_scoped_by_cli_and_can_be_disabled(base, limit):
         },
     )
     assert result.returncode == 0, result.stderr
+    usage = Path(f"{raw}.usage.json")
     if limit == "0":
         assert raw.read_text() == RESULT
         assert Path(f"{raw}.tokens").read_text() == "107"
+        attribution = json.loads(usage.read_text())
+        assert attribution["role"] == "phase"
+        assert attribution["harness"] == "codex"
+        assert attribution["inputs"]["prompt_bytes"] == len(PROMPT.encode())
+        assert (
+            attribution["inputs"]["instructions_bytes"] == Path(f"{raw}.system.md").stat().st_size
+        )
     else:
         assert "Checkpoint" in raw.read_text()
         assert "code-finder reached its tool budget" in raw.read_text()
         assert not Path(f"{raw}.tokens").exists()
+        assert not usage.exists()
 
 
 def test_codex_verifier_cap_preserves_decisions_and_drops_unreviewed_candidates(base):
@@ -545,7 +554,22 @@ def test_formatter_writes_structured_usage(base):
         text=True,
         check=True,
     )
-    assert json.loads(usage.read_text()) == {
+    data = json.loads(usage.read_text())
+    assert isinstance(data.pop("elapsed_ms"), int)
+    turns = data.pop("turns")
+    assert len(turns) == 1
+    assert isinstance(turns[0].pop("elapsed_ms"), int)
+    assert turns == [
+        {
+            "turn": 1,
+            "tool_calls": 3,
+            "input_tokens": 100,
+            "output_tokens": 7,
+            "cache_read_input_tokens": 40,
+            "cache_write_input_tokens": 5,
+        }
+    ]
+    assert data == {
         "tool_calls": 3,
         "tools": {"shell": 2, "other": 1, "repeat": 1},
         "usage": [

@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "daemon"))
 from agent_budget import Transcript, fenced, finder_checkpoint, verifier_checkpoint  # noqa: E402
 from apply_edits import _parse_edits, apply_edits  # noqa: E402
-from extract_json import FENCE_RE, parse_payload  # noqa: E402
+from extract_json import parse_payload  # noqa: E402
 from verifier_prompt import build_prompt  # noqa: E402
 
 
@@ -49,7 +49,12 @@ def test_finder_salvage_uses_last_valid_checkpoint_and_never_invents_findings():
         "body": "The lookup skips empty strings.",
     }
     good = json.dumps({"summary": "Impact", "comments": [finding]})
-    recovered = finder_checkpoint([good, '{"summary":42}', "invalid"], "Budget reached.")
+    transcript = Transcript("codex")
+    checkpoints = [good, '{"summary":42}', "invalid"]
+    text = "\n".join(f"```json\n{body}\n```" for body in checkpoints)
+    transcript.observe({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+    assert transcript.checkpoints() == checkpoints
+    recovered = finder_checkpoint(transcript.checkpoints(), "Budget reached.")
     assert recovered is not None
     payload = parse_payload(recovered, validate_style=False)
     assert [comment.body for comment in payload.comments] == [finding["body"]]
@@ -72,7 +77,12 @@ def test_capped_verifier_only_preserves_checked_indices_and_never_uses_tail_data
         {"summary": "", "decisions": [{"index": 1, "action": "drop"}]},
         {"summary": "", "decisions": [{"index": 42, "action": "keep"}]},
     )
-    checkpoints = [FENCE_RE.findall(fenced(event))[0] for event in events]
+    transcript = Transcript("codex")
+    for event in events:
+        transcript.observe(
+            {"type": "item.completed", "item": {"type": "agent_message", "text": fenced(event)}}
+        )
+    checkpoints = transcript.checkpoints()
     edits = _parse_edits(verifier_checkpoint(checkpoints, prompt, "Budget reached."))
     assert [(decision.index, decision.action) for decision in edits.decisions] == [
         (0, "keep"),

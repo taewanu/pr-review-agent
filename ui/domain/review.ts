@@ -128,6 +128,24 @@ export function parseEvent(line: string): ProgressEvent | undefined {
   }
 }
 
+const reviewHistoryLimit = 9;
+const isCompleted = (review: Review) => review.status !== 'running' && review.status !== 'skipped';
+const isSavedResult = (review: Review) => review.status === 'skipped';
+
+function retainHistory(
+  reviews: Review[],
+  inHistory: (review: Review) => boolean,
+  limit: number,
+): Review[] {
+  const retained = new Set(
+    reviews
+      .filter(inHistory)
+      .sort((a, b) => (a.ended ?? a.started) - (b.ended ?? b.started))
+      .slice(-limit),
+  );
+  return reviews.filter((review) => !inHistory(review) || retained.has(review));
+}
+
 export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardState {
   const skippedResult =
     e.event === 'dry-run-results' && e.name === 'skipped' && e.message
@@ -164,10 +182,14 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
     const history = next.reviews.filter(
       (r) => r.id !== reviewId && !(r.status === 'skipped' && r.label === label),
     );
-    const sameHistory = (r: Review) =>
-      skippedResult ? r.status === 'skipped' : r.status !== 'running' && r.status !== 'skipped';
-    const retained = history.filter(sameHistory).slice(-8);
-    next.reviews = [...history.filter((r) => !sameHistory(r) || retained.includes(r)), review];
+    next.reviews = [
+      ...retainHistory(
+        history,
+        skippedResult ? isSavedResult : isCompleted,
+        reviewHistoryLimit - 1,
+      ),
+      review,
+    ];
   }
   if (e.event === 'route') review.route = e.route;
   if (e.event === 'context') review.contextOutcome = e.name as ContextOutcome;
@@ -190,6 +212,7 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
         phase.status = e.code === 0 ? 'interrupted' : 'failed';
         phase.ended = e.time;
       }
+    next.reviews = retainHistory(next.reviews, isCompleted, reviewHistoryLimit);
   }
   if (e.event === 'phase-start' || e.event === 'phase-end') {
     if (review.status !== 'running') return next;
@@ -244,26 +267,32 @@ export function reduceEvent(state: DashboardState, e: ProgressEvent): DashboardS
 export function interruptReviews(state: DashboardState, time: number): DashboardState {
   return {
     ...state,
-    reviews: state.reviews.map((review) =>
-      review.status !== 'running'
-        ? review
-        : {
-            ...review,
-            status: 'interrupted',
-            ended: time,
-            agents: review.agents.map((agent) =>
-              agent.status !== 'running'
-                ? agent
-                : {
-                    ...agent,
-                    status: 'interrupted',
-                    ended: time,
-                  },
-            ),
-            phases: (review.phases ?? []).map((phase) =>
-              phase.status !== 'running' ? phase : { ...phase, status: 'interrupted', ended: time },
-            ),
-          },
+    reviews: retainHistory(
+      state.reviews.map((review) =>
+        review.status !== 'running'
+          ? review
+          : {
+              ...review,
+              status: 'interrupted',
+              ended: time,
+              agents: review.agents.map((agent) =>
+                agent.status !== 'running'
+                  ? agent
+                  : {
+                      ...agent,
+                      status: 'interrupted',
+                      ended: time,
+                    },
+              ),
+              phases: (review.phases ?? []).map((phase) =>
+                phase.status !== 'running'
+                  ? phase
+                  : { ...phase, status: 'interrupted', ended: time },
+              ),
+            },
+      ),
+      isCompleted,
+      reviewHistoryLimit,
     ),
   };
 }

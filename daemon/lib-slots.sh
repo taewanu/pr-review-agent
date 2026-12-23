@@ -26,10 +26,7 @@ except FileNotFoundError:
 _try_claim_slot() {
   local slot="$1" token="${2:-}" path stale holder="" created="" prior="" now
   path="$(_slot_path "$slot")"
-  if (
-    set -o noclobber
-    printf '%s %s %s\n' "$$" "$(date +%s)" "$token" >"$path"
-  ) 2>/dev/null; then
+  if _write_file_noclobber "$path" "$$ $(date +%s) $token"; then
     printf '%s\n' "$path"
     return 0
   fi
@@ -39,10 +36,7 @@ _try_claim_slot() {
   if { [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; } ||
     { [[ -n "$created" ]] && ((now - created > stale)); }; then
     _remove_owned_slot "$path" "$holder" "$prior" || return 1
-    if (
-      set -o noclobber
-      printf '%s %s %s\n' "$$" "$(date +%s)" "$token" >"$path"
-    ) 2>/dev/null; then
+    if _write_file_noclobber "$path" "$$ $(date +%s) $token"; then
       printf '%s\n' "$path"
       return 0
     fi

@@ -28,6 +28,8 @@ export type Settings = {
   stepEfforts?: Partial<Record<EffortStep, string>>;
   steps?: Partial<Record<ModelStep, string>>;
 };
+export type SettingsPatch = Partial<Settings>;
+export type SetupDraft = { baseHarness?: string; patch: SettingsPatch };
 export const settingKeys = {
   harness: 'REVIEW_HARNESS',
   model: 'REVIEW_MODEL',
@@ -116,6 +118,60 @@ export function isSettingsRecord(value: unknown): value is Settings {
     const field = record[key];
     return typeof field === 'string' && field.length <= 2000;
   });
+}
+
+export function isSettingsPatch(value: unknown): value is SettingsPatch {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).every(
+      (key) =>
+        Object.hasOwn(settingKeys, key) ||
+        key === 'maxParallel' ||
+        key === 'steps' ||
+        key === 'stepEfforts',
+    ) &&
+    isSettingsRecord({ harness: '', model: '', effort: '', council: '', ...value })
+  );
+}
+
+export function mergeSettings(saved: Settings, { baseHarness, patch }: SetupDraft): Settings {
+  const { model, effort, ...otherSettings } = patch;
+  const sameHarness = patch.harness !== undefined || baseHarness === saved.harness;
+  return {
+    ...saved,
+    ...otherSettings,
+    model: (sameHarness ? model : undefined) ?? saved.model,
+    effort: (sameHarness ? effort : undefined) ?? saved.effort,
+    steps: patch.steps ? { ...saved.steps, ...patch.steps } : saved.steps,
+    stepEfforts: patch.stepEfforts
+      ? { ...saved.stepEfforts, ...patch.stepEfforts }
+      : saved.stepEfforts,
+  };
+}
+
+export function settingsPatch(saved: Settings, draft: Settings): SettingsPatch {
+  const patch: SettingsPatch = {};
+  for (const key of fields) {
+    if (draft[key] !== saved[key]) patch[key] = draft[key];
+  }
+  if (patch.harness !== undefined) patch.model = draft.model;
+  if (normalizedMaxParallel(saved) !== normalizedMaxParallel(draft))
+    patch.maxParallel = draft.maxParallel ?? '';
+  const steps = Object.fromEntries(
+    Object.entries(draft.steps ?? {}).filter(
+      ([key, value]) => value !== (saved.steps?.[key as ModelStep] ?? ''),
+    ),
+  );
+  if (Object.keys(steps).length) patch.steps = steps;
+  const stepEfforts = Object.fromEntries(
+    Object.entries(draft.stepEfforts ?? {}).filter(
+      ([key, value]) => value !== (saved.stepEfforts?.[key as EffortStep] ?? ''),
+    ),
+  );
+  if (Object.keys(stepEfforts).length) patch.stepEfforts = stepEfforts;
+  return patch;
 }
 
 export function saveArguments(settings: Settings, probe: boolean): string[] {

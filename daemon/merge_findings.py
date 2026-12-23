@@ -167,10 +167,9 @@ def merge(
 ) -> ReviewPayload:
     """Parse each Finder payload, stamp its Finder label, union, gate, truncate.
 
-    Deduplication is handled downstream by the Verifier (#353), which keeps one
-    per duplicate within a Finder type and judges different Finder types
-    separately. Each finding carries its Finder label so that boundary is
-    explicit.
+    Keep duplicates for independent Verifier batches (#353). The Verifier
+    handles duplicates within its own Finder type; apply_edits consolidates
+    proven cross-role duplicates after those decisions pass the gates.
 
     Each payload is parsed independently; a Finder that fails to parse is logged
     to stderr with its label and category. At least one valid payload is

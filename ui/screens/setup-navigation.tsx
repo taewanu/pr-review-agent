@@ -13,9 +13,12 @@ export function SetupNavigation({
   diagram?: boolean;
   canDiagram?: boolean;
 }) {
-  const { screen, busy, setScreen, cancel, editingStep, steps } = setup;
-  const isCouncilPicker = editingStep.startsWith('council-');
-  const hasPickerTarget = isCouncilPicker || steps.some((step) => step.id === editingStep);
+  const { screen, busy, setScreen, cancel, pickerTarget, steps } = setup;
+  const isCouncilPicker =
+    pickerTarget?.kind === 'add-council-member' || pickerTarget?.kind === 'replace-council-member';
+  const hasPickerTarget =
+    pickerTarget &&
+    ('id' in pickerTarget ? steps.some((step) => step.id === pickerTarget.id) : true);
   const isTextInput = screen === 'model' || screen === 'stepModel' || screen === 'parallelCustom';
   const backScreen =
     ['stepHarness', 'stepModel', 'models'].includes(screen) && hasPickerTarget

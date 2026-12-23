@@ -267,6 +267,41 @@ These run one step without the loop. `<pr-url>` is a full `https://github.com/<o
 
 When there are findings, `dryrun_payload=` and `dryrun_preview=` both point to `.pr-review-payload.json`, the rendered review body and inline comments. Live runs send that file to GitHub. File-level findings appear in the dry-run body instead of being posted separately. Use `dryrun_findings=` for the verified findings before placement, including on zero-finding runs.
 
+### Replay a historical revision
+
+`--at-sha` always keeps scratch and posts nothing. Supply the complete historical
+head SHA and exactly one of the following. Do not use a moving branch as the base.
+
+- **Code-only:** `bash daemon/review-pr.sh --at-sha "$HEAD" --base-sha "$BASE" "$PR_URL"`.
+  Use the historical PR diff base (normally its merge-base commit). This compares
+  the two pinned Git trees, loads base `REVIEW.md` and head conventions from them,
+  and omits PR title, description, commit messages and linked issues. Intent is
+  skipped. The daemon does not read the live PR to choose any replay input.
+- **Frozen Intent:** `bash daemon/review-pr.sh --at-sha "$HEAD" --replay-snapshot snapshot.json "$PR_URL"`.
+  Supply a trusted local archive of the PR text and linked issue text as of that
+  head. Do not reconstruct it from today's PR or put expected findings in it.
+  Version 1 snapshots are JSON objects with these fields:
+
+  | Field | Value |
+  |---|---|
+  | `version` | `1` |
+  | `repo`, `pr`, `head_sha` | Base repository (`owner/repo`), numeric PR number and full historical head SHA; must match the command |
+  | `base_sha` | Full historical diff base SHA; must be an ancestor of the head |
+  | `source` | Non-empty label identifying the archived evidence |
+  | `title`, `body` | Archived PR text (use empty strings for empty fields) |
+  | `linked_issues` | Archived issue objects with `repo`, numeric `number`, `title` and `body` (use `[]` for no issues) |
+
+  The daemon reads commit messages from the pinned Git range, not the current
+  PR commit list, and never fetches linked issues for replay. The snapshot binds
+  inputs to the requested PR and commits; it cannot authenticate the archive's
+  capture time. Invalid snapshots, unavailable Git objects or missing history
+  stop the replay instead of falling back to live data.
+
+You can prefix either invocation with the `--workflow-test` flag after the script
+name. The kept checkout records the mode, commit IDs, provenance and omissions
+in `.pr-review-replay.json`. Code-only results are not full-review or Intent
+recall measurements. Both modes still use model quota in a configured checkout.
+
 ### Test the complete workflow on one PR
 
 Run `bash daemon/review-pr.sh --workflow-test "$PR_URL"` from a configured checkout on macOS. Use the canonical GitHub PR URL without a trailing slash or query. This reads GitHub and uses model quota. It keeps the checkout and posts nothing. For a local test with simulated GitHub and model responses, run `python3 -m pytest -q tests/test_integrated_review.py`.
