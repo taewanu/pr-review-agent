@@ -303,6 +303,20 @@ test('parallel review completions and shutdown bound history without evicting ac
   assert.deepEqual(interruptReviews(emptyState(), 9), emptyState());
 });
 
+test('a slow review finishing after nine newer attempts stays in completed history', () => {
+  const slow = 'slow/repo#1';
+  let state = reduceEvent(emptyState(), event({ review: slow, event: 'review-start' }));
+  for (let i = 0; i < 9; i++) {
+    const review = `fast/repo#${i + 1}`;
+    state = reduceEvent(state, event({ review, event: 'review-start', time: 2 + i }));
+    state = reduceEvent(state, event({ review, event: 'review-end', time: 3 + i, code: 0 }));
+  }
+  state = reduceEvent(state, event({ review: slow, event: 'review-end', time: 12, code: 1 }));
+  assert.equal(state.reviews.length, 9);
+  assert.equal(state.reviews.find((review) => review.label === slow)?.status, 'failed');
+  assert.ok(!state.reviews.some((review) => review.label === 'fast/repo#1'));
+});
+
 test('demo finishes through the real state reducer and terminal controls are stripped', () => {
   const state = demoEvents(1).reduce(reduceEvent, emptyState());
   assert.equal(state.reviews[0].status, 'done');

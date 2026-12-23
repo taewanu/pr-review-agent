@@ -137,7 +137,12 @@ function retainHistory(
   inHistory: (review: Review) => boolean,
   limit: number,
 ): Review[] {
-  const retained = new Set(reviews.filter(inHistory).slice(-limit));
+  const retained = new Set(
+    reviews
+      .filter(inHistory)
+      .sort((a, b) => (a.ended ?? a.started) - (b.ended ?? b.started))
+      .slice(-limit),
+  );
   return reviews.filter((review) => !inHistory(review) || retained.has(review));
 }
 
