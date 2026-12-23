@@ -174,7 +174,9 @@ def consolidate(survivors: list[Survivor], diff: Diff | None) -> tuple[list[Surv
             group = [by_index[j] for j in sorted(indices)]
             winner = min(group, key=_rank)
             best_anchor = min(group, key=lambda s: (_SURFACE[anchors[s.index][0]], _rank(s)))
-            finding = winner.finding
+            scores = (s.finding.get("confidence") for s in group)
+            confidence = max((score for score in scores if score is not None), default=None)
+            finding = {**winner.finding, "confidence": confidence}
             if best_anchor is not winner:
                 finding = {
                     **finding,

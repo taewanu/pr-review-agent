@@ -81,7 +81,10 @@ def test_frozen_requirement_and_code_keep_independently_but_publish_one_finding(
             diff_text=DIFF,
         )
         assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout) == {"summary": CODE_SUMMARY, "comments": [CODE]}
+        assert json.loads(result.stdout) == {
+            "summary": CODE_SUMMARY,
+            "comments": [{**CODE, "confidence": 100}],
+        }
 
 
 @pytest.mark.parametrize("source", ["selected", "findings"])
@@ -110,7 +113,10 @@ def test_saved_pr152_candidates_produce_one_comment_and_one_summary_mention(tmp_
     )
     assert result.returncode == 0, result.stderr
     assert "cross-role-consolidate: merged 1 duplicate(s) across 1 group(s)" in result.stderr
-    assert json.loads(result.stdout) == {"summary": code_summary, "comments": [findings[0]]}
+    assert json.loads(result.stdout) == {
+        "summary": code_summary,
+        "comments": [{**findings[0], "confidence": 100}],
+    }
     assert json.loads(diagnostics.read_text()) == {
         "merges": [
             {
@@ -238,6 +244,37 @@ def test_strongest_severity_and_valid_quote_based_anchor_survive_in_any_order(tm
         )
 
 
+@pytest.mark.parametrize(
+    ("code_score", "intent_score", "expected"), [(94, 100, 100), (None, 100, 100), (None, None, 98)]
+)
+def test_strongest_merged_confidence_ranks_at_cap(
+    tmp_path, monkeypatch, code_score, intent_score, expected
+):
+    monkeypatch.setenv("MAX_FINDINGS", "1")
+    code = {**CODE, "confidence": code_score}
+    other = {
+        **CODE,
+        "line": 3,
+        "quote": "rate(0)",
+        "confidence": 98,
+        "body": "Remove the stray call.",
+    }
+    author, edits = _author_and_edits([code, other, {**INTENT, "confidence": intent_score}])
+    intent = tmp_path / "intent.txt"
+    intent.write_text(REQUIREMENT)
+    result = _run_main(
+        tmp_path, author, edits, "--intent", str(intent), "--cap-findings", diff_text=DIFF
+    )
+    assert result.returncode == 0, result.stderr
+    assert "cross-role-consolidate: merged 1 duplicate(s)" in result.stderr
+    assert "truncated_count=1" in result.stderr
+    [winner] = json.loads(result.stdout)["comments"]
+    assert (winner["confidence"], winner["body"]) == (
+        expected,
+        CODE["body"] if expected == 100 else other["body"],
+    )
+
+
 @pytest.mark.parametrize(("path", "surface"), [("rate.py", 1), ("untouched.py", 2)])
 def test_consolidation_preserves_file_or_body_delivery(tmp_path, path, surface):
     code, intent_finding = (
@@ -251,9 +288,9 @@ def test_consolidation_preserves_file_or_body_delivery(tmp_path, path, surface):
     result = _run_main(tmp_path, author, edits, "--intent", str(intent), diff_text=DIFF)
     assert result.returncode == 0, result.stderr
     final = json.loads(result.stdout)
-    assert final["comments"] == [code]
+    assert final["comments"] == [{**code, "confidence": 100}]
     split = anchor_findings.split_findings(final["comments"], anchor_findings.Diff.parse(DIFF))
-    assert split[surface] == [code]
+    assert split[surface] == final["comments"]
     assert sum(map(len, split)) == 1
 
 
@@ -272,7 +309,7 @@ def test_three_batches_keep_security_and_a_partially_absorbed_batch_summary(tmp_
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "summary": "\n\n".join(summaries.values()),
-        "comments": [CODE, security, {**other, "description_only": False}],
+        "comments": [{**CODE, "confidence": 100}, security, {**other, "description_only": False}],
     }
 
 
