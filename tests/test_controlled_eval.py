@@ -146,6 +146,23 @@ def test_critical_miss_fails_even_without_recall_regression(tmp_path):
     assert report["gates"]["risk_overrides_preserved"]["passed"]
 
 
+def test_commit_only_intent_quote_preserves_baseline_recall(tmp_path):
+    case = fixture("pr-review-agent-152")
+    requirement = "Report coverage even when no files changed."
+    case["commit_messages"] = ["fix: coverage reporting\n\n" + requirement]
+    for sample in case["runs"]:
+        sample["finders"]["code"]["findings"] = []
+        sample["finders"]["intent"]["findings"] = ["zero-files"]
+        sample["verifiers"]["intent"] = sample["verifiers"].pop("code")
+        sample["verifiers"]["intent"]["intent_quotes"] = {"zero-files": requirement}
+    result = cli("--fixtures", write_fixture(tmp_path, case), "--json")
+    assert result.returncode == 1, result.stderr
+    report = json.loads(result.stdout)
+    assert report["baseline"]["recall_hits"] == 3
+    assert report["candidate"]["recall_hits"] == 0
+    assert not report["gates"]["no_recall_regression"]["passed"]
+
+
 def test_false_positive_and_duplicate_rate_can_regress(tmp_path):
     case = fixture("sounds-abroad")
     case["pr_title"] = case["pr_body"]

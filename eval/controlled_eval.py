@@ -100,6 +100,7 @@ class Case(FixtureModel):
     diff: str
     pr_title: str = ""
     pr_body: str
+    commit_messages: list[str] = Field(default_factory=list)
     linked_issues: list[dict[str, JsonValue]] = Field(default_factory=list)
     model_risky: bool = False
     expected_risky: bool
@@ -244,7 +245,7 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
         batches.append(apply_edits.EditorPayload(summary="", decisions=decisions))
     with contextlib.redirect_stderr(io.StringIO()):
         intent_text = "\n\n".join(
-            [case.pr_title, case.pr_body]
+            [case.pr_title, case.pr_body, *case.commit_messages]
             + [
                 text
                 for issue in case.linked_issues

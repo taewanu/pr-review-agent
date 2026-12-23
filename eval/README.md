@@ -90,8 +90,12 @@ outputs, token counters, USD amounts, and timings are **scripted replay
 inputs**, not independent live model measurements. To add a case, supply the
 frozen diff, its labels, and uniquely named `runs` with Finder label IDs and
 usage, per-role verifier drops and usage, and fixed overhead. A partially
-filtered verifier batch must supply `selective_usage`. No prompt, credentials,
-or live settings are needed.
+filtered verifier batch must supply `selective_usage`. Bounded Intent keeps
+need a matching verifier `intent_quotes` entry drawn from the frozen PR title,
+body, optional `commit_messages` list, or linked issue title/body. A label's
+changed-path evidence defaults to the new side; use `side: "old"` for removed
+lines or `side: "file"` without a line for metadata changes. No prompt,
+credentials, or live settings are needed.
 
 Each report gives per-case and pooled baseline, candidate, and candidate-minus-
 baseline metrics. Recall counts canonical bugs once per run; a duplicate label
