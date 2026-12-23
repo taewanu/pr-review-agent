@@ -13,6 +13,8 @@ import pytest
 DAEMON = Path(__file__).parents[1] / "daemon"
 PR = "https://github.com/owner/repo/pull/1"
 HEAD = "a" * 40
+FUTURE_MARKERS = ("CURRENT_BODY", "FUTURE_FIX", "LIVE_ISSUE", "LIVE_GUIDANCE")
+FROZEN_CLAIM = "FROZEN_CLAIM: Convert empty tallies to zero."
 
 
 def _preset(tmp_path: Path, flag: str, *, poll: bool = False) -> subprocess.CompletedProcess:
@@ -93,6 +95,9 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
         "stale",
         "moved",
         "late",
+        "pinned",
+        "frozen",
+        "frozen-drift",
         "duplicate-dry",
         "duplicate-live",
         "cap",
@@ -101,8 +106,10 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
 def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
     malformed = case == "malformed"
     duplicate = case.startswith("duplicate-") or case == "cap"
-    live = case in {"live", "duplicate-live"}
+    publish = case in {"live", "duplicate-live"}
     requirement = "Empty rate inputs must produce a defined result."
+    historical = case == "pinned" or case.startswith("frozen")
+    frozen = case.startswith("frozen")
     daemon = tmp_path / "daemon"
     daemon.mkdir()
     for pattern in ("*.sh", "*.py", "*.sb"):
@@ -124,25 +131,86 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=clone, text=True).strip()
 
+    def commit(message):
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            message,
+        )
+
     git("init", "-q")
     git("config", "commit.gpgsign", "false")
-    (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n")
-    if case == "cap":
-        (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n\nrate(-1)\n")
-    (clone / "client.py").write_text("import main\nmain.rate(0)\n")
+    if historical:
+        (clone / "REVIEW.md").write_text("HISTORICAL_GUIDANCE\n")
+        (clone / "client.py").write_text("import main\nmain.coverage_percent(0, 0)\n")
+        git("add", "REVIEW.md", "client.py")
+        commit("historical base")
+        base = git("rev-parse", "HEAD")
+        archived = Path(__file__).with_name("fixtures") / "replay_152_patch.txt"
+        buggy = "\n".join(line[1:] for line in archived.read_text().splitlines()[6:]) + "\n"
+        (clone / "main.py").write_text(buggy)
+        quote = "return reviewed / total * 100"
+        line = 9
+    else:
+        (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n")
+        if case == "cap":
+            (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n\nrate(-1)\n")
+        (clone / "client.py").write_text("import main\nmain.rate(0)\n")
+        quote = "return 1 / n"
+        line = 2
     git("add", "main.py", "client.py")
-    git(
-        "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "add rate"
-    )
+    commit("test: coverage-percent helper for resolution dogfood")
+    pinned = git("rev-parse", "HEAD")
     (tmp_path / "patch").write_text(git("show", "--format=", "HEAD", "--", "main.py") + "\n")
+    if historical:
+        assert (tmp_path / "patch").read_text() == archived.read_text()
+        guarded = buggy.replace(quote, "return 0.0 if total == 0 else reviewed / total * 100")
+        ns = {}
+        exec(buggy, ns)
+        with pytest.raises(ZeroDivisionError):
+            ns["coverage_percent"](0, 0)
+        exec(guarded, ns)
+        assert ns["coverage_percent"](0, 0) == 0.0
+        (clone / "main.py").write_text(guarded)
+        (clone / "REVIEW.md").write_text("LIVE_GUIDANCE\n")
+        git("add", "main.py", "REVIEW.md")
+        commit("FUTURE_FIX: fix: guard empty-PR coverage against ZeroDivisionError")
+        live = git("rev-parse", "HEAD")
+        git("checkout", "-q", "--detach", pinned)
+        (tmp_path / "snapshot.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "repo": "owner/repo",
+                    "pr": 1,
+                    "head_sha": pinned,
+                    "base_sha": base,
+                    "source": "synthetic archived requirement",
+                    "title": "FROZEN_TITLE: Report review coverage",
+                    "body": FROZEN_CLAIM,
+                    "linked_issues": [
+                        {
+                            "repo": "owner/issues",
+                            "number": 42,
+                            "title": "FROZEN_ISSUE",
+                            "body": "Report the percentage.",
+                        }
+                    ],
+                }
+            )
+        )
     finding = {
         "path": "main.py",
-        "line": 2,
+        "line": line,
         "severity": "important",
         "type": "bug",
         "confidence": 100,
         "body": "**Zero input raises.** rate(0) divides by zero.",
-        "quote": "return 1 / n",
+        "quote": quote,
         "verification_gap": "Checked the division.",
     }
     findings = [finding, {"line": "bad"}] if malformed else [finding]
@@ -152,7 +220,7 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
         "changed_path": {
             "path": "main.py",
             "side": "new",
-            "line": 2,
+            "line": line,
             "reason": "Zero reaches the division.",
         },
     }
@@ -209,6 +277,25 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
                 "changed_path": {**decision["changed_path"], "line": 4},
             }
         )
+    if frozen:
+        payloads.update(
+            {
+                "security": {
+                    "comments": [{**finding, "body": "**Security candidate.** Check the divisor."}]
+                },
+                "intent": {
+                    "comments": [
+                        {
+                            **finding,
+                            "type": "intent",
+                            "body": "**Empty tally.** Check the coverage requirement.",
+                        }
+                    ]
+                },
+                "verifier-security": {"decisions": [{"index": 2, "action": "drop"}]},
+                "verifier-intent": {"decisions": [{"index": 1, "action": "drop"}]},
+            }
+        )
     for role, data in payloads.items():
         payload = json.dumps({"summary": "Checked the divisor.", **data})
         (tmp_path / role).write_text("```json\n" + payload + "\n```\n")
@@ -251,6 +338,20 @@ derive_pr_metadata() {
   local head
   head="$(git -C "$HOME/clone" rev-parse HEAD)"
   if [[ "$CASE" == moved && -f "$HOME/calls" ]]; then head=changed; fi
+  if [[ "$CASE" == pinned || "$CASE" == frozen* ]]; then
+    echo metadata >>"$HOME/live-evidence-reads"
+    local current="$LIVE_HEAD" base="$LIVE_HEAD"
+    [[ "$CASE" != frozen-drift ]] || { current="$PINNED_HEAD"; base="$PINNED_BASE"; }
+    jq -cn --arg h "$current" --arg b "$base" --arg case "$CASE" '{
+      headRefOid:$h,headRepositoryOwner:{login:"owner"},headRepository:{name:"repo"},
+      baseRefOid:$b,headRefName:"work",baseRefName:"main",
+      body:("CURRENT_BODY: daemon/coverage.py carries a deliberate zero-guard bug " + $case),
+      closingIssuesReferences:[{number:42,repository:{owner:{login:"owner"},name:"repo"}}],
+      commits:[{
+        oid:$h, messageHeadline:"FUTURE_FIX: fix: guard empty-PR coverage against ZeroDivisionError"
+      }]}'
+    return
+  fi
   jq -cn --arg h "$head" --arg body "$REQUIREMENT" \
     '{headRefOid:$h,headRepositoryOwner:{login:"owner"},headRepository:{name:"repo"},
       baseRefOid:$h,headRefName:"work",baseRefName:"main",body:$body}'
@@ -260,10 +361,25 @@ make_clone_dir() {
   else mkdir -p "$HOME/risk/clone"; echo "$HOME/risk/clone"; fi
 }
 checkout_pr_head() { :; }
+fetch_pr_ref() { git -C "$1" cat-file -e "$2^{commit}"; }
+python3() {
+  if [[ ("$CASE" == pinned || "$CASE" == frozen*) &&
+        "$1" == */route_diff.py && "$2" == route ]]; then
+    tee -a "$HOME/router-inputs" | command python3 "$@"
+  else
+    command python3 "$@"
+  fi
+}
 run_with_app_token() {
   case "$*" in
     *"gh pr diff "*) cat "$HOME/patch" ;;
-    *review_guidance.py*) : ;;
+    *"gh api repos/owner/repo/compare/"*)
+      echo compare >>"$HOME/live-evidence-reads"; cat "$HOME/patch" ;;
+    *"gh issue view "*)
+      echo issues >>"$HOME/live-evidence-reads"
+      jq -cn --arg case "$CASE" '{title:"LIVE_ISSUE",body:("Guard the divisor. " + $case)}' ;;
+    *review_guidance.py*)
+      if [[ "$CASE" == pinned || "$CASE" == frozen* ]]; then shift 4; "$@"; fi ;;
     *"gh api repos/owner/repo/pulls/1 --jq .head.sha")
       if [[ "$CASE" == late ]]; then echo changed; else git -C "$HOME/clone" rev-parse HEAD; fi ;;
     *"--method POST repos/owner/repo/pulls/1/reviews"*)
@@ -297,22 +413,22 @@ tools = ReviewTools(Path(repo), None, head, diff=Path(diff))
 run(Path(state), tools, "code", "file_read", path="client.py", start=1, end=2)
 PYTHON
   fi
-  if [[ "$CASE" == dry && ("$step" == code* || "$step" == verifier-code) ||
-        "$CASE" == duplicate-* || "$CASE" == cap ]]; then
+  if [[ "$CASE" == pinned || "$CASE" == frozen* || "$CASE" == duplicate-* || "$CASE" == cap ||
+        ("$CASE" == dry && ("$step" == code* || "$step" == verifier-code)) ]]; then
     cp "$2" "$HOME/prompt-$step"
   fi
   echo 5 >"$3.tokens"
   echo '{}' >"$3.usage.json"
-  case "$step" in
-    code|verifier-code) cat "$HOME/$step" >"$3" ;;
-    intent|verifier-intent)
-      if [[ -f "$HOME/$step" ]]; then cat "$HOME/$step" >"$3"; else cat "$HOME/empty" >"$3"; fi ;;
-    *) cat "$HOME/empty" >"$3" ;;
-  esac
+  if [[ -f "$HOME/$step" ]]; then cat "$HOME/$step" >"$3"; else cat "$HOME/empty" >"$3"; fi
 }
 """)
     args = ["--workflow-test"]
-    if live or case in {"stale", "moved", "late"}:
+    if historical:
+        args += ["--at-sha", pinned]
+        args += (
+            ["--replay-snapshot", tmp_path / "snapshot.json"] if frozen else ["--base-sha", base]
+        )
+    if publish or case in {"stale", "moved", "late"}:
         args = [
             "--workflow-live",
             HEAD if case == "stale" else git("rev-parse", "HEAD"),
@@ -326,6 +442,9 @@ PYTHON
             "CASE": case,
             "REQUIREMENT": requirement if duplicate else "Handle zero.",
             "MAX_FINDINGS": "2" if case == "cap" else "10",
+            "LIVE_HEAD": live if historical else "",
+            "PINNED_HEAD": pinned,
+            "PINNED_BASE": base if historical else "",
             "PRA_CONTEXT_MAP": "serena" if sandbox else "select",
             "PRA_MCP_PYTHON": "/untrusted/override",
             "SEMGREP_CONFIG": str(tmp_path / "absent.yaml"),
@@ -345,13 +464,49 @@ PYTHON
         else:
             assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
-    if not live:
+    if not publish:
         assert not writes.exists()
     if malformed:
         assert result.returncode != 0 and "schema-invalid" in result.stderr, result.stderr
         assert not (clone / ".pr-review-payload.json").exists()
         return
     assert result.returncode == 0, result.stderr
+    if historical:
+        router_inputs = (tmp_path / "router-inputs").read_text().splitlines()
+        prompts = {path.name: path.read_text() for path in tmp_path.glob("prompt-*")}
+        exposed = [
+            marker
+            for marker in FUTURE_MARKERS
+            if marker in "\n".join([*router_inputs, *prompts.values()])
+        ]
+        assert not exposed, f"pinned replay exposed live evidence: {exposed}"
+        assert not (tmp_path / "live-evidence-reads").exists()
+        assert len(router_inputs) == 2 and router_inputs[0] == router_inputs[1]
+        assert "model_risky=true" in result.stderr
+        assert (clone / ".pr-review-diff.txt").read_text() == archived.read_text()
+        assert json.loads((clone / ".pr-review-guidance.json").read_text()) == {
+            "REVIEW.md": "HISTORICAL_GUIDANCE\n"
+        }
+        report = json.loads((clone / ".pr-review-replay.json").read_text())
+        assert report["base_sha"] == base and report["head_sha"] == pinned
+        if frozen:
+            assert report["mode"] == "frozen-intent"
+            assert report["source"] == "synthetic archived requirement"
+            assert report["omitted"] == []
+            assert "intent=true" in result.stderr
+            assert {"prompt-verifier-code", "prompt-verifier-security"} <= prompts.keys()
+            for text in (FROZEN_CLAIM, "FROZEN_TITLE", "FROZEN_ISSUE", "coverage-percent helper"):
+                assert {role for role, prompt in prompts.items() if text in prompt} == {
+                    "prompt-intent",
+                    "prompt-verifier-intent",
+                }
+        else:
+            assert report["mode"] == "code-only"
+            assert report["omitted"] == ["title", "body", "commits", "linked_issues"]
+            assert "intent=false" in result.stderr
+            assert not (tmp_path / "prompt-intent").exists()
+        assert "dryrun_count=1" in result.stdout
+        return
     expected_calls = {
         "risk-check gemini-4-neon low",
         "code gpt-5.6-luna low",
@@ -378,7 +533,7 @@ PYTHON
         assert "Zero input violates the rate requirement." not in payload["body"]
         assert [c["line"] for c in payload["comments"]] == ([2, 4] if case == "cap" else [2])
         assert "ZeroDivisionError" in payload["comments"][0]["body"]
-        if live:
+        if publish:
             assert json.loads((tmp_path / "posted.json").read_text()) == payload
             assert (tmp_path / "status-body").read_text().count("`main.py:2` · open") == 1
             assert (tmp_path / "check-state").read_text().strip() == "block"
@@ -387,7 +542,7 @@ PYTHON
             assert f"dryrun_count={expected_count}\n" in result.stdout
             diagnostics = json.loads((clone / ".pr-review-consolidation.json").read_text())
             assert len(diagnostics["merges"]) == 1
-    if live:
+    if publish:
         assert writes.read_text().splitlines() == ["status", "check", "review", "edit", "done"]
         assert json.loads((clone / ".pr-review-payload.json").read_text())["commit_id"] == git(
             "rev-parse", "HEAD"
