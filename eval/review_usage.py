@@ -114,7 +114,15 @@ def main() -> None:
             sys.path.insert(0, daemon_dir)
         from cost_attribution import build_report, render_text
 
-        report = build_report(records)
+        timing_records = list(
+            matching_records(state_dir / "timing-observations.jsonl", pr, args.sha)
+        )
+        timings = (
+            timing_records[-1].get("timings")
+            if timing_records and isinstance(timing_records[-1].get("timings"), dict)
+            else None
+        )
+        report = build_report(records, timings=timings)
         if args.as_json:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:

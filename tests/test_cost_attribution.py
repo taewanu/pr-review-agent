@@ -590,3 +590,86 @@ def test_historical_records_without_turns_or_inputs_report_none_and_na():
     text = ca.render_text(report)
     assert "turns=n/a" in text
     assert "bytes=n/a" in text
+
+
+def test_timing_ledger_persists_after_scratch_cleanup_for_review_usage(tmp_path):
+    state_dir = tmp_path / "state"
+    scratch = tmp_path / "scratch"
+    state_dir.mkdir()
+    scratch.mkdir()
+
+    sidecar = scratch / ".pr-review-raw.txt.usage.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "role": "code",
+                "harness": "codex",
+                "model": "gpt-5.6-luna",
+                "elapsed_ms": 2000,
+                "usage": [
+                    {"input_tokens": 5000, "cache_read_input_tokens": 2000, "output_tokens": 100}
+                ],
+            }
+        )
+    )
+    uo.append_observation(
+        state_dir / "usage-observations.jsonl",
+        sidecar,
+        harness="codex",
+        model="gpt-5.6-luna",
+        role="code",
+        pr="https://github.com/owner/repo/pull/99",
+        sha="deadbeef1234567890",
+        dry_run=True,
+    )
+    timings_file = scratch / ".pr-review-timings.jsonl"
+    timings_file.write_text(
+        '{"stage":"preflight","elapsed_ms":300}\n'
+        '{"stage":"intent_prep","elapsed_ms":450}\n'
+        '{"stage":"find","elapsed_ms":2000}\n'
+        '{"stage":"review_total","elapsed_ms":2750}\n'
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "daemon" / "cost_attribution.py"),
+            "summarize",
+            "--timings",
+            str(timings_file),
+            "--timing-ledger",
+            str(state_dir / "timing-observations.jsonl"),
+            "--pr",
+            "https://github.com/owner/repo/pull/99",
+            "--sha",
+            "deadbeef1234567890",
+            "--dry-run",
+            "--summary-line",
+            str(scratch),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    # Simulate scratch cleanup deleting scratch artifacts.
+    timings_file.unlink()
+    sidecar.unlink()
+
+    env = {**os.environ, "PR_REVIEW_STATE_DIR": str(state_dir)}
+    out = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "eval" / "review_usage.py"),
+            "https://github.com/owner/repo/pull/99",
+            "--sha",
+            "deadbeef1234567890",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    report = json.loads(out.stdout)
+    assert report["timings"]["prep_ms"] == 750
+    assert report["timings"]["stages"]["intent_prep"] == 450
+    assert report["timings"]["total_wall_ms"] == 2750

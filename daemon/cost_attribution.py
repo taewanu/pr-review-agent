@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 USAGE_TOKEN_KEYS = (
@@ -647,6 +648,47 @@ def render_text(report: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def append_timing_observation(
+    ledger: Path,
+    timings: dict[str, object] | None,
+    *,
+    pr: str,
+    sha: str,
+    dry_run: bool = False,
+) -> bool:
+    """Append prompt-free stage timing breakdown to the local state ledger."""
+    if not timings or not pr:
+        return False
+    if ledger.exists() and (ledger.is_symlink() or not ledger.is_file()):
+        return False
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "version": 1,
+        "ts": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "pr": pr,
+        "sha": sha,
+        "dry_run": dry_run,
+        "timings": timings,
+    }
+    data = (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
+    flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NONBLOCK
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(ledger, flags, 0o600)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        os.write(fd, data)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -664,6 +706,10 @@ def main() -> int:
     sum_p = sub.add_parser("summarize")
     sum_p.add_argument("directories", nargs="+", type=Path)
     sum_p.add_argument("--timings", type=Path)
+    sum_p.add_argument("--timing-ledger", type=Path)
+    sum_p.add_argument("--pr", default="")
+    sum_p.add_argument("--sha", default="")
+    sum_p.add_argument("--dry-run", action="store_true")
     sum_p.add_argument("--json-out", type=Path)
     sum_p.add_argument("--json", action="store_true", dest="as_json")
     sum_p.add_argument("--summary-line", action="store_true")
@@ -684,6 +730,14 @@ def main() -> int:
 
     records = discover_usage_records(*args.directories)
     timings = load_timings(args.timings)
+    if args.timing_ledger is not None and timings is not None and args.pr:
+        append_timing_observation(
+            args.timing_ledger,
+            timings,
+            pr=args.pr,
+            sha=args.sha,
+            dry_run=args.dry_run,
+        )
     report = build_report(records, timings=timings)
     if args.json_out is not None:
         _write_regular_json(args.json_out, report)

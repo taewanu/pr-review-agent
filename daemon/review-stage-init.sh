@@ -282,9 +282,19 @@ log_total_review_cost() {
     stage_timer_record review_total "$total_wall_ms"
     REVIEW_START_MS=""
   fi
-  local attribution_summary=""
+  local attribution_summary="" timing_ledger_args=()
+  if [[ -n "${PR_URL:-}" ]]; then
+    mkdir -p "$(_state_dir)" 2>/dev/null || true
+    timing_ledger_args=(
+      --timing-ledger "$(_state_dir)/timing-observations.jsonl"
+      --pr "$PR_URL"
+      --sha "${HEAD_OID:-}"
+    )
+    [[ "${DRY_RUN:-0}" -ne 1 ]] || timing_ledger_args+=(--dry-run)
+  fi
   if attribution_summary="$(python3 "$SCRIPT_DIR/cost_attribution.py" summarize \
     ${TIMINGS_FILE:+--timings "$TIMINGS_FILE"} \
+    "${timing_ledger_args[@]}" \
     --json-out "$SCRATCH/.pr-review-cost-attribution.json" \
     --summary-line "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} ${INTENT_DIR:+"$INTENT_DIR"} 2>/dev/null)" &&
     [[ -n "$attribution_summary" && (-n "${WORKFLOW_MODE:-}" || "${DRY_RUN:-0}" -eq 1) ]]; then
