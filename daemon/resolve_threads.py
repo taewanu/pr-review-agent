@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import resolution  # noqa: E402
 import voice  # noqa: E402
 from diff_paths import parse_diff_path  # noqa: E402
+from json_fence import last_json_fence_body  # noqa: E402
 from links import build_blob_link  # noqa: E402
 from resolution import (  # noqa: E402
     append_stamp,
@@ -253,11 +254,11 @@ def parse_verdict(raw: str) -> dict:
     (ADR 0017): any parse failure or missing/invalid field returns fixed=False, so
     a malformed judgment leaves the thread open rather than resolving it.
     """
-    matches = re.findall(r"```json\s*\n(.*?)\n```", raw, re.DOTALL)
-    if not matches:
+    body = last_json_fence_body(raw)
+    if body is None:
         return {"fixed": False, "rationale": "no json fence in fix-check output"}
     try:
-        data = json.loads(matches[-1])
+        data = json.loads(body)
     except json.JSONDecodeError as exc:
         return {"fixed": False, "rationale": f"verdict parse failed: {exc}"}
     fixed = data.get("fixed")
