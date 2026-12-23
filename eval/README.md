@@ -66,6 +66,56 @@ mise exec -- python3 eval/selective_activation.py --mode verification --json
 Exit 0 confirms zero false-negative Intent skips, preserved risk overrides, and zero
 rejected true findings. Exit 1 flags a recall regression or broken risk override.
 
+## Controlled rollout comparison (offline)
+
+`eval/controlled_eval.py` compares legacy Intent activation and full (shadow)
+verification against actionable Intent activation and selective verification.
+Each matched pair shares the exact diff, PR metadata, labels, and frozen Finder
+and verifier observations. The harness runs the daemon's router, reflection,
+verifier batching, edit application, and token accounting locally. It invokes
+no provider, API, checkout, or review submission.
+
+```sh
+mise exec -- python3 eval/controlled_eval.py
+mise exec -- python3 eval/controlled_eval.py --json --out results.json
+mise exec -- python3 eval/controlled_eval.py --filter pr-review-agent-152 --min-repeats 3
+```
+
+The JSONL corpus includes the pinned #152 bug and #210 clean-control diffs,
+the #561 labels with the frozen hunks for the five labeled files, and synthetic
+risky and standard multi-file cases. Historical PR bodies are represented by
+fixed replay text; #561's description is reconstructed from its labels, not
+the final merged PR body. The repeated role
+outputs, token counters, USD amounts, and timings are **scripted replay
+inputs**, not independent live model measurements. To add a case, supply the
+frozen diff, its labels, and uniquely named `runs` with Finder label IDs and
+usage, per-role verifier drops and usage, and fixed overhead. A partially
+filtered verifier batch must supply `selective_usage`. No prompt, credentials,
+or live settings are needed.
+
+Each report gives per-case and pooled baseline, candidate, and candidate-minus-
+baseline metrics. Recall counts canonical bugs once per run; a duplicate label
+can recover the bug but further findings for it count as duplicates. Precision
+counts distinct bugs and valid description corrections; FP rate counts
+overcalls, and duplicate rate counts redundant findings. All three use the
+total surfaced findings as denominator (rates with no denominator are zero).
+JSON includes per-role token usage and missing-cost indicators; USD deltas
+require complete costs in both arms. Wall time is modeled as fixed overhead
+plus the longest Finder and longest verifier call, not the sum of parallel
+roles or the time taken to run this eval.
+
+Exit 0 requires all six gates: no pooled recall regression or candidate
+critical miss, no increase in FP or duplicate rate, at least three matched
+pairs per case, Security Finder and full verification on every risky pair,
+and neither total tokens nor modeled wall time increases. The two resource
+ceilings can be set independently with `--max-token-regression-pct` and
+`--max-wall-regression-pct` (both default to 0). Use `--baseline` and
+`--candidate` to select the two distinct named configurations; swapping them
+reverses the comparison. Exit 1 means a gate failed or inputs were invalid.
+A filtered pass applies only to the chosen cases. Passing the offline gates
+does not establish live model quality, spend, or latency, and does not change
+any defaults.
+
 ## fixtures.jsonl
 
 One JSON object per line. To replay a case after the bug was fixed, pin both the
