@@ -465,3 +465,39 @@ def test_run_agent_in_slot_does_not_acquire_slot_on_bad_workdir(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     assert "rc=1" in result.stdout
     assert list(tmp_path.glob("claude-slot-*.lock")) == []
+
+
+def test_run_agent_in_slot_uses_caller_cwd_for_relative_state_dir(tmp_path: Path):
+    caller_dir = tmp_path / "caller"
+    workdir = tmp_path / "clone"
+    caller_dir.mkdir()
+    workdir.mkdir()
+    seen_lock = tmp_path / "seen_lock"
+    script = f"""
+    set -euo pipefail
+    source {LIB}
+    run_agent() {{
+      ls "{caller_dir}/rel-state"/claude-slot-*.lock >"{seen_lock}"
+      pwd -P
+    }}
+    (run_agent_in_slot "{workdir}" test-role read-only 30 p r phase agent)
+    """
+    env = {
+        **os.environ,
+        "PR_REVIEW_STATE_DIR": "rel-state",
+        "CLAUDE_SLOT_POOL_SIZE": "1",
+        "CLAUDE_SLOT_POLL_SECONDS": "0.05",
+    }
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=caller_dir,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(workdir.resolve())
+    assert seen_lock.read_text().strip().endswith("claude-slot-1.lock")
+    assert list((caller_dir / "rel-state").glob("claude-slot-*.lock")) == []
+    assert not (workdir / "rel-state").exists()

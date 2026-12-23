@@ -654,15 +654,20 @@ run_agent_agy() {
 # Run in a subshell (via `&` or `( ... )`) so `cd`, traps, and `_PRA_SLOT_*`
 # stay scoped to the worker and remain visible to the EXIT trap on teardown.
 run_agent_in_slot() {
-  local workdir="$1" slot_label="$2" rc=0
+  local workdir="$1" slot_label="$2" rc=0 slot_path
   shift 2
+  [[ -d "$workdir" ]] || exit 1
   _PRA_SLOT_HANDLE=""
   _PRA_SLOT_CHILD=""
   trap '[[ -z "${_PRA_SLOT_CHILD:-}" ]] || kill -TERM "$_PRA_SLOT_CHILD" 2>/dev/null || true; release_claude_slot "${_PRA_SLOT_HANDLE:-}"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  cd "$workdir" || exit 1
   _PRA_SLOT_HANDLE="$(acquire_claude_slot "$slot_label")" || exit 1
+  slot_path="${_PRA_SLOT_HANDLE#*:}"
+  if [[ "$slot_path" != /* ]]; then
+    _PRA_SLOT_HANDLE="${_PRA_SLOT_HANDLE%%:*}:$(pwd -P)/${slot_path}"
+  fi
+  cd "$workdir" || exit 1
   run_agent "$@" &
   _PRA_SLOT_CHILD=$!
   wait "$_PRA_SLOT_CHILD" || rc=$?
