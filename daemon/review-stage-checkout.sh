@@ -164,7 +164,8 @@ if [[ -n "$AT_SHA" ]]; then
   fi
   if [[ "$(git -C "$SCRATCH" cat-file -t "$BASE_OID" 2>/dev/null)" != commit ||
     "$(git -C "$SCRATCH" cat-file -t "$HEAD_OID" 2>/dev/null)" != commit ]] ||
-    ! git -C "$SCRATCH" diff --no-ext-diff --no-textconv "$BASE_OID" "$HEAD_OID" -- >"$DIFF_FILE"; then
+    ! git -C "$SCRATCH" diff --patch --no-color --no-ext-diff --no-textconv \
+      --src-prefix=a/ --dst-prefix=b/ "$BASE_OID" "$HEAD_OID" -- >"$DIFF_FILE"; then
     log_failure "$FAIL_DIFF_FETCH_FAILED" "$PR_URL" "$HEAD_OID" \
       "historical replay incomplete: cannot diff the pinned commits"
     exit 1

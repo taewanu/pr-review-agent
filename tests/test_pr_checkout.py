@@ -146,6 +146,7 @@ refresh_review_verdict() { :; }
         ("review", "base", "live"),
         ("reply", "base", "live"),
         ("review", "base", "pinned"),
+        ("review", "base", "pinned-custom-diff"),
         ("review", "fork", "incremental"),
         ("review", "fork", "stale"),
         ("reply", "fork", "stale"),
@@ -177,7 +178,11 @@ def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
         "baseRefName": "main",
     }
     args = ["--keep-scratch", "--app-id", "1"]
-    if mode == "pinned":
+    if mode == "pinned-custom-diff":
+        git_config = env["GIT_CONFIG_GLOBAL"]
+        _git(scratch, "config", "--file", git_config, "diff.noprefix", "true")
+        _git(scratch, "config", "--file", git_config, "color.diff", "always")
+    if mode.startswith("pinned"):
         args += ["--at-sha", remotes["previous"], "--base-sha", remotes["base"]]
     elif entry == "review":
         args += ["--dry-run"]
@@ -216,12 +221,15 @@ def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
             ("phase-start", "checkout"),
             ("phase-end", "checkout"),
         ]
-    expected = "previous" if mode == "pinned" else "live"
+    expected = "previous" if mode.startswith("pinned") else "live"
     assert _git(clone, "rev-parse", "HEAD") == remotes[expected]
     assert _git(clone, "rev-parse", "--is-shallow-repository") == "true"
     assert (clone / "code.txt").read_text() == f"{expected}\n"
-    if mode == "pinned":
-        assert "-base\n+previous\n" in (clone / ".pr-review-diff.txt").read_text()
+    if mode.startswith("pinned"):
+        diff = (clone / ".pr-review-diff.txt").read_text()
+        assert "-base\n+previous\n" in diff
+        assert diff.startswith("diff --git a/code.txt b/code.txt\n")
+        assert "\n--- a/code.txt\n+++ b/code.txt\n" in diff
         result = subprocess.run(
             ["git", "-C", clone, "cat-file", "-e", remotes["live"]], capture_output=True
         )

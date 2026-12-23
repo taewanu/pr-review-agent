@@ -74,7 +74,17 @@ def pinned_commits(repo: str, base: str, head: str) -> list[dict]:
     if subprocess.run([*git, "merge-base", "--is-ancestor", base, head], check=False).returncode:
         raise ValueError("frozen Intent replay base must be an ancestor of the pinned head")
     messages = subprocess.check_output(
-        [*git, "log", "--reverse", "-z", "--format=%H%x00%s%x00%b", f"{base}..{head}", "--"],
+        [
+            *git,
+            "log",
+            "--reverse",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "-z",
+            "--format=%H%x00%s%x00%b",
+            f"{base}..{head}",
+            "--",
+        ],
         encoding="utf-8",
         errors="replace",
     )
