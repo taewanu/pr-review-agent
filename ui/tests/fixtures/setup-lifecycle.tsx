@@ -167,6 +167,30 @@ assert.doesNotMatch(
 );
 await unmount();
 
+saveConfig('claude', 'older', 'claude:old-council');
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8') + 'RISK_CHECK_MODEL=claude:old-risk\n',
+);
+await mount();
+await act(async () => current.selectEffort('low'));
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel(''));
+await unmount();
+saveConfig('codex', 'newer', 'codex:new-council');
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8') + 'RISK_CHECK_MODEL=codex:new-risk\n',
+);
+await mount();
+assert.equal(current.settings.harness, 'codex');
+assert.equal(current.settings.model, 'newer');
+assert.equal(current.settings.council, 'codex:new-council');
+assert.equal(current.settings.effort, 'low');
+assert.equal(current.settings.steps?.['risk-check'], '', 'an explicit clear must resume');
+await unmount();
+clearDraft();
+
 // An invalid saved MAX_PARALLEL cannot silently bypass save validation on model-only edits.
 saveConfig('claude', 'base');
 writeFileSync(join(root, '.env'), readFileSync(join(root, '.env'), 'utf8') + 'MAX_PARALLEL=17\n');

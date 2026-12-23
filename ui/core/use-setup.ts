@@ -34,16 +34,17 @@ import {
   maxParallelMax,
   maxParallelMin,
   maxParallelPresets,
+  mergeSettings,
   normalizedMaxParallel,
   parseMaxParallel,
   saveArguments,
+  settingsPatch,
   type CatalogModel,
   type Effort,
   type EffortStep,
   stepEffortKeys,
   type Harness,
   type Settings,
-  type ModelStep,
 } from '../domain/setup.js';
 import { useModelCatalogs } from './use-model-catalogs.js';
 
@@ -78,14 +79,6 @@ const noAlternative = 'No other model available. Press Enter to pick or enter a 
 const waitingForCatalog =
   'Still discovering CLI models in the background. Press Enter to pick a model.';
 
-function changedEfforts(settings: Settings, saved: Settings) {
-  return Object.fromEntries(
-    Object.entries(settings.stepEfforts ?? {}).filter(
-      ([step, level]) => level !== (saved.stepEfforts?.[step as EffortStep] ?? ''),
-    ),
-  );
-}
-
 export function useSetup() {
   const [configuration] = useState(() => {
     try {
@@ -101,14 +94,7 @@ export function useSetup() {
   const [savedSettings, setSavedSettings] = useState<Settings>(configuration.settings);
   const [draft] = useState(() => readDraft());
   const [settings, setSettings] = useState<Settings>(() =>
-    draft
-      ? {
-          ...configuration.settings,
-          ...draft,
-          stepEfforts: { ...configuration.settings.stepEfforts, ...draft.stepEfforts },
-          steps: { ...configuration.settings.steps, ...draft.steps },
-        }
-      : configuration.settings,
+    draft ? mergeSettings(configuration.settings, draft) : configuration.settings,
   );
   const [screen, setScreen] = useState<SetupScreen>('summary');
   const [notice, setNotice] = useState(
@@ -156,23 +142,9 @@ export function useSetup() {
   useEffect(() => {
     if (!saved)
       try {
-        if (JSON.stringify(settings) !== JSON.stringify(savedSettings)) {
-          const { maxParallel, ...rest } = settings;
-          const draftParallel =
-            normalizedMaxParallel(settings) !== normalizedMaxParallel(savedSettings)
-              ? { maxParallel }
-              : {};
-          writeDraft({
-            ...rest,
-            ...draftParallel,
-            stepEfforts: changedEfforts(settings, savedSettings),
-            steps: Object.fromEntries(
-              Object.entries(settings.steps ?? {}).filter(
-                ([step, model]) => model !== savedSettings.steps?.[step as ModelStep],
-              ),
-            ),
-          });
-        } else clearDraft();
+        const patch = settingsPatch(savedSettings, settings);
+        if (Object.keys(patch).length) writeDraft(patch);
+        else clearDraft();
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
       }
@@ -465,7 +437,7 @@ export function useSetup() {
       args = saveArguments(
         {
           ...settings,
-          stepEfforts: changedEfforts(settings, savedSettings),
+          stepEfforts: settingsPatch(savedSettings, settings).stepEfforts,
           maxParallel: parallelChanged || parallelInvalid ? settings.maxParallel : undefined,
           model:
             settings.harness === 'claude' && !settings.model
