@@ -71,12 +71,24 @@ class ToolUsage:
                     break
 
 
-def write_usage(path: Path | None, usage: list[dict], tools: dict[str, int]) -> None:
+def write_usage(
+    path: Path | None,
+    usage: list[dict],
+    tools: dict[str, int],
+    *,
+    turns: list[dict] | None = None,
+    elapsed_ms: int | None = None,
+) -> None:
     """Write only counters already extracted from a harness event."""
     if path is None:
         return
     total = sum(tools.get(kind, 0) for kind in ("read", "search", "shell", "other"))
-    data = json.dumps({"usage": usage, "tool_calls": total, "tools": tools}).encode()
+    payload: dict[str, object] = {"usage": usage, "tool_calls": total, "tools": tools}
+    if type(elapsed_ms) is int and elapsed_ms >= 0:
+        payload["elapsed_ms"] = elapsed_ms
+    if turns is not None:
+        payload["turns"] = turns
+    data = json.dumps(payload).encode()
     flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -254,6 +266,10 @@ def run(
     last_cost: float | None = None
     tools = ToolUsage()
     model_usage: dict = {}
+    turn_list: list[dict] = []
+    turn_index_by_id: dict[str, int] = {}
+    turn_start_by_id: dict[str, float] = {}
+    turn_start = start
     for line in stream:
         line = line.strip()
         if not line:
@@ -300,14 +316,58 @@ def run(
                             tokens += value
                 cost_out.with_suffix(".tokens").write_text(str(int(tokens)))
         if event.get("type") == "assistant":
-            for block in event.get("message", {}).get("content", []):
+            message = event.get("message") or {}
+            msg_tools = 0
+            for block in message.get("content", []):
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     tools.record(block.get("name"), block.get("input"))
+                    msg_tools += 1
+            msg_usage = message.get("usage")
+            if isinstance(msg_usage, dict):
+                turn_counters = usage_fields(
+                    msg_usage,
+                    {
+                        "input_tokens": "input_tokens",
+                        "output_tokens": "output_tokens",
+                        "cache_read_input_tokens": "cache_read_input_tokens",
+                        "cache_creation_input_tokens": "cache_creation_input_tokens",
+                    },
+                )
+                if turn_counters:
+                    now = clock()
+                    msg_id = message.get("id")
+                    if isinstance(msg_id, str) and msg_id in turn_index_by_id:
+                        idx = turn_index_by_id[msg_id]
+                        turn_entry = turn_list[idx]
+                        turn_entry.update(turn_counters)
+                        turn_entry["tool_calls"] = turn_entry.get("tool_calls", 0) + msg_tools
+                        origin = turn_start_by_id.get(msg_id, turn_start)
+                        turn_entry["elapsed_ms"] = max(
+                            turn_entry.get("elapsed_ms", 0),
+                            max(0, int(round((now - origin) * 1000))),
+                        )
+                        turn_start = now
+                    else:
+                        turn_entry = {
+                            "turn": len(turn_list) + 1,
+                            "elapsed_ms": max(0, int(round((now - turn_start) * 1000))),
+                            "tool_calls": msg_tools,
+                            **turn_counters,
+                        }
+                        msg_model = message.get("model")
+                        if isinstance(msg_model, str) and msg_model:
+                            turn_entry["model"] = msg_model
+                        if isinstance(msg_id, str) and msg_id:
+                            turn_index_by_id[msg_id] = len(turn_list)
+                            turn_start_by_id[msg_id] = turn_start
+                        turn_list.append(turn_entry)
+                        turn_start = now
         width = text_columns(prefix)
         rendered = render_event(event, roots, width)
         if rendered is not None:
             emit(rendered, prefix, width)
     if saw_result:
+        elapsed = clock() - start
         if usage_out is not None:
             usage = []
             for model, fields in model_usage.items():
@@ -323,8 +383,14 @@ def run(
                     },
                 )
                 usage.append({"model": model, **counters})
-            write_usage(usage_out, usage, tools.counts)
-        emit(closing_line(turns, clock() - start, last_cost), prefix, text_columns(prefix))
+            write_usage(
+                usage_out,
+                usage,
+                tools.counts,
+                turns=turn_list or None,
+                elapsed_ms=max(0, int(round(elapsed * 1000))),
+            )
+        emit(closing_line(turns, elapsed, last_cost), prefix, text_columns(prefix))
     return 0
 
 

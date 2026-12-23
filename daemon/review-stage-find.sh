@@ -65,6 +65,7 @@ DIFF_SECTIONS="$(LC_ALL=C awk '
   END { if (length(sections) <= 1024) printf "%s", sections }
 ' "$NUMBERED_FILE")" || DIFF_SECTIONS=""
 
+stage_timer_start route
 semgrep_config="$(resolve_tunable SEMGREP_CONFIG "$SCRIPT_DIR/../.env")"
 route_args=("$DIFF_FILE" --meta-stdin --repo-dir "$SCRATCH")
 set_context_map_default
@@ -75,6 +76,7 @@ if [[ -n "$semgrep_config" ]]; then
   route_args+=("--semgrep-config=$semgrep_config")
 fi
 route="$(python3 "$SCRIPT_DIR/route_diff.py" route "${route_args[@]}" <<<"$review_meta")"
+stage_timer_end route
 PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
 PR_RISKY="$(jq -r '.risky' <<<"$route")"
 RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
@@ -96,7 +98,9 @@ if [[ "$RUN_INTENT_FINDER" == true ]]; then
 fi
 model_risky=skipped
 if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
+  stage_timer_start risk_check
   if ! model_risky="$(run_risk_check "$NUMBERED_FILE" "$CODE_DIR" "$REVIEW_MODEL")"; then
+    stage_timer_end risk_check
     stop_on_review_account_failure "$CODE_DIR/.pr-review-raw-risk-check.txt"
     if [[ -n "${BOUNDED_STATE:-}" ]]; then
       log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during risk check"
@@ -105,11 +109,15 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
     log_info "warning: diff-only risk check failed or returned invalid output; continuing without its signal"
     model_risky=unavailable
   elif [[ "$model_risky" == oversized ]]; then
+    stage_timer_end risk_check
     # Request security coverage without adding a second Code Finder on size alone.
     route="$(jq -c '.run_security_finder = true' <<<"$route")"
   elif [[ "$model_risky" == true ]]; then
+    stage_timer_end risk_check
     PR_RISKY=true
     route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin --model-risky <<<"$review_meta")"
+  else
+    stage_timer_end risk_check
   fi
 fi
 CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
@@ -132,7 +140,9 @@ if [[ "$RUN_INTENT_FINDER" == true ]]; then
   INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
   LENS_RAW_FILES[1]="$INTENT_DIR/${LENS_RAW_FILES[1]}"
+  stage_timer_start intent_prep
   build_intent_file
+  stage_timer_end intent_prep
 else
   LENS_LABELS=(code)
   LENS_RAW_FILES=("$RAW_FILE")
@@ -145,10 +155,12 @@ fi
 
 AUTHOR_FILE="${INTENT_DIR:-$SCRATCH}/.pr-review-author.json"
 
+stage_timer_start guidance
 GUIDANCE_BASENAME=".pr-review-guidance.json"
 if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
   python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
   >"$SCRATCH/$GUIDANCE_BASENAME"; then
+  stage_timer_end guidance
   if [[ -n "${BOUNDED_STATE:-}${REPLAY_MODE:-}" ]]; then
     log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "${REPLAY_MODE:-Bounded} review incomplete. REVIEW.md lookup failed."
     exit 1
@@ -157,8 +169,11 @@ if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API
   rm -f "$SCRATCH/$GUIDANCE_BASENAME"
   GUIDANCE_BASENAME=""
 elif [[ ! -s "$SCRATCH/$GUIDANCE_BASENAME" ]]; then
+  stage_timer_end guidance
   rm -f "$SCRATCH/$GUIDANCE_BASENAME"
   GUIDANCE_BASENAME=""
+else
+  stage_timer_end guidance
 fi
 
 # Wall-clock backstop (#76) for each agent call, separate from the PR watchdog.
@@ -171,6 +186,7 @@ CONTEXT_HINT=""
 SELECTED_CALLERS=""
 CALLER_PAGE_COUNT=0
 if context_map_enabled; then
+  stage_timer_start context_map
   context_args=("$SCRATCH" "$DIFF_FILE")
   context_status=local
   caller_pages_file="$SCRATCH/.pr-review-callers.jsonl"
@@ -210,6 +226,7 @@ if context_map_enabled; then
     log_info "context lookup: $context_status, caller pages: $CALLER_PAGE_COUNT"
   fi
   ui_event context --name "$context_status"
+  stage_timer_end context_map
 fi
 
 role_count="${#LENS_LABELS[@]}"
@@ -222,8 +239,11 @@ role_args=()
 caller_checks=()
 STATIC_HINTS=""
 if [[ -n "${PRA_STATIC_TOOLS:-}" ]]; then
+  stage_timer_start static_hints
   STATIC_HINTS="$(run_with_timeout 15 python3 "$SCRIPT_DIR/static_hints.py" "$SCRATCH" "$DIFF_FILE" "$PRA_STATIC_TOOLS" || :)"
+  stage_timer_end static_hints
 fi
+stage_timer_start prompt_build
 for role_i in "${!LENS_LABELS[@]}"; do
   role_label="${LENS_LABELS[$role_i]}"
   role_dir="$SCRATCH"
@@ -265,8 +285,11 @@ if [[ -n "${BOUNDED_STATE:-}" && "$CALLER_PAGE_COUNT" -gt 0 ]]; then
     check_review_budget --plan-callers "${caller_checks[@]}"
   fi
 fi
+stage_timer_end prompt_build
 review_rc=0
+stage_timer_start find
 PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}" || review_rc=$?
+stage_timer_end find
 if ((review_rc != 0)); then
   stop_on_review_account_failure "${LENS_RAW_FILES[@]}"
   stop_on_review_quota_failure "${LENS_RAW_FILES[@]}"

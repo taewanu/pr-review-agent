@@ -255,7 +255,9 @@ def test_usage_sidecar_preserves_per_model_counts_without_content(tmp_path):
         raw,
         usage_out=usage,
     )
-    assert json.loads(usage.read_text()) == {
+    data = json.loads(usage.read_text())
+    assert isinstance(data.pop("elapsed_ms"), int)
+    assert data == {
         "tool_calls": 1,
         "tools": {
             "read": 1,

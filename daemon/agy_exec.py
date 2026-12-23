@@ -110,7 +110,15 @@ def format_stream(
         },
     )
     tool_calls = tools.counts
-    write_usage(usage_out, [counters], tool_calls)
+    elapsed = clock() - start
+    elapsed_ms = max(0, int(round(elapsed * 1000)))
+    total_tool_calls = sum(tool_calls.get(kind, 0) for kind in ("read", "search", "shell", "other"))
+    turns = (
+        [{"turn": 1, "elapsed_ms": elapsed_ms, "tool_calls": total_tool_calls, **counters}]
+        if counters
+        else None
+    )
+    write_usage(usage_out, [counters], tool_calls, turns=turns, elapsed_ms=elapsed_ms)
     tokens = counters.get("input_tokens", 0) + counters.get("output_tokens", 0)
     bounded_failure = bounded_risk_check and (
         invalid_stream

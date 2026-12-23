@@ -472,6 +472,9 @@ def format_stream(
     usage = {}
     tools = ToolUsage()
     tool_calls = 0
+    turn_tool_calls = 0
+    turn_start = start
+    turns: list[dict] = []
     quota_reached = False
     invalid_tool = False
     patch_read = False
@@ -498,8 +501,10 @@ def format_stream(
             invalid_tool = True
         quota_reached = quota_reached or native_usage_limit(event)
         if event_type == "turn.completed":
+            now = clock()
             tokens = (tokens or 0) + usage_tokens(event)
             event_usage = event.get("usage") or {}
+            turn_usage: dict[str, int] = {}
             for source, target in (
                 ("input_tokens", "input_tokens"),
                 ("output_tokens", "output_tokens"),
@@ -507,13 +512,26 @@ def format_stream(
                 ("cache_write_input_tokens", "cache_write_input_tokens"),
             ):
                 value = event_usage.get(source)
-                if isinstance(value, int):
+                if isinstance(value, int) and not isinstance(value, bool):
                     usage[target] = usage.get(target, 0) + value
+                    turn_usage[target] = value
+            turns.append(
+                {
+                    "turn": len(turns) + 1,
+                    "elapsed_ms": max(0, int(round((now - turn_start) * 1000))),
+                    "tool_calls": turn_tool_calls,
+                    **turn_usage,
+                }
+            )
+            turn_start = now
+            turn_tool_calls = 0
         if event.get("type") == "item.completed":
             item = event.get("item") or {}
             if item.get("type") == "mcp_tool_call" and item.get("tool") == "review_patch":
                 patch_read = True
-            tool_calls += item.get("type") in ("command_execution", "mcp_tool_call")
+            is_tool = item.get("type") in ("command_execution", "mcp_tool_call")
+            tool_calls += is_tool
+            turn_tool_calls += is_tool
             if item.get("type") == "command_execution":
                 if (
                     item.get("exit_code") == 71
@@ -543,6 +561,7 @@ def format_stream(
         with stderr_out.open("a") as stream:
             stream.write(f"\n{failure}\n")
     if tokens is not None:
+        elapsed = clock() - start
         tokens_out.write_text(str(tokens))
         # Shell commands do not identify which files the command actually read.
         shell = tools.counts["shell"]
@@ -554,8 +573,10 @@ def format_stream(
                 "other": tool_calls - shell,
                 "repeat": tools.counts["repeat"],
             },
+            turns=turns or None,
+            elapsed_ms=max(0, int(round(elapsed * 1000))),
         )
-        emit(closing_line(None, clock() - start, None, tokens), prefix, text_columns(prefix))
+        emit(closing_line(None, elapsed, None, tokens), prefix, text_columns(prefix))
     if quota_reached and quota_out is not None:
         quota_out.write_text("0")
     return 1 if failed else 0

@@ -578,7 +578,23 @@ def test_formatter_records_usage_even_when_the_call_fails(tmp_path, status, rc):
     assert agy_exec.format_stream(lines, "", raw, tokens, usage_out=usage) == rc
     assert raw.exists() == (rc == 0)
     assert tokens.read_text() == "107"
-    assert json.loads(usage.read_text()) == {
+    data = json.loads(usage.read_text())
+    assert isinstance(data.pop("elapsed_ms"), int)
+    turns = data.pop("turns")
+    assert len(turns) == 1
+    assert isinstance(turns[0].pop("elapsed_ms"), int)
+    assert turns == [
+        {
+            "turn": 1,
+            "tool_calls": 1,
+            "input_tokens": 100,
+            "output_tokens": 7,
+            "cache_read_input_tokens": 40,
+            "thinking_tokens": 3,
+            "total_tokens": 107,
+        }
+    ]
+    assert data == {
         "tool_calls": 1,
         "tools": {
             "read": 1,
