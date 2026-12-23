@@ -140,7 +140,9 @@ if [[ "$RUN_INTENT_FINDER" == true ]]; then
   INTENT_DIR="$(mktemp -d /tmp/pr-review-intent.XXXXXX)"
   INTENT_FILE="$INTENT_DIR/.pr-review-intent.md"
   LENS_RAW_FILES[1]="$INTENT_DIR/${LENS_RAW_FILES[1]}"
+  stage_timer_start intent_prep
   build_intent_file
+  stage_timer_end intent_prep
 else
   LENS_LABELS=(code)
   LENS_RAW_FILES=("$RAW_FILE")

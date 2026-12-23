@@ -34,6 +34,7 @@ PREP_STAGES = (
     "diff",
     "route",
     "risk_check",
+    "intent_prep",
     "guidance",
     "context_map",
     "static_hints",
