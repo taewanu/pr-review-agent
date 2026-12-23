@@ -378,6 +378,33 @@ _NON_ACTIONABLE_STUBS = frozenset(
         "work in progress",
     }
 )
+_BOILERPLATE_CHECKLIST_ITEMS = frozenset(
+    {
+        "tests added",
+        "added tests",
+        "unit tests",
+        "unit tests added",
+        "tests pass",
+        "tests passing",
+        "all tests pass",
+        "ran tests",
+        "docs updated",
+        "updated docs",
+        "documentation updated",
+        "lint passes",
+        "lint pass",
+        "linting passes",
+        "lint clean",
+        "ran lint",
+        "pre-commit passes",
+        "self-reviewed",
+        "self reviewed",
+        "changelog updated",
+        "ready for review",
+        "breaking change",
+        "no breaking changes",
+    }
+)
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
 _RULE_RE = re.compile(r"^[-*_]{3,}$")
 _FENCE_RE = re.compile(r"^(?:```|~~~)")
@@ -427,6 +454,7 @@ def _has_actionable_text(text: str) -> bool:
         if not line or _RULE_RE.fullmatch(line) or _FENCE_RE.match(line):
             continue
         heading = _HEADING_RE.match(line)
+        is_checklist_task = False
         if heading:
             normalized_heading = heading.group(1).strip().rstrip(":").lower()
             if normalized_heading in _CHECKLIST_HEADINGS:
@@ -438,7 +466,7 @@ def _has_actionable_text(text: str) -> bool:
             in_checklist = False
             line = heading.group(1).strip()
         elif in_checklist and _TASK_ITEM_RE.match(line):
-            continue
+            is_checklist_task = True
         content = _LIST_PREFIX_RE.sub("", line).strip()
         if (
             not content
@@ -450,7 +478,9 @@ def _has_actionable_text(text: str) -> bool:
             continue
         normalized = re.sub(r"[*_`]", "", content).strip(" .!:-").lower()
         normalized = " ".join(normalized.split())
-        if normalized in _NON_ACTIONABLE_STUBS:
+        if normalized in _NON_ACTIONABLE_STUBS or (
+            is_checklist_task and normalized in _BOILERPLATE_CHECKLIST_ITEMS
+        ):
             continue
         return True
     return False

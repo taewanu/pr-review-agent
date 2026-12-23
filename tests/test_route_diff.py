@@ -675,6 +675,11 @@ def test_bare_issue_ref_check_is_linear_on_repeated_urls():
     )
 
 
+def test_actionable_requirement_under_checklist_runs_intent():
+    body = "## Checklist\n- [x] Return 404 when the user is missing\n"
+    assert route_diff.classify_intent_input(body, 0) == (True, "actionable_description")
+
+
 def test_route_cli_reads_metadata(tmp_path):
     diff_file = tmp_path / "pr.diff"
     diff_file.write_text(_diff("src/auth.py", "README.md"))
