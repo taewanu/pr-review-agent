@@ -11,6 +11,7 @@ import { clean } from '../domain/review.js';
 import {
   addCouncilMember,
   chooseStepModel,
+  codeFinderIndex,
   councilMembers,
   cycleModelRing,
   cycleStepModel,
@@ -67,6 +68,12 @@ export type SetupScreen =
 export type BusyOperation =
   { kind: 'saving'; probe: boolean; models: string[] } | { kind: 'discover'; harness: string };
 
+export type PickerTarget =
+  | { kind: 'step'; id: string }
+  | { kind: 'code-finder'; id: string; index: number }
+  | { kind: 'add-council-member' }
+  | { kind: 'replace-council-member'; index: number };
+
 const noAlternative = 'No other model available. Press Enter to pick or enter a model.';
 const waitingForCatalog =
   'Still discovering CLI models in the background. Press Enter to pick a model.';
@@ -115,7 +122,7 @@ export function useSetup() {
   );
   const [models, setModels] = useState<CatalogModel[]>([]);
   const [rememberedModels, setRememberedModels] = useState<string[]>([]);
-  const [editingStep, setEditingStep] = useState('');
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget>();
   const [councilIndex, setCouncilIndex] = useState<number | undefined>(undefined);
   const [lastMenuId, setLastMenuId] = useState('risk-check');
   const [pickerHarness, setPickerHarness] = useState<Harness>('claude');
@@ -228,15 +235,19 @@ export function useSetup() {
       setNotice('Router uses rules, not a model. Choose a Finder, Verifier, or Risk Check.');
       return;
     }
-    setEditingStep(id);
+    const index = codeFinderIndex(id);
+    setPickerTarget(
+      index === undefined ? { kind: 'step', id } : { kind: 'code-finder', id, index },
+    );
     setLastMenuId(id);
     const harness = step.model.split(':')[0];
     setPickerHarness(isHarness(harness) ? harness : 'claude');
     setScreen('picker');
   };
   const chooseModel = (target: string) => {
-    if (editingStep === 'council-add') {
-      setEditingStep('');
+    if (!pickerTarget) return;
+    if (pickerTarget.kind === 'add-council-member') {
+      setPickerTarget(undefined);
       setScreen('council');
       const trimmed = target.trim();
       if (!trimmed) {
@@ -255,10 +266,9 @@ export function useSetup() {
       setNotice(`Added ${normalized} to Code Finder council in draft. Save settings to apply.`);
       return;
     }
-    const councilMatch = /^council-(\d+)$/.exec(editingStep);
-    if (councilMatch) {
-      const index = Number(councilMatch[1]);
-      setEditingStep('');
+    if (pickerTarget.kind === 'replace-council-member') {
+      const { index } = pickerTarget;
+      setPickerTarget(undefined);
       setScreen('council');
       const trimmed = target.trim();
       if (trimmed) {
@@ -277,8 +287,8 @@ export function useSetup() {
       );
       return;
     }
-    if (target.trim() && (editingStep === 'code' || /^code-\d+$/.test(editingStep))) {
-      const index = editingStep === 'code' ? 0 : Number(editingStep.slice(5)) - 1;
+    if (target.trim() && pickerTarget.kind === 'code-finder') {
+      const { index } = pickerTarget;
       const normalized = modelTarget(target.trim(), settings.harness);
       if (councilMembers(settings).some((member, i) => i !== index && member === normalized)) {
         setScreen('summary');
@@ -288,7 +298,7 @@ export function useSetup() {
     }
     setSaved(false);
     setSettings((settings) =>
-      chooseStepModel(settings, editingStep, target, configuration.defaultModel),
+      chooseStepModel(settings, pickerTarget.id, target, configuration.defaultModel),
     );
     setScreen('summary');
     setNotice('Model changed in the draft. Save settings to apply it.');
@@ -299,7 +309,7 @@ export function useSetup() {
     setScreen('councilItem');
   };
   const startAddCouncilMember = () => {
-    setEditingStep('council-add');
+    setPickerTarget({ kind: 'add-council-member' });
     setLastMenuId('council');
     setPickerHarness(isHarness(settings.harness) ? settings.harness : 'claude');
     setScreen('picker');
@@ -307,7 +317,7 @@ export function useSetup() {
   const startReplaceCouncilMember = (index: number) => {
     const member = councilMembers(settings)[index] ?? '';
     const harness = member.split(':')[0];
-    setEditingStep(`council-${index}`);
+    setPickerTarget({ kind: 'replace-council-member', index });
     setCouncilIndex(index);
     setLastMenuId('council');
     setPickerHarness(
@@ -423,7 +433,7 @@ export function useSetup() {
     setBusyOperation(undefined);
     setBusyElapsed(0);
   };
-  const discover = async (step = editingStep) => {
+  const discover = async (step: boolean) => {
     const harness = step ? pickerHarness : settings.harness;
     const { controller, result } = catalogs.discover(harness);
     begin({ kind: 'discover', harness }, controller);
@@ -536,7 +546,7 @@ export function useSetup() {
     selectMaxParallel,
     update,
     steps,
-    editingStep,
+    pickerTarget,
     councilIndex,
     lastMenuId,
     setLastMenuId,
@@ -559,15 +569,15 @@ export function useSetup() {
     submitStepModel: (model: string) => chooseModel(model ? modelTarget(model, pickerHarness) : ''),
     selectCatalogModel: (model: string) => update('model', model),
     editDefault: () => {
-      setEditingStep('');
+      setPickerTarget(undefined);
       setLastMenuId('model');
       setScreen('model');
     },
-    discover,
+    discover: () => discover(pickerTarget !== undefined),
     discoverDefault: () => {
-      setEditingStep('');
+      setPickerTarget(undefined);
       setLastMenuId('discover-default');
-      return discover('');
+      return discover(false);
     },
     save,
     editMore: () => {

@@ -83,18 +83,28 @@ const backHints = {
   parallel: 'Esc returns to Parallel reviews',
   cancel: 'Esc cancels the operation',
 };
-for (const { screen, editingStep, busy, back } of [
+for (const { screen, pickerTarget, busy, back } of [
   ...Object.entries(setupBack).map(([screen, back]) => ({
     screen: screen as typeof current.screen,
-    editingStep: 'risk-check',
+    pickerTarget: { kind: 'step' as const, id: 'risk-check' },
     busy: screen === 'saving',
     back,
   })),
-  { screen: 'picker', editingStep: 'council-add', busy: false, back: 'council' },
-  { screen: 'stepModel', editingStep: 'council-0', busy: false, back: 'picker' },
-  { screen: 'models', editingStep: '', busy: false, back: 'summary' },
-  { screen: 'summary', editingStep: '', busy: true, back: 'cancel' },
-  { screen: 'picker', editingStep: 'risk-check', busy: true, back: 'cancel' },
+  { screen: 'picker', pickerTarget: { kind: 'add-council-member' }, busy: false, back: 'council' },
+  {
+    screen: 'stepModel',
+    pickerTarget: { kind: 'replace-council-member', index: 0 },
+    busy: false,
+    back: 'picker',
+  },
+  { screen: 'models', pickerTarget: undefined, busy: false, back: 'summary' },
+  { screen: 'summary', pickerTarget: undefined, busy: true, back: 'cancel' },
+  {
+    screen: 'picker',
+    pickerTarget: { kind: 'step', id: 'risk-check' },
+    busy: true,
+    back: 'cancel',
+  },
 ] as const) {
   let destination = '';
   let view!: ReturnType<typeof render>;
@@ -104,7 +114,7 @@ for (const { screen, editingStep, busy, back } of [
         setup={{
           ...current,
           screen,
-          editingStep,
+          pickerTarget,
           busy,
           cancel: () => (destination = 'cancel'),
           setScreen: (target) =>
