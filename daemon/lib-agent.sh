@@ -650,20 +650,22 @@ run_agent_agy() {
   return "$rc"
 }
 
-# Run in a subshell (via `&` or `( ... )`) so `cd` and traps stay scoped to
-# the worker and `$!` owns the signal/EXIT traps directly.
+# Run in a subshell (via `&` or `( ... )`) so `cd`, traps, and `_PRA_SLOT_*`
+# stay scoped to the worker and remain visible to the EXIT trap on teardown.
 run_agent_in_slot() {
-  local workdir="$1" slot_label="$2" slot="" rc=0 child=""
+  local workdir="$1" slot_label="$2" rc=0
   shift 2
-  trap '[[ -z "$child" ]] || kill -TERM "$child" 2>/dev/null || true; release_claude_slot "$slot"' EXIT
+  _PRA_SLOT_HANDLE=""
+  _PRA_SLOT_CHILD=""
+  trap '[[ -z "${_PRA_SLOT_CHILD:-}" ]] || kill -TERM "$_PRA_SLOT_CHILD" 2>/dev/null || true; release_claude_slot "${_PRA_SLOT_HANDLE:-}"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   cd "$workdir" || exit 1
-  slot="$(acquire_claude_slot "$slot_label")" || exit 1
+  _PRA_SLOT_HANDLE="$(acquire_claude_slot "$slot_label")" || exit 1
   run_agent "$@" &
-  child=$!
-  wait "$child" || rc=$?
-  child=""
+  _PRA_SLOT_CHILD=$!
+  wait "$_PRA_SLOT_CHILD" || rc=$?
+  _PRA_SLOT_CHILD=""
   exit "$rc"
 }
 
