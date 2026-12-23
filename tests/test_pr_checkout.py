@@ -61,6 +61,7 @@ def checkout_env(tmp_path):
         "review-pr.sh",
         "review-stage-init.sh",
         "review-stage-checkout.sh",
+        "replay_inputs.py",
         "reply-pr.sh",
         "app_git.py",
         "detect-replies.jq",
@@ -177,7 +178,7 @@ def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
     }
     args = ["--keep-scratch", "--app-id", "1"]
     if mode == "pinned":
-        args += ["--at-sha", remotes["previous"]]
+        args += ["--at-sha", remotes["previous"], "--base-sha", remotes["base"]]
     elif entry == "review":
         args += ["--dry-run"]
         if mode == "incremental":
@@ -219,6 +220,81 @@ def test_pr_checkout(checkout_env, remotes, entry, owner, mode):
     assert _git(clone, "rev-parse", "HEAD") == remotes[expected]
     assert _git(clone, "rev-parse", "--is-shallow-repository") == "true"
     assert (clone / "code.txt").read_text() == f"{expected}\n"
+    if mode == "pinned":
+        assert "-base\n+previous\n" in (clone / ".pr-review-diff.txt").read_text()
+        result = subprocess.run(
+            ["git", "-C", clone, "cat-file", "-e", remotes["live"]], capture_output=True
+        )
+        assert result.returncode != 0
     if mode == "incremental":
         diff = (clone / ".pr-review-diff.txt").read_text()
         assert "-previous\n+live\n" in diff
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("valid", None),
+        ("missing", "Historical replay incomplete:"),
+        ("wrong-repo", "snapshot repository, PR or head does not match"),
+        ("wrong-pr", "snapshot repository, PR or head does not match"),
+        ("wrong-head", "snapshot repository, PR or head does not match"),
+        ("bad-source", "snapshot source must identify the archived evidence"),
+        ("missing-head", "pinned head unavailable"),
+        ("missing-base", "cannot diff the pinned commits"),
+        ("descendant-base", "cannot diff the pinned commits"),
+    ],
+)
+def test_frozen_replay_fails_closed_on_incompatible_inputs(checkout_env, remotes, case, error):
+    daemon, scratch, env = checkout_env
+    unknown_commit = "f" * 40
+    snapshot = scratch / "snapshot.json"
+    head = unknown_commit if case == "missing-head" else remotes["previous"]
+    base = unknown_commit if case == "missing-base" else remotes["base"]
+    if case == "descendant-base":
+        base = remotes["live"]
+    if case != "missing":
+        snapshot.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "repo": "other/repo" if case == "wrong-repo" else "base/repo",
+                    "pr": 7 if case == "wrong-pr" else 42,
+                    "head_sha": remotes["live"] if case == "wrong-head" else head,
+                    "base_sha": base,
+                    "source": "" if case == "bad-source" else "operator archive",
+                    "title": "Historical title",
+                    "body": "Historical requirement.",
+                    "linked_issues": [],
+                }
+            )
+        )
+    result = subprocess.run(
+        [
+            "bash",
+            daemon / "review-pr.sh",
+            "--app-id",
+            "1",
+            "--at-sha",
+            head,
+            "--replay-snapshot",
+            snapshot,
+            "https://github.com/base/repo/pull/42",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    if error:
+        assert result.returncode != 0 and error in result.stderr, result.stderr
+        assert "dryrun_findings=" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        (clone,) = scratch.glob("*/clone")
+        assert _git(clone, "rev-parse", "--is-shallow-repository") == "false"
+        assert "-base\n+previous\n" in (clone / ".pr-review-diff.txt").read_text()
+        result = subprocess.run(
+            ["git", "-C", clone, "cat-file", "-e", remotes["live"]], capture_output=True
+        )
+        assert result.returncode != 0
