@@ -76,7 +76,6 @@ fi
 stage_timer_end metadata
 ui_event phase-end --name metadata --code 0
 SCRATCH="$(make_clone_dir pr-review-agent)"
-flush_stage_timings "$SCRATCH/.pr-review-timings.jsonl"
 stage_timer_start checkout
 if [[ $KEEP_SCRATCH -eq 1 ]]; then
   log_info "per-PR clone (kept): $SCRATCH"
@@ -87,6 +86,7 @@ fi
 checkout_pr_head "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$PR_NUMBER" "$HEAD_OID" "$REPLAY_MODE"
 clear_reserved_names "$SCRATCH"
 stage_timer_end checkout
+flush_stage_timings "$SCRATCH/.pr-review-timings.jsonl"
 stage_timer_start diff
 ui_event phase-start --name diff --message "Fetching the PR diff"
 
