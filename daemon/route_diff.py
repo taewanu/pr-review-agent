@@ -268,8 +268,230 @@ def find_semgrep_risks(
     )
 
 
-def has_intent_input(body: str, linked_issue_count: int) -> bool:
-    return linked_issue_count > 0 or bool(re.sub(r"<!--.*?-->", "", body, flags=re.S).strip())
+_TEMPLATE_HEADINGS = frozenset(
+    {
+        "intent",
+        "why",
+        "summary",
+        "description",
+        "overview",
+        "motivation",
+        "context",
+        "background",
+        "changes",
+        "what changed",
+        "how",
+        "test plan",
+        "testing",
+        "verification",
+        "not verified",
+        "notes",
+        "additional notes",
+        "breaking changes",
+        "review notes",
+        "type of change",
+        "details",
+    }
+)
+_CHECKLIST_HEADINGS = frozenset(
+    {
+        "checklist",
+        "pre-merge checklist",
+        "pr checklist",
+        "review checklist",
+        "self-review",
+        "screenshots",
+        "screen recordings",
+    }
+)
+_REFS_HEADINGS = frozenset(
+    {
+        "referenced issues and prs",
+        "related issues",
+        "related prs",
+        "references",
+        "links",
+        "issues",
+        "linked issues",
+    }
+)
+_NON_ACTIONABLE_STUBS = frozenset(
+    {
+        "",
+        "none",
+        "n/a",
+        "na",
+        "tbd",
+        "todo",
+        "wip",
+        "nil",
+        "null",
+        "nothing",
+        "(empty)",
+        "(none)",
+        "empty",
+        "no",
+        "yes",
+        "done",
+        "ok",
+        "lgtm",
+        "-",
+        "--",
+        "...",
+        "fix",
+        "bugfix",
+        "update",
+        "bump",
+        "chore",
+        "cleanup",
+        "clean up",
+        "lint",
+        "format",
+        "formatting",
+        "typo",
+        "typos",
+        "nit",
+        "nits",
+        "minor",
+        "test",
+        "tests",
+        "refactor",
+        "refactoring",
+        "style",
+        "docs",
+        "doc",
+        "ci",
+        "build",
+        "deps",
+        "dependencies",
+        "version bump",
+        "bump version",
+        "release",
+        "merge",
+        "revert",
+        "misc",
+        "small fix",
+        "minor fix",
+        "quick fix",
+        "minor cleanup",
+        "minor update",
+        "work in progress",
+    }
+)
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
+_RULE_RE = re.compile(r"^[-*_]{3,}$")
+_FENCE_RE = re.compile(r"^(?:```|~~~)")
+_TASK_ITEM_RE = re.compile(r"^[-*+]\s+\[[ xX]\](?:\s+|$)")
+_LIST_PREFIX_RE = re.compile(r"^(?:>\s*)*(?:(?:[-*+]|\d+\.)\s+)?(?:\[[ xX]\]\s*)?")
+_DOOR_RE = re.compile(
+    r"^door\s*:\s*(?:two-way|one-way)(?:\s*\|\s*(?:two-way|one-way))?$",
+    re.IGNORECASE,
+)
+_TRAILER_RE = re.compile(
+    r"^(?:co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by|reported-by|change-id)\s*:",
+    re.IGNORECASE,
+)
+_ISSUE_REF_TOKEN = r"(?:(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#\d*|https?://\S+)"
+_BARE_ISSUE_REF_RE = re.compile(
+    rf"^(?:(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|related(?:\s+to)?|refs?|part\s+of|see|tracking)\s*:?\s*)?"
+    rf"{_ISSUE_REF_TOKEN}(?:[\s,;]+{_ISSUE_REF_TOKEN})*\.?$",
+    re.IGNORECASE,
+)
+_BARE_LINK_OR_IMAGE_RE = re.compile(
+    r"^(?:!?\[[^\]]*\]\([^)]+\)|\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)|https?://\S+)$"
+)
+
+
+def _strip_html_comments(text: str) -> str:
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def _has_actionable_text(text: str) -> bool:
+    """True when prose carries a concrete claim or requirement beyond boilerplate."""
+    cleaned = _strip_html_comments(text)
+    in_checklist = False
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line or _RULE_RE.fullmatch(line) or _FENCE_RE.match(line):
+            continue
+        heading = _HEADING_RE.match(line)
+        if heading:
+            normalized_heading = heading.group(1).strip().rstrip(":").lower()
+            if normalized_heading in _CHECKLIST_HEADINGS:
+                in_checklist = True
+                continue
+            if normalized_heading in _TEMPLATE_HEADINGS or normalized_heading in _REFS_HEADINGS:
+                in_checklist = False
+                continue
+            in_checklist = False
+            line = heading.group(1).strip()
+        elif in_checklist and _TASK_ITEM_RE.match(line):
+            continue
+        content = _LIST_PREFIX_RE.sub("", line).strip()
+        if (
+            not content
+            or _DOOR_RE.fullmatch(content)
+            or _TRAILER_RE.match(content)
+            or _BARE_ISSUE_REF_RE.fullmatch(content)
+            or _BARE_LINK_OR_IMAGE_RE.fullmatch(content)
+        ):
+            continue
+        normalized = re.sub(r"[*_`]", "", content).strip(" .!:-").lower()
+        normalized = " ".join(normalized.split())
+        if normalized in _NON_ACTIONABLE_STUBS:
+            continue
+        return True
+    return False
+
+
+def _has_actionable_linked_issues(
+    linked_issue_count: int,
+    linked_issues: list[dict] | None = None,
+) -> bool:
+    if linked_issues is not None:
+        for issue in linked_issues:
+            if not isinstance(issue, dict):
+                continue
+            # Live `gh pr view` metadata only carries number/repository until
+            # build_intent_file fetches the issue body; treat unfetched refs as actionable.
+            if "body" not in issue and "title" not in issue:
+                return True
+            title = issue.get("title") if isinstance(issue.get("title"), str) else ""
+            body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+            if _has_actionable_text(title) or _has_actionable_text(body):
+                return True
+        return False
+    return linked_issue_count > 0
+
+
+def classify_intent_input(
+    body: str,
+    linked_issue_count: int = 0,
+    linked_issues: list[dict] | None = None,
+) -> tuple[bool, str]:
+    """Deterministically decide whether Intent Finder has an actionable requirement."""
+    has_body = _has_actionable_text(body)
+    has_issue = _has_actionable_linked_issues(linked_issue_count, linked_issues)
+    if has_body and has_issue:
+        return True, "description_and_linked_issue"
+    if has_issue:
+        return True, "linked_issue"
+    if has_body:
+        return True, "actionable_description"
+    has_any_raw_input = bool(_strip_html_comments(body).strip()) or (
+        bool(linked_issues) if linked_issues is not None else linked_issue_count > 0
+    )
+    if not has_any_raw_input:
+        return False, "no_description_or_linked_issue"
+    return False, "no_actionable_requirement"
+
+
+def has_intent_input(
+    body: str,
+    linked_issue_count: int,
+    linked_issues: list[dict] | None = None,
+) -> bool:
+    return classify_intent_input(body, linked_issue_count, linked_issues)[0]
 
 
 def route_pr(
@@ -277,6 +499,7 @@ def route_pr(
     body: str = "",
     linked_issue_count: int = 0,
     *,
+    linked_issues: list[dict] | None = None,
     semgrep_findings: list[str] | None = None,
     model_risky: bool = False,
     repo_dir: Path | None = None,
@@ -297,6 +520,7 @@ def route_pr(
             paths, repo_dir, semgrep_config, context_diff=diff_text if context else None
         )
     risky = bool(risky_paths or semgrep_findings or model_risky)
+    run_intent, intent_reason = classify_intent_input(body, linked_issue_count, linked_issues)
     return {
         "pr_kind": pr_kind,
         "risky": risky,
@@ -304,7 +528,8 @@ def route_pr(
         "semgrep_findings": semgrep_findings or [],
         "model_risky": model_risky,
         "code_finder_models": 2 if risky else 1,
-        "run_intent_finder": has_intent_input(body, linked_issue_count),
+        "run_intent_finder": run_intent,
+        "intent_reason": intent_reason,
         "run_security_finder": risky,
     }
 
@@ -334,10 +559,12 @@ def _route_cli(argv: list[str]) -> int:
         metadata = {}
     body = metadata.get("body")
     issues = metadata.get("closingIssuesReferences")
+    issue_list = issues if isinstance(issues, list) else None
     result = route_pr(
         text,
         body if isinstance(body, str) else "",
-        len(issues) if isinstance(issues, list) else 0,
+        len(issue_list) if issue_list is not None else 0,
+        linked_issues=issue_list,
         model_risky=args.model_risky,
         repo_dir=args.repo_dir,
         semgrep_config=args.semgrep_config,

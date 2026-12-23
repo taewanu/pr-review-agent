@@ -560,3 +560,199 @@ PYTHON
         for role in ("code", "code-2", "verifier-code"):
             assert "client.py" in (tmp_path / f"prompt-{role}").read_text()
     assert len(list(clone.glob(".pr-review-*.usage.json"))) == 5
+
+
+def test_jsts_shadow_vs_selective_verification_comparison(tmp_path):
+    """Compare shadow vs selective verification end-to-end on a JS/TS diff without models."""
+
+    def run_mode(mode: str) -> dict:
+        run_dir = tmp_path / mode
+        run_dir.mkdir()
+        daemon = run_dir / "daemon"
+        daemon.mkdir()
+        for pattern in ("*.sh", "*.py", "*.sb"):
+            for script in DAEMON.glob(pattern):
+                shutil.copyfile(script, daemon / script.name)
+        (daemon / "review_mcp.py").write_text("import sys\nassert sys.argv[1:] == ['--help']\n")
+
+        clone = run_dir / "clone"
+        clone.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=clone, text=True).strip()
+
+        def commit(message):
+            git(
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                message,
+            )
+
+        git("init", "-q")
+        git("config", "commit.gpgsign", "false")
+        (clone / "src").mkdir()
+        (clone / "src" / "settings.ts").write_text(
+            "export const app = 'demo';\n"
+            "export const mode = 'local';\n"
+            "export const retries = 1;\n"
+            "const feature_enabled = true;\n"
+        )
+        git("add", "src/settings.ts")
+        commit("base")
+        (clone / "src" / "settings.ts").write_text(
+            "export const app = 'demo';\n"
+            "export const mode = 'local';\n"
+            "export const retries = 1;\n"
+            "const feature_enabled = false;\n"
+        )
+        git("add", "src/settings.ts")
+        commit("disable feature flag")
+        (run_dir / "patch").write_text(
+            git("show", "--format=", "HEAD", "--", "src/settings.ts") + "\n"
+        )
+
+        contradicted = {
+            "path": "src/settings.ts",
+            "line": 4,
+            "severity": "nit",
+            "type": "bug",
+            "confidence": 90,
+            "body": "**`feature_enabled` is set to `true`.**",
+            "quote": "const feature_enabled = false;",
+            "verification_gap": "The changed line was verified in the reviewed diff.",
+        }
+        payloads = {
+            "code": {"summary": "Flag looks enabled.", "comments": [contradicted]},
+            "verifier-code": {
+                "summary": "No real defects.",
+                "decisions": [{"index": 0, "action": "drop"}],
+            },
+            "empty": {"summary": "Clean.", "comments": []},
+        }
+        for role, data in payloads.items():
+            (run_dir / role).write_text("```json\n" + json.dumps(data) + "\n```\n")
+
+        with (daemon / "lib.sh").open("a") as lib:
+            lib.write(r"""
+require_commands() { :; }
+require_review_harness() { :; }
+require_app_key() { :; }
+app_auth_init() {
+  PRA_APP_ID=1 PRA_INSTALLATION_ID=1 PRA_BOT_LOGIN_GQL=test PRA_BOT_LOGIN_REST=test
+}
+app_auth_warm() { :; }
+session_pause_active() { return 1; }
+acquire_pr_lock() { echo "$HOME/lock"; }
+release_pr_lock() { :; }
+acquire_claude_slot() { echo 1; }
+release_claude_slot() { :; }
+record_usage_observation() { :; }
+record_route_observation() { :; }
+discover_sentinel_sha() { :; }
+find_status_comment() { :; }
+derive_pr_metadata() {
+  local head
+  head="$(git -C "$HOME/clone" rev-parse HEAD)"
+  jq -cn --arg h "$head" '{
+    headRefOid:$h,headRepositoryOwner:{login:"owner"},headRepository:{name:"repo"},
+    baseRefOid:$h,headRefName:"work",baseRefName:"main",
+    body:"## Intent\n\nDoor: two-way | one-way\n\n## Summary\n\nCloses #\n"
+  }'
+}
+make_clone_dir() {
+  if [[ "$1" == pr-review-agent ]]; then echo "$HOME/clone"
+  else mkdir -p "$HOME/risk/clone"; echo "$HOME/risk/clone"; fi
+}
+checkout_pr_head() { :; }
+run_with_app_token() {
+  case "$*" in
+    *"gh pr diff "*) cat "$HOME/patch" ;;
+    *review_guidance.py*) : ;;
+    *) echo "unexpected GitHub operation" >> "$HOME/error"; return 1 ;;
+  esac
+}
+run_agent_agy() {
+  echo "$4 $REVIEW_MODEL $REVIEW_EFFORT" >>"$HOME/calls"
+  echo '{"risky":false}' >"$3"
+}
+run_agent_codex() {
+  local step="${PRA_UI_AGENT_NAME:-$4}"
+  echo "$step" >>"$HOME/calls"
+  test -n "$BOUNDED_STATE" || return 1
+  if [[ "$step" == verifier-code ]]; then
+    echo 18400 >"$3.tokens"
+    cat >"$3.usage.json" <<'JSON'
+{"role":"verifier-code","harness":"codex","model":"gpt-5.6-luna","elapsed_ms":7800,"usage":[
+  {"input_tokens":17900,"output_tokens":500,"cache_read_input_tokens":13500}
+]}
+JSON
+  else
+    echo 32000 >"$3.tokens"
+    cat >"$3.usage.json" <<'JSON'
+{"role":"code","harness":"codex","model":"gpt-5.6-luna","elapsed_ms":10500,"usage":[
+  {"input_tokens":31200,"output_tokens":800,"cache_read_input_tokens":24000}
+]}
+JSON
+  fi
+  if [[ -f "$HOME/$step" ]]; then cat "$HOME/$step" >"$3"; else cat "$HOME/empty" >"$3"; fi
+}
+""")
+        result = subprocess.run(
+            ["bash", daemon / "review-pr.sh", "--workflow-test", "--app-id", "1", PR],
+            env={
+                "HOME": str(run_dir),
+                "PATH": os.environ["PATH"],
+                "PRA_BOUNDED_REVIEW": mode,
+                "PRA_CONTEXT_MAP": "select",
+                "SEMGREP_CONFIG": str(run_dir / "absent.yaml"),
+            },
+            text=True,
+            capture_output=True,
+            timeout=45,
+        )
+        assert result.returncode == 0, result.stderr
+        assert not (run_dir / "error").exists(), result.stderr
+        return {
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "calls": (run_dir / "calls").read_text().splitlines(),
+            "reflection": json.loads((clone / ".pr-review-reflection.json").read_text()),
+            "findings": json.loads((clone / ".pr-review-findings.json").read_text()),
+            "attribution": json.loads((clone / ".pr-review-cost-attribution.json").read_text()),
+        }
+
+    shadow = run_mode("shadow")
+    selective = run_mode("selective")
+
+    # Both modes skip Intent Finder on the unfilled PR template.
+    for arm in (shadow, selective):
+        assert (
+            "intent role skipped: no actionable requirement in description or linked issues"
+            in (arm["stderr"])
+        )
+        assert "intent" not in arm["calls"]
+        assert "dryrun_count=0" in arm["stdout"]
+
+    # Shadow runs verifier-code and records contradicted_indices=[0], kept_by_verifier=[].
+    assert "verifier-code" in shadow["calls"]
+    assert shadow["reflection"]["contradicted_indices"] == [0]
+    assert shadow["reflection"]["kept_by_verifier"] == []
+
+    # Selective skips verifier-code completely while keeping identical final findings.
+    assert "verifier-code" not in selective["calls"]
+    assert selective["reflection"]["verify_indices"] == []
+    assert selective["reflection"]["contradicted_indices"] == [0]
+    assert selective["findings"]["comments"] == shadow["findings"]["comments"] == []
+    assert (
+        selective["attribution"]["totals"]["total_tokens"]
+        < shadow["attribution"]["totals"]["total_tokens"]
+    )
+    assert (
+        shadow["attribution"]["totals"]["total_tokens"]
+        - selective["attribution"]["totals"]["total_tokens"]
+        == 18400
+    )

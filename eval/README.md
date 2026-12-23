@@ -42,6 +42,30 @@ empty sequence. Exit 2 means invalid startup arguments or unavailable revisions.
 These measurements cover returned text only. They cannot establish review quality,
 model token usage or the cost of a live review.
 
+## Selective role activation and verification comparison (offline)
+
+Use `eval/selective_activation.py` to measure two offline P1 comparisons against
+frozen fixtures (`eval/selective_activation_fixtures.jsonl`) without calling any
+provider CLI or GitHub API:
+
+1. **Intent Finder gating (`--mode intent`)**: compares legacy non-empty-body gating
+   against deterministic `route_diff.route_pr` gating when a PR has no actionable
+   requirement (unfilled templates, checklists, bare issue refs, trivial stubs) vs
+   actionable descriptions or linked issues, while checking risk overrides.
+2. **Selective vs shadow verification (`--mode verification`)**: runs both modes
+   through `daemon/review_reflection.py` and `daemon/apply_edits.py` across JS/TS
+   (contradicted-only, mixed bug + contradicted nit, risky, uncertain) and Python
+   cases, reporting recall, rejected true findings, skipped Verifier calls, and
+   recorded token/latency savings.
+
+```sh
+mise exec -- python3 eval/selective_activation.py
+mise exec -- python3 eval/selective_activation.py --mode verification --json
+```
+
+Exit 0 confirms zero false-negative Intent skips, preserved risk overrides, and zero
+rejected true findings. Exit 1 flags a recall regression or broken risk override.
+
 ## fixtures.jsonl
 
 One JSON object per line. To replay a case after the bug was fixed, pin both the
