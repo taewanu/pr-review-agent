@@ -103,7 +103,7 @@ export function useSetup() {
       (!isHarness(configuration.settings.harness)
         ? 'The saved CLI is invalid. Choose a supported CLI to repair it.'
         : '') ||
-      (draft
+      (draft && Object.keys(settingsPatch(savedSettings, initialSettings)).length
         ? 'Resumed unsaved draft. Nothing has been written to .env yet.'
         : 'Changes stay in a draft until you save.'),
   );
@@ -141,15 +141,19 @@ export function useSetup() {
   }, [busyOperation]);
 
   useEffect(() => {
-    if (!saved && settings !== initialSettings)
-      try {
-        const patch = settingsPatch(savedSettings, settings);
-        if (Object.keys(patch).length) writeDraft(savedSettings.harness, patch);
-        else clearDraft();
-      } catch {
-        setNotice('Could not save the draft; keep this terminal open until you save.');
-      }
-  }, [initialSettings, settings, saved, savedSettings]);
+    if (saved) return;
+    const patch = settingsPatch(savedSettings, settings);
+    if (settings === initialSettings) {
+      if (draft && !configuration.error && !Object.keys(patch).length) clearDraft();
+      return;
+    }
+    try {
+      if (Object.keys(patch).length) writeDraft(savedSettings.harness, patch);
+      else clearDraft();
+    } catch {
+      setNotice('Could not save the draft; keep this terminal open until you save.');
+    }
+  }, [configuration.error, draft, initialSettings, settings, saved, savedSettings]);
   useEffect(() => () => operation.current?.abort(), []);
 
   const selectHarness = (harness: Harness) => {

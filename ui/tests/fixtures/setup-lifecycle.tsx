@@ -56,6 +56,15 @@ await act(async () => current.update('model', 'edited'));
 const legacyPath = join(stateDir, drafts()[0]);
 await unmount();
 
+saveConfig('claude', 'edited');
+await mount();
+assert.equal(drafts().length, 0, 'opening setup clears a patch already applied to .env');
+await unmount();
+saveConfig('claude', 'initial');
+await mount();
+assert.equal(current.settings.model, 'initial', 'an applied draft cannot shadow later settings');
+await unmount();
+
 const legacyDraft = JSON.stringify({
   harness: 'claude',
   model: 'legacy-model',
