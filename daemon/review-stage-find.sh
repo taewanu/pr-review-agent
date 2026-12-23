@@ -80,6 +80,7 @@ stage_timer_end route
 PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
 PR_RISKY="$(jq -r '.risky' <<<"$route")"
 RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
+INTENT_REASON="$(jq -r '.intent_reason // ""' <<<"$route")"
 risky_path_count="$(jq '.risky_paths | length' <<<"$route")"
 semgrep_rule_count="$(jq '.semgrep_findings | length' <<<"$route")"
 REVIEW_EFFORT="$(resolve_review_effort "$SCRIPT_DIR/../.env")"
@@ -146,7 +147,11 @@ if [[ "$RUN_INTENT_FINDER" == true ]]; then
 else
   LENS_LABELS=(code)
   LENS_RAW_FILES=("$RAW_FILE")
-  log_info "intent role skipped: no description and no linked issue"
+  if [[ "$INTENT_REASON" == no_actionable_requirement ]]; then
+    log_info "intent role skipped: no actionable requirement in description or linked issues"
+  else
+    log_info "intent role skipped: no description and no linked issue"
+  fi
 fi
 if [[ "$RUN_SECURITY_FINDER" == true ]]; then
   LENS_LABELS+=(security)
