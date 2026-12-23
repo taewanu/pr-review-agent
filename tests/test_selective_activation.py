@@ -138,6 +138,7 @@ def test_cli_exits_nonzero_if_selective_verification_drops_true_finding(tmp_path
             "summary": "Claim.",
             "comments": [
                 {
+                    "bug_id": "labeled-bug",
                     "path": "src/settings.ts",
                     "line": 4,
                     "severity": "nit",
@@ -194,3 +195,16 @@ def test_cli_exits_nonzero_if_selective_verification_drops_true_finding(tmp_path
     assert completed.returncode == 1
     summary = json.loads(completed.stdout)["verification_comparison"]["summary"]
     assert summary["rejected_true_findings"] == 1
+
+
+def test_unrelated_finding_on_same_line_does_not_credit_expected_bug():
+    expected = [{"id": "real-bug", "path": "src/a.ts", "line": 4}]
+    unrelated = [
+        {"path": "src/a.ts", "line": 4},
+        {"bug_id": None, "path": "src/a.ts", "line": 4},
+        {"bug_id": "other-bug", "path": "src/a.ts", "line": 4},
+    ]
+    assert selective_activation._matched_bug_ids(unrelated, expected) == set()
+    assert selective_activation._matched_bug_ids(
+        [{"bug_id": "real-bug", "path": "src/a.ts", "line": 4}], expected
+    ) == {"real-bug"}

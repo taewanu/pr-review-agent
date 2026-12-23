@@ -48,20 +48,11 @@ def _matched_bug_ids(
     expected_bugs: list[dict[str, Any]],
 ) -> set[str]:
     expected_by_id = {bug["id"] for bug in expected_bugs if isinstance(bug.get("id"), str)}
-    expected_by_loc = {
-        (bug.get("path"), bug.get("line")): bug["id"]
-        for bug in expected_bugs
-        if isinstance(bug.get("id"), str)
-    }
     matched: set[str] = set()
     for finding in findings:
         bug_id = finding.get("bug_id")
         if isinstance(bug_id, str) and bug_id in expected_by_id:
             matched.add(bug_id)
-            continue
-        loc = (finding.get("path"), finding.get("line"))
-        if loc in expected_by_loc:
-            matched.add(expected_by_loc[loc])
     return matched
 
 
