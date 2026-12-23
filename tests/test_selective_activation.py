@@ -270,3 +270,16 @@ def test_verification_replay_forwards_intent_text_for_missing_requirement_quotes
     assert result["shadow_recall_hits"] == 1
     assert result["selective_recall_hits"] == 1
     assert result["final_findings_match"] is True
+
+
+def test_cli_exits_nonzero_when_no_fixtures_match_mode(tmp_path):
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPT), "--fixtures", str(empty), "--mode", "verification"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 1
+    assert "no 'verification_comparison' fixtures found" in completed.stderr

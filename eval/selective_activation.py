@@ -347,9 +347,13 @@ def run_comparison(fixtures_path: Path, *, mode: str = "all") -> dict[str, Any]:
     report: dict[str, Any] = {"fixtures": str(fixtures_path), "mode": mode}
     if mode in ("all", "intent"):
         intent_cases = [item for item in fixtures if item.get("kind") == "intent_gating"]
+        if not intent_cases:
+            raise ValueError(f"no 'intent_gating' fixtures found in {fixtures_path}")
         report["intent_gating"] = evaluate_intent_cases(intent_cases)
     if mode in ("all", "verification"):
         verify_cases = [item for item in fixtures if item.get("kind") == "verification_comparison"]
+        if not verify_cases:
+            raise ValueError(f"no 'verification_comparison' fixtures found in {fixtures_path}")
         report["verification_comparison"] = evaluate_verification_cases(verify_cases)
     return report
 
@@ -431,7 +435,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("all", "intent", "verification"), default="all")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
-    report = run_comparison(args.fixtures, mode=args.mode)
+    try:
+        report = run_comparison(args.fixtures, mode=args.mode)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
