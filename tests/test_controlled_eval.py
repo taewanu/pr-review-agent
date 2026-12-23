@@ -173,6 +173,23 @@ def test_intent_verifier_requires_matching_frozen_claims(tmp_path):
     assert report["candidate"]["description_mismatches"] == 3
 
 
+@pytest.mark.parametrize(
+    ("side", "line", "patch"),
+    [
+        ("old", 1, "--- a/example.py\n+++ b/example.py\n@@ -1 +0,0 @@\n-guard()\n"),
+        ("file", None, "old mode 100755\nnew mode 100644\n"),
+    ],
+)
+def test_verifier_keeps_old_line_and_file_evidence(tmp_path, side, line, patch):
+    case = fixture("pr-review-agent-152")
+    case["diff"] = "diff --git a/example.py b/example.py\n" + patch
+    case["labels"][0].update(path="example.py", side=side, line=line)
+    result = cli("--fixtures", write_fixture(tmp_path, case), "--json")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["baseline"]["recall_hits"] == report["candidate"]["recall_hits"] == 3
+
+
 @pytest.mark.parametrize("repeat_count", [0, 2])
 def test_insufficient_matched_runs(tmp_path, repeat_count):
     case = fixture("pr-review-agent-210")

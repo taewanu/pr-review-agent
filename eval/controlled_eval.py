@@ -40,12 +40,19 @@ class Label(FixtureModel):
     id: Nonempty
     verdict: Literal["bug", "duplicate", "overcall", "description_mismatch"]
     path: Nonempty
-    line: Annotated[int, Field(gt=0)]
+    line: Annotated[int, Field(gt=0)] | None = None
+    side: Literal["new", "old", "file"] = "new"
     body: Nonempty
     quote: str | None = None
     critical: bool = False
     duplicate_of: str | None = None
     severity: Literal["important", "nit"] = "important"
+
+    @model_validator(mode="after")
+    def check_line(self) -> Self:
+        if (self.line is None) != (self.side == "file"):
+            raise ValueError("old/new evidence needs a line; file evidence must omit it")
+        return self
 
 
 class Usage(FixtureModel):
@@ -156,9 +163,9 @@ def finding(label: Label, role: str) -> dict:
         "label_id": label.id,
         "finder": role,
         "path": label.path,
-        "line": label.line,
+        "line": label.line or 0,
         "body": label.body,
-        "quote": label.quote,
+        "quote": label.quote if label.side == "new" else None,
         "severity": label.severity,
         "type": "intent" if role == "intent" else "bug",
         "description_only": label.verdict == "description_mismatch",
@@ -215,18 +222,19 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
         decisions = []
         for comment in batch["comments"]:
             index = comment["index"]
-            if comment["label_id"] in observed.drop:
+            label = labels[comment["label_id"]]
+            if label.id in observed.drop:
                 decisions.append(apply_edits.EditDecision(index=index, action="drop"))
             else:
                 decisions.append(
                     apply_edits.EditDecision(
                         index=index,
                         action="keep",
-                        intent_quote=observed.intent_quotes.get(comment["label_id"]),
+                        intent_quote=observed.intent_quotes.get(label.id),
                         changed_path=apply_edits.ChangedPath(
-                            path=comment["path"],
-                            side="new",
-                            line=comment["line"],
+                            path=label.path,
+                            side=label.side,
+                            line=label.line,
                             reason="Evidence at the frozen change",
                         ),
                     )
