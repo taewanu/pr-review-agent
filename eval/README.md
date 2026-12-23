@@ -44,14 +44,16 @@ model token usage or the cost of a live review.
 
 ## fixtures.jsonl
 
-One JSON object per line. Each pins a PR to the commit where the bug was live, so
-the fixture stays reproducible even after the bug is fixed and the PR merged.
+One JSON object per line. To replay a case after the bug was fixed, pin both the
+code under review and the historical comparison base.
 
 | field | meaning |
 |---|---|
 | `id` | stable slug, `<repo>-<pr>-<short-topic>` |
 | `pr_url` | the PR |
-| `at_sha` | commit where the bug is live (usually the finding's `original_commit_id`, i.e. the pre-fix commit). The harness reviews here via `review-pr.sh --dry-run --at-sha`. |
+| `at_sha` | full commit SHA where the bug is live (usually the finding's `original_commit_id`, i.e. the pre-fix commit) |
+| `base_sha` | full historical diff base SHA for a code-only replay |
+| `replay_snapshot` | alternative to `base_sha`: trusted frozen snapshot path relative to the fixture manifest (see [replay modes](../docs/running.md#replay-a-historical-revision)) |
 | `bug.path` | file the bug lives in |
 | `bug.line` | approximate line, or `null`; the judge matches on path + summary, not exact line |
 | `bug.summary` | one line describing the defect, precise enough for the judge to decide "did the review surface this" |
@@ -60,16 +62,15 @@ the fixture stays reproducible even after the bug is fixed and the PR merged.
 
 ## How a fixture reproduces its bug
 
-`at_sha` is the commit before the fix. `review-pr.sh --dry-run --at-sha <at_sha>`
-diffs `base...<at_sha>` and checks out that commit, so the lenses see the buggy
-code exactly as it was when the bug was live. Verified for the anchor case
-(`sounds-abroad#165` at `b5de9d92`): the cross-country scroll guard is absent
-there, present at the merge head.
+`--at-sha` reviews the exact diff from the supplied historical base to the pinned
+head. Legacy fixtures with only `at_sha` report an error until a historical base
+or snapshot is supplied. The harness records replay provenance per result and
+does not fall back to the live PR. Code-only cases cannot measure Intent recall;
+use a frozen snapshot for cases with Intent labels.
 
 **Invariant every fixture must satisfy:** `bug.path` appears in the
-`base...at_sha` compare diff, where `base` is the PR's *actual* base branch (not
-always `main`). Check with
-`gh api "repos/OWNER/REPO/compare/BASE...AT_SHA" -H "Accept: application/vnd.github.diff"`.
+`git diff BASE_SHA AT_SHA` output, where `BASE_SHA` is the PR's historical diff
+base, not the current tip of its base branch.
 A stacked PR whose bug lives in code introduced by its base branch fails this
 (the file isn't in the PR's own diff) and is not a usable `--at-sha` fixture;
 `sounds-abroad#185` was dropped for exactly this reason.
@@ -133,5 +134,5 @@ The target is to retain the three bugs and put the three corrections in the one
 note, with no duplicate or overcall.
 
 This uses the same authenticated dry run and Claude judge as the other cases.
-The pin fixes the code head, not the live PR description or the base branch.
-If either changes, check those inputs before comparing a rerun to the baseline.
+The checked-in PR 561 case does not have a frozen snapshot yet. Supply one before
+grading its description claims; code-only replay cannot reproduce that baseline.

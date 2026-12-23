@@ -90,7 +90,7 @@ def test_code_and_security_finder_working_tree_does_not_contain_pr_claims(tmp_pa
     REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
     PRA_APP_ID=1
     PRA_INSTALLATION_ID=2
-    meta='{{"body":"private-pr-description","closingIssuesReferences":[
+    review_meta='{{"body":"private-pr-description","closingIssuesReferences":[
       {{"number":123,"repository":{{"name":"repo","owner":{{"login":"owner"}}}}}}
     ]}}'
     run_with_app_token() {{ printf '%s' '{{"body":"private-linked-issue"}}'; }}
@@ -169,7 +169,7 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     REVIEW_AGENT_TIMEOUT=10
     REVIEW_HARNESS=claude REVIEW_MODEL=test CODE_FINDER_COUNCIL_MODELS=first,second
     TRUNCATED_COUNT=0
-    meta='{{"body":"private-pr-description"}}'
+    review_meta='{{"body":"private-pr-description"}}'
     INTENT_DIR=""
     INTENT_FILE=""
     run_agent() {{
@@ -259,7 +259,7 @@ def _run_routing(
     INTENT_DIR=""
     INTENT_FILE=""
     trap '[[ -z "$INTENT_DIR" ]] || rm -rf -- "$INTENT_DIR"' EXIT
-    meta="$4"
+    review_meta="$4"
     export PR_REVIEW_STATE_DIR="$SCRATCH/state"
     export PRA_UI_EVENTS="$SCRATCH/events"
     touch "$PRA_UI_EVENTS"

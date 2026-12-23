@@ -6,6 +6,15 @@ if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
   check_workflow_head "$(jq -r '.headRefOid' <<<"$current_meta")"
 fi
 
+if [[ -n "${REPLAY_MODE:-}" ]]; then
+  jq --arg mode "$REPLAY_MODE" --arg repo "$BASE_OWNER/$BASE_REPO" --argjson pr "$PR_NUMBER" \
+    --arg head "$HEAD_OID" --arg base "$BASE_OID" '
+    {mode:$mode, repo:$repo, pr:$pr, head_sha:$head, base_sha:$base,
+      source:(.source // "operator-pinned Git trees"),
+      omitted:(if $mode == "code-only" then ["title","body","commits","linked_issues"] else [] end)}
+  ' <<<"$review_meta" >"$SCRATCH/.pr-review-replay.json"
+fi
+
 if [[ $DRY_RUN -eq 1 ]]; then
   ui_event phase-start --name publish --message "Rendering dry-run review payload"
 else
