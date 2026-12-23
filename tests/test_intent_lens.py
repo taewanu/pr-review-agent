@@ -204,6 +204,7 @@ def test_editor_gets_pr_claims_only_through_its_prompt_for_intent_findings(tmp_p
     {intent}
     {dispatch}
     [[ -f "$SCRATCH/.pr-review-raw-intent.txt.cost" ]]
+    defer_cap=1
     for finding_type in bug intent; do
       jq -n --arg type "$finding_type" \
         '{{summary: "private-pr-description", comments: [{{type: $type}}]}}' >"$AUTHOR_FILE"
