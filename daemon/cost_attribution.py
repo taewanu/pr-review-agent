@@ -461,6 +461,7 @@ def summarize_role(record: dict[str, object]) -> dict[str, object]:
     model_name = model if isinstance(model, str) and model else "unknown"
 
     tokens = _aggregate_usage(record.get("usage"), harness_name)
+    has_turns = isinstance(record.get("turns"), list)
     raw_turns = sanitize_turns(record.get("turns"))
     turns: list[dict[str, object]] = []
     for turn in raw_turns:
@@ -475,11 +476,22 @@ def summarize_role(record: dict[str, object]) -> dict[str, object]:
             item["model"] = turn["model"]
         turns.append(item)
 
-    inputs = sanitize_inputs(record.get("inputs"))
-    instr_bytes = inputs.get("instructions_bytes", 0)
-    prompt_bytes = inputs.get("prompt_bytes", 0)
-    mcp_bytes = inputs.get("mcp_schema_bytes", 0)
-    mcp_tools = inputs.get("mcp_tool_count", 0)
+    inputs_raw = sanitize_inputs(record.get("inputs"))
+    inputs: dict[str, int] | None
+    if inputs_raw:
+        instr_bytes = inputs_raw.get("instructions_bytes", 0)
+        prompt_bytes = inputs_raw.get("prompt_bytes", 0)
+        mcp_bytes = inputs_raw.get("mcp_schema_bytes", 0)
+        mcp_tools = inputs_raw.get("mcp_tool_count", 0)
+        inputs = {
+            "instructions_bytes": instr_bytes,
+            "prompt_bytes": prompt_bytes,
+            "mcp_schema_bytes": mcp_bytes,
+            "mcp_tool_count": mcp_tools,
+            "total_input_bytes": instr_bytes + prompt_bytes + mcp_bytes,
+        }
+    else:
+        inputs = None
 
     elapsed_ms = nonneg_int(record.get("elapsed_ms"))
     tool_calls = nonneg_int(record.get("tool_calls")) or 0
@@ -495,18 +507,12 @@ def summarize_role(record: dict[str, object]) -> dict[str, object]:
         "model": model_name,
         "elapsed_ms": elapsed_ms,
         "tool_calls": tool_calls,
-        "turn_count": len(turns),
+        "turn_count": len(turns) if has_turns else None,
         "turn_1_input_tokens": turn_1_input,
         "cache_hit_ratio": cache_hit_ratio,
         **tokens,
-        "inputs": {
-            "instructions_bytes": instr_bytes,
-            "prompt_bytes": prompt_bytes,
-            "mcp_schema_bytes": mcp_bytes,
-            "mcp_tool_count": mcp_tools,
-            "total_input_bytes": instr_bytes + prompt_bytes + mcp_bytes,
-        },
-        "turns": turns,
+        "inputs": inputs,
+        "turns": turns if has_turns else None,
     }
 
 
@@ -514,9 +520,12 @@ def build_report(
     records: list[dict[str, object]], timings: dict[str, object] | None = None
 ) -> dict[str, object]:
     roles = [summarize_role(record) for record in records]
+    measured_turns = [role["turn_count"] for role in roles if role["turn_count"] is not None]
+    measured_inputs = [role["inputs"] for role in roles if role["inputs"] is not None]
+    measured_elapsed = [role["elapsed_ms"] for role in roles if role["elapsed_ms"] is not None]
     totals = {
         "roles": len(roles),
-        "turns": sum(role["turn_count"] for role in roles),
+        "turns": sum(measured_turns) if measured_turns else None,
         "total_tokens": sum(role["total_tokens"] for role in roles),
         "input_tokens": sum(role["input_tokens"] for role in roles),
         "uncached_input_tokens": sum(role["uncached_input_tokens"] for role in roles),
@@ -526,12 +535,16 @@ def build_report(
         "output_tokens": sum(role["output_tokens"] for role in roles),
         "thinking_tokens": sum(role["thinking_tokens"] for role in roles),
         "tool_calls": sum(role["tool_calls"] for role in roles),
-        "sum_role_elapsed_ms": sum(
-            role["elapsed_ms"] for role in roles if role["elapsed_ms"] is not None
+        "sum_role_elapsed_ms": sum(measured_elapsed) if measured_elapsed else None,
+        "instructions_bytes": (
+            sum(inp["instructions_bytes"] for inp in measured_inputs) if measured_inputs else None
         ),
-        "instructions_bytes": sum(role["inputs"]["instructions_bytes"] for role in roles),
-        "prompt_bytes": sum(role["inputs"]["prompt_bytes"] for role in roles),
-        "mcp_schema_bytes": sum(role["inputs"]["mcp_schema_bytes"] for role in roles),
+        "prompt_bytes": (
+            sum(inp["prompt_bytes"] for inp in measured_inputs) if measured_inputs else None
+        ),
+        "mcp_schema_bytes": (
+            sum(inp["mcp_schema_bytes"] for inp in measured_inputs) if measured_inputs else None
+        ),
     }
     total_input = totals["input_tokens"]
     totals["cache_hit_ratio"] = (
@@ -563,14 +576,17 @@ def render_summary_line(report: dict[str, object]) -> str:
         f"cache_read {totals['cache_read_input_tokens']:,} · "
         f"out {totals['output_tokens']:,})"
     ]
-    input_bytes = totals["instructions_bytes"] + totals["prompt_bytes"] + totals["mcp_schema_bytes"]
-    if input_bytes > 0:
-        parts.append(
-            f"inputs {input_bytes:,}B "
-            f"(instr {totals['instructions_bytes']:,}B · "
-            f"prompt {totals['prompt_bytes']:,}B · "
-            f"mcp {totals['mcp_schema_bytes']:,}B)"
+    if totals["instructions_bytes"] is not None:
+        input_bytes = (
+            totals["instructions_bytes"] + totals["prompt_bytes"] + totals["mcp_schema_bytes"]
         )
+        if input_bytes > 0:
+            parts.append(
+                f"inputs {input_bytes:,}B "
+                f"(instr {totals['instructions_bytes']:,}B · "
+                f"prompt {totals['prompt_bytes']:,}B · "
+                f"mcp {totals['mcp_schema_bytes']:,}B)"
+            )
     timings = report.get("timings")
     if isinstance(timings, dict):
         risk_ms = timings.get("stages", {}).get("risk_check", 0)
@@ -592,6 +608,13 @@ def render_text(report: dict[str, object]) -> str:
             if role["turn_1_input_tokens"] is not None
             else "t1_in=n/a"
         )
+        turn_count_str = str(role["turn_count"]) if role["turn_count"] is not None else "n/a"
+        bytes_str = (
+            f"instr:{inputs['instructions_bytes']:,}/prompt:{inputs['prompt_bytes']:,}/"
+            f"mcp:{inputs['mcp_schema_bytes']:,}({inputs['mcp_tool_count']})"
+            if inputs is not None
+            else "n/a"
+        )
         cache_pct = (
             f" ({role['cache_hit_ratio'] * 100:.0f}%)"
             if role["cache_hit_ratio"] is not None
@@ -603,12 +626,11 @@ def render_text(report: dict[str, object]) -> str:
             f"(in={role['input_tokens']:,} uncached={role['uncached_input_tokens']:,} "
             f"cache_read={role['cache_read_input_tokens']:,}{cache_pct} "
             f"out={role['output_tokens']:,}) "
-            f"{floor} turns={role['turn_count']} tools={role['tool_calls']} "
+            f"{floor} turns={turn_count_str} tools={role['tool_calls']} "
             f"wall={_fmt_ms(role['elapsed_ms'])} "
-            f"bytes=instr:{inputs['instructions_bytes']:,}/prompt:{inputs['prompt_bytes']:,}/"
-            f"mcp:{inputs['mcp_schema_bytes']:,}({inputs['mcp_tool_count']})"
+            f"bytes={bytes_str}"
         )
-        for turn in role["turns"]:
+        for turn in role["turns"] or []:
             lines.append(
                 f"    turn {turn['turn']}: "
                 f"in={turn['input_tokens']:,} "

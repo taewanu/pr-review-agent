@@ -568,3 +568,25 @@ def test_load_timings_ignores_invalid_lines(tmp_path, bad_line):
     timings = ca.load_timings(path)
     assert timings is not None
     assert timings["stages"] == {"checkout": 250}
+
+
+def test_historical_records_without_turns_or_inputs_report_none_and_na():
+    historical = {
+        "role": "code",
+        "harness": "codex",
+        "model": "gpt-5.6-luna",
+        "tool_calls": 3,
+        "usage": [{"input_tokens": 10000, "cache_read_input_tokens": 4000, "output_tokens": 200}],
+    }
+    report = ca.build_report([historical])
+    role = report["roles"][0]
+    assert role["turn_count"] is None
+    assert role["turns"] is None
+    assert role["inputs"] is None
+    assert report["totals"]["turns"] is None
+    assert report["totals"]["instructions_bytes"] is None
+    assert report["totals"]["prompt_bytes"] is None
+    assert report["totals"]["mcp_schema_bytes"] is None
+    text = ca.render_text(report)
+    assert "turns=n/a" in text
+    assert "bytes=n/a" in text
