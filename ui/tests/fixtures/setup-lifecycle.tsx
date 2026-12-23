@@ -480,6 +480,29 @@ assert.match(app.lastFrame() ?? '', /Esc cancels the operation/);
 await act(async () => app.stdin.write('\x1b'));
 await unmount();
 
+saveConfig('claude', 'before-error');
+await mount();
+await act(async () => current.update('model', 'draft-after-error'));
+const originalTmpdir = process.env.TMPDIR;
+try {
+  process.env.TMPDIR = join(root, '.env');
+  await act(async () => current.save(false));
+  assert.equal(current.screen, 'summary');
+  assert.equal(current.busy, false);
+  assert.equal(current.busyOperation, undefined);
+  assert.match(current.notice, /ENOTDIR/);
+  assert.equal(current.settings.model, 'draft-after-error');
+  assert.match(readFileSync(join(root, '.env'), 'utf8'), /REVIEW_MODEL=before-error/);
+} finally {
+  if (originalTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmpdir;
+}
+await unmount();
+await mount();
+assert.equal(current.settings.model, 'draft-after-error');
+await unmount();
+clearDraft();
+
 // Interactive Code Finder council editor: add, reorder, replace, trim unused, and clear.
 saveConfig('agy', 'gemini-4-neon');
 writeFileSync(

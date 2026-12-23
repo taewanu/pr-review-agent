@@ -456,8 +456,16 @@ export function useSetup() {
     setNotice(
       probe ? 'Testing models before writing .env…' : 'Validating and writing settings to .env…',
     );
-    const result = await capture('bin/setup-model.sh', args, controller.signal);
-    end();
+    let result: Awaited<ReturnType<typeof capture>>;
+    try {
+      result = await capture('bin/setup-model.sh', args, controller.signal);
+    } catch (error) {
+      setNotice(clean((error as Error).message) || 'Could not start setup. Your draft is kept.');
+      setScreen('summary');
+      return;
+    } finally {
+      end();
+    }
     if (controller.signal.aborted) {
       setNotice('Save cancelled. Your draft is still kept.');
       setScreen('summary');
