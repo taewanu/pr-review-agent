@@ -24,7 +24,7 @@ _FAILURES = {
 _FAILURE = "|".join(rf"(?P<{mode}>{pattern})" for mode, pattern in _FAILURES.items())
 _TRIGGER = re.compile(
     rf"`(?P<trigger>{_CONDITION}|{_CALL})`\s+(?:still\s+)?"
-    rf"(?:reaches `[^`\n]+` and )?(?:(?:raises?|throws?|causes?)\s+`?)?"
+    rf"(?:reaches `(?P<expr>[^`\n]+)` and )?(?:(?:raises?|throws?|causes?)\s+`?)?"
     rf"(?:{_FAILURE})\b`?(?=[.!?](?:\s|$)|\n|$)",
     re.IGNORECASE,
 )
@@ -55,11 +55,11 @@ class Survivor:
     decision: dict
 
 
-def _facts(body: str) -> Facts | None:
+def _facts(body: str) -> tuple[Facts, str | None] | None:
     # Match a literal trigger in the failure clause and a separate, explicit
     # guard recommendation. Unsupported or ambiguous wording stays separate.
     matches = {
-        (mode, re.sub(r"\s+", "", match["trigger"]))
+        (mode, re.sub(r"\s+", "", match["trigger"]), _normalize_expr(match["expr"]))
         for match in _TRIGGER.finditer(body)
         for mode in _FAILURES
         if match[mode] is not None
@@ -67,8 +67,16 @@ def _facts(body: str) -> Facts | None:
     remedy = _REMEDY.search(body)
     if len(matches) != 1 or remedy is None:
         return None
-    failure, trigger = matches.pop()
-    return Facts(failure, trigger, "guard:" + re.sub(r"\s+", "", remedy["condition"]))
+    failure, trigger, expr = matches.pop()
+    return Facts(failure, trigger, "guard:" + re.sub(r"\s+", "", remedy["condition"])), expr
+
+
+def _normalize_expr(expr: str | None) -> str | None:
+    if expr is None:
+        return None
+    expr = expr.strip()
+    # Preserve whitespace that could be part of a string literal.
+    return expr if "'" in expr or '"' in expr else " ".join(expr.split())
 
 
 def _overlap(a: dict, b: dict) -> bool:
@@ -77,13 +85,21 @@ def _overlap(a: dict, b: dict) -> bool:
     )
 
 
-def _compatible(a: Survivor, b: Survivor, anchors: dict[int, tuple[str, dict]]) -> bool:
+def _compatible(
+    a: Survivor,
+    b: Survivor,
+    anchors: dict[int, tuple[str, dict]],
+    expressions: dict[int, str | None],
+) -> bool:
     left, right = a.finding, b.finding
     roles = {finder_of(left), finder_of(right)}
     # None of the supported failure patterns proves a shared security impact.
     if a.batch == b.batch or len(roles) != 2 or "security" in roles:
         return False
     if left["path"] != right["path"] or not _overlap(left, right):
+        return False
+    expr_a, expr_b = expressions[a.index], expressions[b.index]
+    if expr_a is not None and expr_b is not None and expr_a != expr_b:
         return False
     quotes = {(finding.get("quote") or "").strip() for finding in (left, right)} - {""}
     if len(quotes) > 1:
@@ -122,6 +138,7 @@ def consolidate(survivors: list[Survivor], diff: Diff | None) -> tuple[list[Surv
     """Return survivors and internal diagnostics, with only pairwise-proven groups merged."""
     by_facts: dict[Facts, list[Survivor]] = {}
     anchors = {}
+    expressions = {}
     for survivor in survivors:
         finding = survivor.finding
         if (
@@ -130,7 +147,8 @@ def consolidate(survivors: list[Survivor], diff: Diff | None) -> tuple[list[Surv
             or (finding["severity"], finding["type"]) in FORBIDDEN_COMBOS
         ):
             continue
-        if facts := _facts(finding["body"]):
+        if extracted := _facts(finding["body"]):
+            facts, expressions[survivor.index] = extracted
             by_facts.setdefault(facts, []).append(survivor)
             anchors[survivor.index] = (
                 resolve_finding(finding, diff) if diff is not None else (BODY, finding)
@@ -143,7 +161,7 @@ def consolidate(survivors: list[Survivor], diff: Diff | None) -> tuple[list[Surv
         by_index = {s.index: s for s in candidates}
         neighbors: dict[int, set[int]] = {i: set() for i in by_index}
         for a, b in combinations(candidates, 2):
-            if _compatible(a, b, anchors):
+            if _compatible(a, b, anchors, expressions):
                 neighbors[a.index].add(b.index)
                 neighbors[b.index].add(a.index)
         for i, peers in neighbors.items():

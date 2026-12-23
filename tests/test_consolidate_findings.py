@@ -183,6 +183,37 @@ def test_description_only_is_never_absorbed(tmp_path):
     assert json.loads(result.stdout)["comments"] == [CODE, {**INTENT, "description_only": True}]
 
 
+@pytest.mark.parametrize(("expr", "count"), [("2 / total", 2), ("1  / total", 1)])
+def test_failing_expressions_must_agree_when_both_are_named(tmp_path, expr, count):
+    quote = "return 1 / total, 2 / total"
+    code = {
+        **CODE,
+        "quote": quote,
+        "body": CODE["body"].replace("raises", "reaches `1 / total` and raises"),
+    }
+    intent_finding = {
+        **INTENT,
+        "quote": quote,
+        "body": INTENT["body"].replace("divides by zero", f"reaches `{expr}` and divides by zero"),
+    }
+    author, edits = _author_and_edits([code, intent_finding])
+    intent = tmp_path / "intent.txt"
+    intent.write_text(REQUIREMENT)
+    result = _run_main(
+        tmp_path,
+        author,
+        edits,
+        "--intent",
+        str(intent),
+        diff_text=DIFF.replace(CODE["quote"], quote),
+    )
+    assert result.returncode == 0, result.stderr
+    comments = json.loads(result.stdout)["comments"]
+    assert len(comments) == count
+    if count == 2:
+        assert comments == [code, {**intent_finding, "description_only": False}]
+
+
 def test_strongest_severity_and_valid_quote_based_anchor_survive_in_any_order(tmp_path):
     code = {**CODE, "severity": "nit", "end_line": 3}
     # The same quote shifts this three-line range out of the hunk.
