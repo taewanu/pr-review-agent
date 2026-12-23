@@ -29,6 +29,7 @@ export type Settings = {
   steps?: Partial<Record<ModelStep, string>>;
 };
 export type SettingsPatch = Partial<Settings>;
+export type SetupDraft = { baseHarness?: string; patch: SettingsPatch };
 export const settingKeys = {
   harness: 'REVIEW_HARNESS',
   model: 'REVIEW_MODEL',
@@ -135,10 +136,14 @@ export function isSettingsPatch(value: unknown): value is SettingsPatch {
   );
 }
 
-export function mergeSettings(saved: Settings, patch: SettingsPatch): Settings {
+export function mergeSettings(saved: Settings, { baseHarness, patch }: SetupDraft): Settings {
+  const { model, effort, ...otherSettings } = patch;
+  const sameHarness = patch.harness !== undefined || baseHarness === saved.harness;
   return {
     ...saved,
-    ...patch,
+    ...otherSettings,
+    model: (sameHarness ? model : undefined) ?? saved.model,
+    effort: (sameHarness ? effort : undefined) ?? saved.effort,
     steps: patch.steps ? { ...saved.steps, ...patch.steps } : saved.steps,
     stepEfforts: patch.stepEfforts
       ? { ...saved.stepEfforts, ...patch.stepEfforts }
@@ -151,6 +156,7 @@ export function settingsPatch(saved: Settings, draft: Settings): SettingsPatch {
   for (const key of fields) {
     if (draft[key] !== saved[key]) patch[key] = draft[key];
   }
+  if (patch.harness !== undefined) patch.model = draft.model;
   if (normalizedMaxParallel(saved) !== normalizedMaxParallel(draft))
     patch.maxParallel = draft.maxParallel ?? '';
   const steps = Object.fromEntries(

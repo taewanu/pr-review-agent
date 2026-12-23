@@ -192,6 +192,7 @@ writeFileSync(
   readFileSync(join(root, '.env'), 'utf8') + 'RISK_CHECK_MODEL=claude:old-risk\n',
 );
 await mount();
+await act(async () => current.update('model', 'claude-only'));
 await act(async () => current.selectEffort('low'));
 await act(async () => current.pickStep('risk-check'));
 await act(async () => current.chooseModel(''));
@@ -203,9 +204,9 @@ writeFileSync(
 );
 await mount();
 assert.equal(current.settings.harness, 'codex');
-assert.equal(current.settings.model, 'newer');
+assert.equal(current.settings.model, 'newer', 'a draft model cannot cross CLIs');
 assert.equal(current.settings.council, 'codex:new-council');
-assert.equal(current.settings.effort, 'low');
+assert.equal(current.settings.effort, 'high', 'a draft effort cannot cross CLIs');
 assert.equal(current.settings.steps?.['risk-check'], '', 'an explicit clear must resume');
 await unmount();
 clearDraft();

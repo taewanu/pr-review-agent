@@ -144,7 +144,7 @@ export function useSetup() {
     if (!saved && settings !== initialSettings)
       try {
         const patch = settingsPatch(savedSettings, settings);
-        if (Object.keys(patch).length) writeDraft(patch);
+        if (Object.keys(patch).length) writeDraft(savedSettings.harness, patch);
         else clearDraft();
       } catch {
         setNotice('Could not save the draft; keep this terminal open until you save.');
