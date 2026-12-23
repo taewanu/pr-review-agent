@@ -352,6 +352,35 @@ def test_run_review_kills_a_review_over_the_wall_clock_ceiling(tmp_path, monkeyp
     assert elapsed < 10  # killed near the 1s ceiling, not after sleep 60
 
 
+@pytest.mark.parametrize(
+    ("key", "flag", "mode"),
+    [
+        ("base_sha", "--base-sha", "code-only"),
+        ("replay_snapshot", "--replay-snapshot", "frozen-intent"),
+    ],
+)
+def test_run_review_passes_pinned_inputs_and_returns_provenance(
+    tmp_path, monkeypatch, key, flag, mode
+):
+    stub = tmp_path / "review.sh"
+    findings = tmp_path / "findings.json"
+    findings.write_text('{"comments":[]}')
+    provenance = {"mode": mode, "base_sha": "b" * 40, "head_sha": "a" * 40}
+    (tmp_path / ".pr-review-replay.json").write_text(json.dumps(provenance))
+    value = "b" * 40 if mode == "code-only" else str(tmp_path / "snapshot.json")
+    stub.write_text(
+        f'test "$1" = --at-sha && test "$2" = {"a" * 40} && '
+        f'test "$3" = {flag} && test "$4" = "{value}" || exit 1\n'
+        f"printf 'dryrun_findings=%s\\n' '{findings}'\n"
+    )
+    monkeypatch.setattr(run_eval, "REVIEW_PR", stub)
+    result = run_eval.run_review(
+        {"pr_url": "https://example/pull/1", "at_sha": "a" * 40, key: value}
+    )
+    assert result["ok"]
+    assert result["replay"] == provenance
+
+
 def test_summarize_finding_carries_the_score_and_its_reason():
     # The per-PR clone is deleted after every review, so a field absent from this
     # summary cannot be read back off a results file at all (#302).

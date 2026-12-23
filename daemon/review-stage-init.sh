@@ -5,6 +5,8 @@ KEEP_SCRATCH=0
 DRY_RUN=0
 LAST_SHA=""
 AT_SHA=""
+REPLAY_BASE=""
+REPLAY_SNAPSHOT=""
 APP_ID=""
 WORKFLOW_MODE=""
 WORKFLOW_HEAD=""
@@ -43,7 +45,6 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --at-sha)
-      # Pin code, not the live PR description, which can bias recall measurement.
       # Force dry-run: old commit findings can mis-anchor on the live PR.
       if [[ $# -lt 2 ]]; then
         log_err "--at-sha requires a value"
@@ -57,6 +58,22 @@ while [[ $# -gt 0 ]]; do
       AT_SHA="$2"
       DRY_RUN=1
       KEEP_SCRATCH=1
+      shift 2
+      ;;
+    --base-sha)
+      if [[ ! "${2:-}" =~ $full_sha ]]; then
+        log_err "--base-sha requires the full historical diff base SHA"
+        exit 1
+      fi
+      REPLAY_BASE="$2"
+      shift 2
+      ;;
+    --replay-snapshot)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        log_err "--replay-snapshot requires a local JSON file"
+        exit 1
+      fi
+      REPLAY_SNAPSHOT="$2"
       shift 2
       ;;
     --dry-run)
@@ -91,9 +108,24 @@ if [[ $# -ne 1 ]]; then
     printf -v extra_args ' %q' "${@:2}"
     log_err "$(($# - 1)) extra argument(s) after the PR URL:$extra_args"
   fi
-  log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--at-sha <sha>] [--last-sha <sha>] <pr-url>"
+  log_err "usage: review-pr.sh [--keep-scratch] [--dry-run] [--last-sha <sha>] <pr-url>"
+  log_err "       review-pr.sh [--workflow-test] --at-sha <sha> (--base-sha <sha> | --replay-snapshot <file>) <pr-url>"
   log_err "       review-pr.sh (--workflow-test | --workflow-live <head-sha>) <pr-url>"
   printf 'Example: bash daemon/review-pr.sh https://github.com/taewanu/pr-review-agent/pull/374\n' >&2
+  exit 1
+fi
+
+if [[ -n "$AT_SHA" ]]; then
+  if [[ -n "$LAST_SHA" || "${PR_REVIEW_FROM_POLL:-0}" == 1 ]]; then
+    log_err "--at-sha does not accept incremental or polling reviews"
+    exit 1
+  fi
+  if [[ (-z "$REPLAY_BASE" && -z "$REPLAY_SNAPSHOT") || (-n "$REPLAY_BASE" && -n "$REPLAY_SNAPSHOT") ]]; then
+    log_err "--at-sha requires exactly one of --base-sha or --replay-snapshot"
+    exit 1
+  fi
+elif [[ -n "$REPLAY_BASE" || -n "$REPLAY_SNAPSHOT" ]]; then
+  log_err "--base-sha and --replay-snapshot require --at-sha"
   exit 1
 fi
 

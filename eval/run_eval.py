@@ -380,12 +380,17 @@ def run_review(fixture: dict) -> dict:
     recording it cannot orphan it; preexec_fn unblocks them in the child so the
     review process itself stays killable.
 
-    Recall and labeled fixtures carry an at_sha and are reviewed pinned to that
-    commit (base...at_sha compare). A precision fixture carries no at_sha and is
+    Recall and labeled fixtures pin the head and supply a historical diff base
+    or a frozen replay snapshot. A precision fixture carries no at_sha and is
     reviewed at the PR's current HEAD via plain --dry-run (gh pr diff), which
     works on a merged PR where base...merge_sha would be an empty compare."""
     if fixture.get("at_sha"):
-        cmd = ["bash", str(REVIEW_PR), "--at-sha", fixture["at_sha"], fixture["pr_url"]]
+        cmd = ["bash", str(REVIEW_PR), "--at-sha", fixture["at_sha"]]
+        if fixture.get("base_sha"):
+            cmd.extend(["--base-sha", fixture["base_sha"]])
+        if fixture.get("replay_snapshot"):
+            cmd.extend(["--replay-snapshot", fixture["replay_snapshot"]])
+        cmd.append(fixture["pr_url"])
     else:
         cmd = ["bash", str(REVIEW_PR), "--dry-run", fixture["pr_url"]]
     global _active_child
@@ -471,6 +476,12 @@ def run_review(fixture: dict) -> dict:
         diff_file = scratch / ".pr-review-diff.txt"
         if diff_file.exists():
             diff = diff_file.read_text()
+    provenance_file = scratch / ".pr-review-replay.json" if scratch else None
+    provenance = (
+        json.loads(provenance_file.read_text())
+        if provenance_file and provenance_file.is_file()
+        else None
+    )
     return {
         "ok": proc.returncode == 0 and findings_path is not None,
         "findings": findings,
@@ -482,6 +493,7 @@ def run_review(fixture: dict) -> dict:
         "clone_holder": str(scratch.parent) if scratch else None,
         "rc": proc.returncode,
         "stderr_tail": stderr[-800:],
+        "replay": provenance,
     }
 
 
@@ -699,6 +711,8 @@ def load_fixtures(path: Path, id_filter: str | None) -> list[dict]:
         fixture = json.loads(line)
         if id_filter and id_filter not in fixture["id"]:
             continue
+        if fixture.get("replay_snapshot"):
+            fixture["replay_snapshot"] = str(path.parent / fixture["replay_snapshot"])
         fixtures.append(fixture)
     return fixtures
 
@@ -803,8 +817,21 @@ def main(argv: list[str] | None = None) -> int:
             runs_done += 1
             if not review["ok"]:
                 runs_errored += 1
-                verdicts.append({"error": True, "rationale": f"review failed rc={review['rc']}"})
-                label = "ERR"
+                verdicts.append(
+                    {
+                        "error": True,
+                        "rationale": f"review failed rc={review['rc']}",
+                    }
+                )
+                if fixture.get("at_sha") and not (
+                    fixture.get("base_sha") or fixture.get("replay_snapshot")
+                ):
+                    verdicts[-1]["rationale"] = (
+                        "historical replay requires base_sha or replay_snapshot"
+                    )
+                    label = "ERR (missing historical inputs)"
+                else:
+                    label = "ERR"
             elif is_labeled:
                 verdict = judge_labeled(fixture, review["findings"])
                 verdicts.append(verdict)
@@ -882,6 +909,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"caught={verdict['caught']} "
                     f"others={verdict['other_count']} noise={verdict['noise_count']}"
                 )
+            replay = review.get("replay")
+            if replay:
+                verdicts[-1]["replay"] = replay
+                label = f"{replay['mode']} {label}"
             if review["clone_holder"] and os.path.isdir(review["clone_holder"]):
                 shutil.rmtree(review["clone_holder"], ignore_errors=True)
             print(

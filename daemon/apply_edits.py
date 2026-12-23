@@ -16,8 +16,6 @@ Kept findings carry the Finder's body verbatim unless the Verifier consolidates
 duplicates or fixes a voice violation. Findings without a valid body are omitted.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re
@@ -37,6 +35,7 @@ from pydantic import (
 
 # This script runs by path outside a package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import consolidate_findings  # noqa: E402
 import merge_findings  # noqa: E402
 import verifier_prompt  # noqa: E402
 import voice  # noqa: E402
@@ -115,12 +114,6 @@ class EditorPayload(BaseModel):
     decisions: list[EditDecision]
 
 
-# Resolve the `list[EditDecision]` forward ref now. Under `from __future__ import
-# annotations` the field annotation is a string, and this module is run by path
-# (not registered in sys.modules), so pydantic cannot find the namespace lazily.
-EditorPayload.model_rebuild()
-
-
 def _parse_edits(raw: str) -> EditorPayload:
     if not raw.strip():
         raise ApplyError("edit-empty", "editor output is empty or whitespace-only")
@@ -137,7 +130,12 @@ def _parse_edits(raw: str) -> EditorPayload:
         raise ApplyError("edit-schema-invalid", str(exc)) from exc
 
 
-def _combine_summaries(batches: list[EditorPayload]) -> str:
+def _combine_summaries(
+    batches: list[EditorPayload],
+    survivors: list[consolidate_findings.Survivor],
+    gate_dropped: set[int],
+    absorbed_batches: set[int],
+) -> str:
     """Reconcile summaries across one or more per-Finder Verifier batches.
 
     A single batch keeps its summary verbatim. Across multiple batches, prefer
@@ -146,6 +144,19 @@ def _combine_summaries(batches: list[EditorPayload]) -> str:
     if every batch dropped all its findings, fall back to the first non-empty
     summary.
     """
+    surviving_batches = {s.batch for s in survivors}
+    batches = [
+        batch
+        for i, batch in enumerate(batches)
+        if not (i in absorbed_batches and i not in surviving_batches)
+        and (
+            not gate_dropped
+            or (
+                all(d.index not in gate_dropped for d in batch.decisions)
+                and (not survivors or any(d.action == "keep" for d in batch.decisions))
+            )
+        )
+    ]
     if len(batches) == 1:
         return batches[0].summary
     active = [
@@ -193,6 +204,7 @@ def apply_edits(
     intent_text: str = "",
     head: verifier_prompt.HeadSource | None = None,
     require_intent_quote: bool = False,
+    diagnostics: dict | None = None,
 ) -> dict:
     """Assemble the final payload by applying `edits` to the `author` draft.
 
@@ -200,7 +212,8 @@ def apply_edits(
     payloads. Every draft finding must be covered by exactly one decision across
     the payload(s), keyed by its 0-based index; a missing, duplicated, or
     out-of-range index is an error rather than a silent drop. Survivors keep
-    the draft's order and anchor. A body can be replaced for voice or a merge.
+    the draft's order. Bodies can be replaced for voice or a same-role merge.
+    Independently kept duplicates are then consolidated across Finder types.
     """
     batches = [edits] if isinstance(edits, EditorPayload) else list(edits)
     comments = author.get("comments", [])
@@ -232,6 +245,7 @@ def apply_edits(
                     f"expected {expected_indices}",
                 )
     by_index = {d.index: d for d in all_decisions}
+    batch_by_index = {d.index: i for i, batch in enumerate(batches) for d in batch.decisions}
     merged_indices: set[int] = set()
     for batch in batches:
         dropped_indices = {d.index for d in batch.decisions if d.action == "drop"}
@@ -301,7 +315,11 @@ def apply_edits(
                     for duplicate in decision.merge_indices
                 ):
                     checked = {**checked, "description_only": True}
-            survivors.append(checked)
+            survivors.append(
+                consolidate_findings.Survivor(
+                    i, batch_by_index[i], checked, decision.model_dump(exclude_none=True)
+                )
+            )
         else:
             gate_dropped.add(i)
     if dropped:
@@ -310,15 +328,22 @@ def apply_edits(
             f"editor-drop: dropped {len(dropped)} finding(s) at author index(es) {dropped}",
             file=sys.stderr,
         )
-    if gate_dropped:
-        # A batch's free-text summary can mention any finding it voted to keep.
-        batches = [
-            b
-            for b in batches
-            if all(d.index not in gate_dropped for d in b.decisions)
-            and (not survivors or any(d.action == "keep" for d in b.decisions))
-        ]
-    return {"summary": _combine_summaries(batches), "comments": survivors}
+    survivors, consolidation = consolidate_findings.consolidate(survivors, diff, head)
+    if diagnostics is not None:
+        diagnostics.update(consolidation)
+    absorbed = [i for merge in consolidation["merges"] for i in merge["merged_indices"]]
+    if absorbed:
+        print(
+            f"cross-role-consolidate: merged {len(absorbed)} duplicate(s) "
+            f"across {len(consolidation['merges'])} group(s)",
+            file=sys.stderr,
+        )
+    return {
+        "summary": _combine_summaries(
+            batches, survivors, gate_dropped, {batch_by_index[i] for i in absorbed}
+        ),
+        "comments": [s.finding for s in survivors],
+    }
 
 
 def _check_summary(summary: str, *, check_fidelity: bool) -> None:
@@ -336,6 +361,7 @@ def finalize(
     intent_text: str = "",
     head: verifier_prompt.HeadSource | None = None,
     require_intent_quote: bool = False,
+    diagnostics: dict | None = None,
 ) -> dict:
     """Return the gated final payload.
 
@@ -366,6 +392,7 @@ def finalize(
         intent_text=intent_text,
         head=head,
         require_intent_quote=require_intent_quote,
+        diagnostics=diagnostics,
     )
     _check_summary(final["summary"], check_fidelity=True)
     return final
@@ -430,8 +457,9 @@ def main() -> int:
     parser.add_argument(
         "--cap-findings",
         action="store_true",
-        help="apply the findings cap deferred for the Code Finder council",
+        help="apply the findings cap deferred until after verification and consolidation",
     )
+    parser.add_argument("--diagnostics", type=Path, help="write internal consolidation JSON")
     parser.add_argument(
         "--on-editor-error",
         choices=("discard", "post-author"),
@@ -450,6 +478,7 @@ def main() -> int:
     diff = Diff.parse(args.diff.read_text()) if edits_raw and args.diff else None
     intent_text = args.intent.read_text() if edits_raw and args.intent else ""
     head = verifier_prompt.HeadSource(args.checkout) if edits_raw and args.checkout else None
+    diagnostics = {"merges": []}
 
     def emit(payload: dict) -> int:
         truncated = args.truncated_count
@@ -458,6 +487,8 @@ def main() -> int:
             truncated += merge_findings.truncate_to_cap(candidates)
             payload = candidates.model_dump()
         payload = append_truncation_note(payload, truncated)
+        if args.diagnostics is not None:
+            args.diagnostics.write_text(json.dumps(diagnostics, indent=2) + "\n")
         print(json.dumps(payload))
         return 0
 
@@ -470,6 +501,7 @@ def main() -> int:
                 intent_text=intent_text,
                 head=head,
                 require_intent_quote=args.require_intent_quote,
+                diagnostics=diagnostics,
             )
         )
     except ApplyError as exc:
@@ -477,6 +509,7 @@ def main() -> int:
         if args.on_editor_error == "post-author" and edits_raw is not None:
             print(f"warning=editor-bypassed category={exc.category}", file=sys.stderr)
             print(f"apply_edits: {exc}", file=sys.stderr)
+            diagnostics["merges"] = []
             return emit(append_editor_bypass_note(finalize(author, None)))
         print(f"category={exc.category}", file=sys.stderr)
         print(f"apply_edits: {exc}", file=sys.stderr)

@@ -1,0 +1,65 @@
+{
+  "diff": "diff --git a/daemon/coverage.py b/daemon/coverage.py\nnew file mode 100644\nindex 0000000..74b83ee\n--- /dev/null\n+++ b/daemon/coverage.py\n@@ -0,0 +1,15 @@\n+\"\"\"Render review-coverage percentages for the per-PR status comment.\"\"\"\n+\n+\n+def coverage_percent(reviewed: int, total: int) -> float:\n+    \"\"\"Percent of a PR's changed files the daemon actually reviewed.\n+\n+    `reviewed` is the count that passed the path filters; `total` is every\n+    changed file in the diff.\"\"\"\n+    return reviewed / total * 100\n+\n+\n+def format_coverage(reviewed: int, total: int) -> str:\n+    \"\"\"One-line coverage label for the status comment, e.g. `8/10 files (80%)`.\"\"\"\n+    pct = coverage_percent(reviewed, total)\n+    return f\"{reviewed}/{total} files ({pct:.0f}%)\"\n",
+  "selected": {
+    "summary": "Reviewed the new coverage calculation and formatting functions, including the zero-file boundary case.",
+    "comments": [
+      {
+        "path": "daemon/coverage.py",
+        "line": 9,
+        "end_line": null,
+        "severity": "important",
+        "type": "bug",
+        "body": "**A zero-file input raises instead of producing coverage output.**\n- Calling `coverage_percent(0, 0)` reaches `reviewed / total` and raises `ZeroDivisionError`.\n- The function contract accepts integer counts but documents no positive-total precondition, so guard `total == 0` or define the intended empty-diff result.",
+        "quote": "    return reviewed / total * 100",
+        "confidence": 94,
+        "verification_gap": "The reviewed diff does not establish that every caller guarantees total is positive.",
+        "finder": "code",
+        "description_only": null
+      },
+      {
+        "path": "daemon/coverage.py",
+        "line": 9,
+        "end_line": null,
+        "severity": "important",
+        "type": "intent",
+        "body": "**The claimed empty-PR coverage fix is not implemented.** The commit message says this change guards against `ZeroDivisionError`, but `coverage_percent(0, 0)` still divides by zero. Add an explicit `total == 0` behavior consistent with the intended status output.",
+        "quote": "    return reviewed / total * 100",
+        "confidence": 100,
+        "verification_gap": "The supplied source directly shows division by total without a zero guard, confirming the claimed fix is absent.",
+        "finder": "intent",
+        "description_only": false
+      }
+    ]
+  },
+  "findings": {
+    "summary": "Zero-file inputs raise ZeroDivisionError instead of producing coverage output.\n\nThe promised empty-PR coverage guard is missing, so zero-file reviews still raise ZeroDivisionError.",
+    "comments": [
+      {
+        "path": "daemon/coverage.py",
+        "line": 9,
+        "end_line": null,
+        "severity": "important",
+        "type": "bug",
+        "body": "**A zero-file input raises instead of producing coverage output.**\n- Calling `coverage_percent(0, 0)` reaches `reviewed / total` and raises `ZeroDivisionError`.\n- The function contract accepts integer counts but documents no positive-total precondition, so guard `total == 0` or define the intended empty-diff result.",
+        "quote": "    return reviewed / total * 100",
+        "confidence": 94,
+        "verification_gap": "The reviewed diff does not establish that every caller guarantees total is positive.",
+        "finder": "code",
+        "description_only": null
+      },
+      {
+        "path": "daemon/coverage.py",
+        "line": 9,
+        "end_line": null,
+        "severity": "important",
+        "type": "intent",
+        "body": "**Empty-PR coverage still raises ZeroDivisionError.** The change claims to guard empty-PR coverage, but `coverage_percent(0, 0)` still divides by zero. Add explicit `total == 0` behavior consistent with the intended status output.",
+        "quote": "    return reviewed / total * 100",
+        "confidence": 100,
+        "verification_gap": "The supplied source directly shows division by total without a zero guard, confirming the claimed fix is absent.",
+        "finder": "intent",
+        "description_only": false
+      }
+    ]
+  }
+}

@@ -29,7 +29,9 @@ if ((code_member_count > 1)) && [[ -n "${FAILED_FINDER_RAWS[0]:-}" ]]; then
     esac
   done
 fi
-if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+defer_cap=0
+if ((${#LENS_RAW_FILES[@]} > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+  defer_cap=1
   merge_args+=(--defer-cap)
 fi
 merge_role_payloads "$merge_harness" "$AUTHOR_FILE" "$EXTRACT_ERR" \
@@ -70,8 +72,11 @@ fi
 
 # Do not leak the PR description into non-Intent verification.
 EDIT_ARGS=(--author "$AUTHOR_FILE" --diff "$DIFF_FILE" --checkout "$SCRATCH" --truncated-count "$TRUNCATED_COUNT")
-if ((code_member_count > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
+if ((defer_cap)); then
   EDIT_ARGS+=(--cap-findings)
+fi
+if [[ "${WORKFLOW_MODE:-}" == test ]]; then
+  EDIT_ARGS+=(--diagnostics "$SCRATCH/.pr-review-consolidation.json")
 fi
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   if [[ -z "$INTENT_DIR" ]]; then

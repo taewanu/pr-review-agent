@@ -74,7 +74,7 @@ fi
 if [[ -n "$semgrep_config" ]]; then
   route_args+=("--semgrep-config=$semgrep_config")
 fi
-route="$(python3 "$SCRIPT_DIR/route_diff.py" route "${route_args[@]}" <<<"$meta")"
+route="$(python3 "$SCRIPT_DIR/route_diff.py" route "${route_args[@]}" <<<"$review_meta")"
 PR_KIND="$(jq -r '.pr_kind' <<<"$route")"
 PR_RISKY="$(jq -r '.risky' <<<"$route")"
 RUN_INTENT_FINDER="$(jq -r '.run_intent_finder' <<<"$route")"
@@ -109,7 +109,7 @@ if [[ "$PR_RISKY" == false && "$PR_KIND" != tidying && -s "$DIFF_FILE" ]]; then
     route="$(jq -c '.run_security_finder = true' <<<"$route")"
   elif [[ "$model_risky" == true ]]; then
     PR_RISKY=true
-    route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin --model-risky <<<"$meta")"
+    route="$(python3 "$SCRIPT_DIR/route_diff.py" route "$DIFF_FILE" --meta-stdin --model-risky <<<"$review_meta")"
   fi
 fi
 CODE_FINDER_MODELS="$(jq -r '.code_finder_models' <<<"$route")"
@@ -149,8 +149,8 @@ GUIDANCE_BASENAME=".pr-review-guidance.json"
 if ! run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "${GH_API_CALL_TIMEOUT:-90}" \
   python3 "$SCRIPT_DIR/review_guidance.py" "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$BASE_OID" "$DIFF_FILE" \
   >"$SCRATCH/$GUIDANCE_BASENAME"; then
-  if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete. REVIEW.md lookup failed."
+  if [[ -n "${BOUNDED_STATE:-}${REPLAY_MODE:-}" ]]; then
+    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "${REPLAY_MODE:-Bounded} review incomplete. REVIEW.md lookup failed."
     exit 1
   fi
   log_err "REVIEW.md lookup failed for ${BASE_OWNER}/${BASE_REPO}@${BASE_OID:0:12}; continuing without guidance"

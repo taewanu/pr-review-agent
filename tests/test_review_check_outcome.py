@@ -369,7 +369,7 @@ elif [[ "$scenario" == security-healthy || "$scenario" == blocked-finder ]]; the
     CODE_FINDER_COUNCIL_MODELS=claude:unavailable
   fi
   CODE_DIR="$(mktemp -d /tmp/pr-review-test-code.XXXXXX)"
-  meta='{"body":"PR claims"}'
+  review_meta='{"body":"PR claims"}'
   build_intent_file() { printf 'PR claims\n' >"$INTENT_FILE"; }
   NUMBERED_BASENAME=numbered DIFF_FILE="$SCRATCH/diff"
   NUMBERED_FILE="$SCRATCH/$NUMBERED_BASENAME"
