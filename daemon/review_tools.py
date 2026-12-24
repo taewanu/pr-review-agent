@@ -176,12 +176,10 @@ class ReviewTools:
         self._trees[revision] = tree
         return tree
 
-    def _blob(self, revision: str, path: str, *, missing: bool = False) -> bytes | None:
+    def _blob(self, revision: str, path: str) -> bytes | None:
         tree = self._tree(revision)
         if path not in tree:
-            if missing:
-                return None
-            raise ValueError("path is not an available regular file")
+            return None
         record = tree[path]
         if record is None:
             raise ValueError("path is not a bounded regular file")
@@ -214,7 +212,10 @@ class ReviewTools:
             raise ValueError("end must be at least start")
         requested_end = end
         end = min(end, start + MAX_READ_LINES - 1)
-        lines = self._blob(self.head, path).decode("utf-8", "replace").splitlines()
+        blob = self._blob(self.head, path)
+        if blob is None:
+            return self._finish("File not found at HEAD.\n")
+        lines = blob.decode("utf-8", "replace").splitlines()
         selected = lines[start - 1 : end]
         text = "\n".join(f"{number}: {line}" for number, line in enumerate(selected, start))
         if selected:
@@ -331,8 +332,8 @@ class ReviewTools:
             for changed in paths_in_diff(selected):
                 self._allowed_path(changed)
             return self._finish(selected)
-        before = self._blob(self.base, path, missing=True)
-        after = self._blob(self.head, path, missing=True)
+        before = self._blob(self.base, path)
+        after = self._blob(self.head, path)
         if before is None and after is None:
             raise ValueError("path is not available in either revision")
         diff = self._git(
