@@ -202,6 +202,27 @@ offer_initial_review_setup() {
   run_review_model_setup
 }
 
+bounded_review_supports_configured_roles() {
+  local dotenv="$1" harness="$2" model="$3" council target step key spec
+  if [[ -n "$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$dotenv")" ]]; then
+    council="$(resolve_code_finder_council "$dotenv" 2 "$harness" "$model")" || return 1
+    while IFS= read -r target; do
+      [[ "$target" == codex:* || "$target" == agy:* ]] || return 1
+    done <<<"$council"
+  fi
+  for step in risk-check intent security verifier-code verifier-intent verifier-security; do
+    key="$(step_model_key "$step")" || return 1
+    spec="$(resolve_tunable "$key" "$dotenv")"
+    target="$(parse_step_target "$step" "$spec" "$harness" "$model")" || return 1
+    case "$step:$target" in
+      risk-check:agy:gemini-* | *:codex:*) ;;
+      risk-check:* | *:claude:*) return 1 ;;
+      *:agy:*) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
 if [[ -n "$WORKFLOW_MODE" ]]; then
   REVIEW_HARNESS=codex
   REVIEW_MODEL=gpt-5.6-luna
@@ -222,7 +243,11 @@ else
   REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
 fi
 if [[ -z "$PRA_BOUNDED_REVIEW" && "$DRY_RUN" == 0 && ("$REVIEW_HARNESS" == codex || "$REVIEW_HARNESS" == agy) ]]; then
-  PRA_BOUNDED_REVIEW=selective
+  if bounded_review_supports_configured_roles "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL" 2>/dev/null; then
+    PRA_BOUNDED_REVIEW=selective
+  else
+    log_info "standard review: configured roles are incompatible with bounded review"
+  fi
 fi
 if [[ "$PRA_BOUNDED_REVIEW" == off ]]; then
   PRA_BOUNDED_REVIEW=""

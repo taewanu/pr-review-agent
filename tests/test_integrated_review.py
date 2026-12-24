@@ -104,6 +104,33 @@ def test_bounded_mode_follows_live_harness_with_explicit_opt_out(
 
 
 @pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"CODE_FINDER_COUNCIL_MODELS": "codex:test, claude:sonnet"}, ""),
+        ({"INTENT_FINDER_MODEL": "claude:sonnet"}, ""),
+        ({"SECURITY_FINDER_MODEL": "claude:sonnet"}, ""),
+        ({"CODE_VERIFIER_MODEL": "claude:sonnet"}, ""),
+        ({"INTENT_VERIFIER_MODEL": "claude:sonnet"}, ""),
+        ({"SECURITY_VERIFIER_MODEL": "claude:sonnet"}, ""),
+        ({"RISK_CHECK_MODEL": "claude:haiku"}, ""),
+        ({"RISK_CHECK_MODEL": "agy:non-gemini"}, ""),
+        ({"RISK_CHECK_MODEL": "agy:gemini-4-neon"}, "selective"),
+        ({"CODE_FINDER_COUNCIL_MODELS": "codex:test,agy:gemini-test,claude:sonnet"}, "selective"),
+        (
+            {"CODE_FINDER_COUNCIL_MODELS": "claude:sonnet", "PRA_BOUNDED_REVIEW": "selective"},
+            "selective",
+        ),
+    ],
+)
+def test_only_compatible_role_configurations_get_the_bounded_default(tmp_path, settings, expected):
+    result = _preset(tmp_path, "", REVIEW_HARNESS="codex", REVIEW_MODEL="test-model", **settings)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[1] == expected
+    assert f"preflight: codex{' --bounded' if expected else ''}\n" in result.stderr
+    assert ("configured roles are incompatible" in result.stderr) == (not expected)
+
+
+@pytest.mark.parametrize(
     ("harness", "settings", "message"),
     [
         ("claude", {"PRA_BOUNDED_REVIEW": "selective"}, "supports only Codex and agy"),
