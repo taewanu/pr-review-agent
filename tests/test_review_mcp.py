@@ -37,11 +37,18 @@ def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
     git(repo, "config", "user.name", "Test")
     git(repo, "config", "user.email", "test@example.invalid")
     (repo / "sample.txt").write_text("one\ntwo\n")
+    deleted = repo / "deleted.txt"
+    deleted.write_text("removed source\n")
     (repo / "AGENTS.md").write_text("Repository convention")
-    git(repo, "add", "sample.txt", "AGENTS.md")
+    (repo / "templates").mkdir()
+    template = repo / "templates" / ".env.example"
+    template.write_text("PRA_MODE=old\n")
+    git(repo, "add", "sample.txt", "AGENTS.md", str(template), str(deleted))
     git(repo, "commit", "-qm", "base")
     base = git(repo, "rev-parse", "HEAD")
     (repo / "sample.txt").write_text("one\nchanged\nthree\n")
+    template.write_text("PRA_MODE=new\n")
+    deleted.unlink()
     git(repo, "commit", "-qam", "head")
     head = git(repo, "rev-parse", "HEAD")
     state = tmp_path / "budget.sqlite"
@@ -166,6 +173,50 @@ def test_budget_failure_returns_fixed_incomplete_warning(review) -> None:
                 "Review incomplete: the shared call budget is exhausted.\n"
             )
             assert str(repo) not in result.content[0].text
+
+    asyncio.run(run())
+
+
+def test_bounded_review_reads_the_public_env_template(review) -> None:
+    repo, patch, head, state = review
+    path = "templates/.env.example"
+
+    async def run() -> None:
+        async with (
+            stdio_client(parameters(repo, patch, head, state)) as streams,
+            ClientSession(*streams) as session,
+        ):
+            await session.initialize()
+            read = await session.call_tool("file_read", {"path": path})
+            assert read.content[0].text == "1: PRA_MODE=new\n"
+            diff = await session.call_tool("file_read_diff", {"path": path})
+            assert "-PRA_MODE=old\n+PRA_MODE=new\n" in diff.content[0].text
+            assert not review_budget.status(state)["incomplete"]
+
+    asyncio.run(run())
+
+
+def test_deleted_file_does_not_interrupt_bounded_fix_checks(review) -> None:
+    repo, patch, head, state = review
+
+    async def run() -> None:
+        async with (
+            stdio_client(parameters(repo, patch, head, state, role="judge-fix")) as streams,
+            ClientSession(*streams) as session,
+        ):
+            await session.initialize()
+            missing = await session.call_tool("file_read", {"path": "deleted.txt"})
+            assert missing.content[0].text == "File not found at HEAD.\n"
+            read = await session.call_tool(
+                "file_read", {"path": "sample.txt", "start": 2, "end": 2}
+            )
+            assert read.content[0].text == "2: changed\n"
+            assert review_budget.status(state)["calls"] == 2
+            assert not review_budget.status(state)["incomplete"]
+
+            restricted = await session.call_tool("file_read", {"path": ".env"})
+            assert restricted.content[0].text.startswith("Review incomplete:")
+            assert review_budget.status(state)["reason"] == "invalid_request"
 
     asyncio.run(run())
 

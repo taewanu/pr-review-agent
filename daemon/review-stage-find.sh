@@ -44,18 +44,35 @@ if [[ $DRY_RUN -eq 0 ]]; then
   fi
 fi
 
-require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
+if [[ -z "${BOUNDED_AUTO_DEFAULT:-}" ]]; then
+  require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
+fi
 
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
   BOUNDED_STATE="$CODE_DIR/budget.sqlite"
-  if ! limits="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" --init "$DIFF_FILE" --numbered "$NUMBERED_FILE" --head "$HEAD_OID")"; then
-    log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during setup"
-    exit 1
-  fi
-  BOUNDED_CODE_DIFF="$(jq -er .patch_mode <<<"$limits")"
-  log_info "Bounded review $limits"
+  budget_rc=0
+  limits="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" --init "$DIFF_FILE" \
+    --numbered "$NUMBERED_FILE" --head "$HEAD_OID" ${BOUNDED_AUTO_DEFAULT:+--allow-oversized})" || budget_rc=$?
+  case "$budget_rc" in
+    0)
+      BOUNDED_CODE_DIFF="$(jq -er .patch_mode <<<"$limits")"
+      log_info "Bounded review $limits"
+      ;;
+    3)
+      log_info "standard review: $limits"
+      BOUNDED_STATE=""
+      PRA_BOUNDED_REVIEW=""
+      ;;
+    *)
+      log_failure "$FAIL_REVIEW_AGENT" "$PR_URL" "$HEAD_OID" "Bounded review incomplete during setup"
+      exit 1
+      ;;
+  esac
+fi
+if [[ -n "${BOUNDED_AUTO_DEFAULT:-}" ]]; then
+  require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
 fi
 DIFF_SECTIONS="$(LC_ALL=C awk '
   sub(/^ *│diff --git /, "") {

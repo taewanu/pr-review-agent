@@ -811,12 +811,17 @@ def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_pat
 
 
 @pytest.mark.parametrize("scenario", ["bounded-council", "bounded-risky"])
-def test_incomplete_tool_use_blocks_dry_run_even_with_successful_processes(tmp_path, scenario):
-    result = _run_review(tmp_path, "codex", scenario, dry_run=True)
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_incomplete_tool_use_blocks_review_even_with_successful_processes(
+    tmp_path, scenario, dry_run
+):
+    result = _run_review(tmp_path, "codex", scenario, dry_run=dry_run)
     assert result.returncode != 0
     assert "Bounded review incomplete" in result.stderr and "call_limit" in result.stderr
     assert not (tmp_path / ".pr-review-findings.json").exists()
     assert "dryrun_count=" not in result.stdout
+    if not dry_run:
+        assert json.loads((tmp_path / "check.json").read_text())["conclusion"] == "neutral"
 
 
 @pytest.mark.parametrize("mode", ["shadow", "selective"])
@@ -833,7 +838,7 @@ def test_only_selective_mode_can_skip_a_contradicted_batch(tmp_path, mode):
     ("mode", "flags", "skip", "patch"),
     [
         ("shadow", [], "0", "lookup"),
-        ("selective", [], "0", ""),
+        ("shadow", [], "0", ""),
         ("typo", ["--dry-run"], "0", ""),
         ("shadow", ["--dry-run"], "1", ""),
         ("", ["--dry-run"], "0", "lookup"),

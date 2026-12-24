@@ -18,7 +18,9 @@ FUTURE_MARKERS = ("CURRENT_BODY", "FUTURE_FIX", "LIVE_ISSUE", "LIVE_GUIDANCE")
 FROZEN_CLAIM = "FROZEN_CLAIM: Convert empty tallies to zero."
 
 
-def _preset(tmp_path: Path, flag: str, *, poll: bool = False) -> subprocess.CompletedProcess:
+def _preset(
+    tmp_path: Path, flag: str, *, poll: bool = False, **settings: str
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
             "bash",
@@ -28,18 +30,19 @@ set -euo pipefail
 SCRIPT_DIR="$1"
 source "$SCRIPT_DIR/lib.sh"
 require_commands() { :; }
-require_review_harness() { :; }
+require_review_harness() { printf 'preflight: %s\n' "$*" >&2; }
 resolve_review_harness() { printf '%s' "${REVIEW_HARNESS:-missing}"; }
 resolve_review_model() { printf '%s' "${REVIEW_MODEL:-missing}"; }
-resolve_review_fallbacks() { :; }
 require_app_key() {
   printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$DRY_RUN" "$PRA_BOUNDED_REVIEW" "$REVIEW_HARNESS" \
-    "$REVIEW_MODEL" "$REVIEW_EFFORT" "$RISK_CHECK_MODEL" "$CODE_FINDER_COUNCIL_MODELS" \
-    "$SECURITY_FINDER_MODEL"
+    "$REVIEW_MODEL" "${REVIEW_EFFORT:-}" "${RISK_CHECK_MODEL:-}" "${CODE_FINDER_COUNCIL_MODELS:-}" \
+    "${SECURITY_FINDER_MODEL:-}"
   exit 0
 }
 if [[ "$2" == --workflow-live ]]; then
   set -- "$2" "$4" "$3"
+elif [[ -z "$2" ]]; then
+  set -- "$3"
 else
   set -- "$2" "$3"
 fi
@@ -57,6 +60,7 @@ source "$SCRIPT_DIR/review-stage-init.sh"
             "PATH": os.environ["PATH"],
             "PR_REVIEW_FROM_POLL": "1" if poll else "0",
             "HOME": str(tmp_path),
+            **settings,
         },
         timeout=15,
     )
@@ -70,6 +74,99 @@ def test_workflow_flags_are_explicit_single_pr_presets(tmp_path, flag, dry):
         f"{dry}|selective|codex|gpt-5.6-luna|low|agy:gemini-4-neon|"
         "codex:gpt-5.6-luna,codex:gpt-5.6-terra|codex:gpt-5.6-luna"
     )
+
+
+@pytest.mark.parametrize(
+    ("harness", "flag", "mode", "expected"),
+    [
+        ("codex", "", None, "selective"),
+        ("agy", "", None, "selective"),
+        ("codex", "", "off", ""),
+        ("agy", "", "off", ""),
+        ("claude", "", None, ""),
+        ("codex", "--dry-run", None, ""),
+        ("agy", "--dry-run", None, ""),
+        ("codex", "--workflow-test", "off", ""),
+    ],
+)
+def test_bounded_mode_follows_live_harness_with_explicit_opt_out(
+    tmp_path, harness, flag, mode, expected
+):
+    settings = {"REVIEW_HARNESS": harness, "REVIEW_MODEL": "test-model"}
+    if mode is not None:
+        settings["PRA_BOUNDED_REVIEW"] = mode
+    result = _preset(tmp_path, flag, poll=not flag, **settings)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[1] == expected
+    if harness == "codex":
+        assert f"preflight: codex{' --bounded' if expected else ''}\n" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"CODE_FINDER_COUNCIL_MODELS": "codex:test, claude:sonnet"}, ""),
+        ({"INTENT_FINDER_MODEL": "claude:sonnet"}, ""),
+        ({"SECURITY_FINDER_MODEL": "claude:sonnet"}, ""),
+        ({"CODE_VERIFIER_MODEL": "claude:sonnet"}, ""),
+        ({"INTENT_VERIFIER_MODEL": "claude:sonnet"}, ""),
+        ({"SECURITY_VERIFIER_MODEL": "claude:sonnet"}, ""),
+        ({"RISK_CHECK_MODEL": "claude:haiku"}, ""),
+        ({"RISK_CHECK_MODEL": "agy:non-gemini"}, ""),
+        ({"RISK_CHECK_MODEL": "agy:gemini-4-neon"}, "selective"),
+        ({"CODE_FINDER_COUNCIL_MODELS": "codex:test,agy:gemini-test,claude:sonnet"}, "selective"),
+        (
+            {"CODE_FINDER_COUNCIL_MODELS": "claude:sonnet", "PRA_BOUNDED_REVIEW": "selective"},
+            "selective",
+        ),
+    ],
+)
+def test_only_compatible_role_configurations_get_the_bounded_default(tmp_path, settings, expected):
+    result = _preset(tmp_path, "", REVIEW_HARNESS="codex", REVIEW_MODEL="test-model", **settings)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[1] == expected
+    assert f"preflight: codex{' --bounded' if expected else ''}\n" in result.stderr
+    assert ("configured roles are incompatible" in result.stderr) == (not expected)
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"REVIEW_FALLBACK_MODELS": "agy:gemini-4-neon"}, ""),
+        ({"REVIEW_FALLBACK_MODELS": "codex:backup"}, "selective"),
+        (
+            {"REVIEW_FALLBACK_MODELS": "codex:backup", "INTENT_FINDER_MODEL": "agy:gemini-4-neon"},
+            "",
+        ),
+        (
+            {"REVIEW_FALLBACK_MODELS": "agy:gemini-4-neon", "PRA_BOUNDED_REVIEW": "selective"},
+            "selective",
+        ),
+    ],
+)
+def test_live_default_preserves_cross_harness_quota_fallbacks(tmp_path, settings, expected):
+    result = _preset(tmp_path, "", REVIEW_HARNESS="codex", REVIEW_MODEL="test-model", **settings)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[1] == expected
+
+
+@pytest.mark.parametrize(
+    ("harness", "settings", "message"),
+    [
+        ("claude", {"PRA_BOUNDED_REVIEW": "selective"}, "supports only Codex and agy"),
+        ("agy", {"SKIP_EDITOR": "1"}, "requires verification enabled"),
+        (
+            "codex",
+            {"PRA_BOUNDED_REVIEW": "off", "PRA_BOUNDED_DIFF": "lookup"},
+            "PRA_BOUNDED_DIFF requires",
+        ),
+    ],
+)
+def test_invalid_bounded_configuration_fails_before_auth(tmp_path, harness, settings, message):
+    result = _preset(tmp_path, "", REVIEW_HARNESS=harness, **settings)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert result.stdout == ""
 
 
 def test_live_workflow_is_rejected_from_poll_before_auth_or_agents(tmp_path):
@@ -96,6 +193,15 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
         "stale",
         "moved",
         "late",
+        "default-live",
+        "default-moved",
+        "default-late",
+        "default-malformed",
+        "default-large-patch",
+        "default-large-guidance",
+        "default-large-restricted",
+        "explicit-large-patch",
+        "explicit-large-guidance",
         "pinned",
         "frozen",
         "frozen-drift",
@@ -105,9 +211,13 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
     ],
 )
 def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
+    live_default = case.startswith("default-")
+    explicit = case.startswith("explicit-")
+    case = case.removeprefix("default-").removeprefix("explicit-")
+    oversized = case.startswith("large-")
     malformed = case == "malformed"
     duplicate = case.startswith("duplicate-") or case == "cap"
-    publish = case in {"live", "duplicate-live"}
+    publish = case in {"live", "duplicate-live"} or (oversized and not explicit)
     requirement = "Empty rate inputs must produce a defined result."
     historical = case == "pinned" or case.startswith("frozen")
     frozen = case.startswith("frozen")
@@ -160,9 +270,19 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
         quote = "return 1 / n"
         line = 2
     git("add", "main.py", "client.py")
+    if case in {"large-patch", "large-restricted"}:
+        (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n" + "# note\n" * 2500)
+        git("add", "main.py")
+    if case == "large-guidance":
+        (clone / "AGENTS.md").write_text("Convention\n" * 1600)
+        git("add", "AGENTS.md")
+    if case == "large-restricted":
+        (clone / ".env").write_text("SETTING=value\n")
+        git("add", "-f", ".env")
     commit("test: coverage-percent helper for resolution dogfood")
     pinned = git("rev-parse", "HEAD")
-    (tmp_path / "patch").write_text(git("show", "--format=", "HEAD", "--", "main.py") + "\n")
+    patch_paths = ["main.py", ".env"] if case == "large-restricted" else ["main.py"]
+    (tmp_path / "patch").write_text(git("show", "--format=", "HEAD", "--", *patch_paths) + "\n")
     if historical:
         assert (tmp_path / "patch").read_text() == archived.read_text()
         guarded = buggy.replace(quote, "return 0.0 if total == 0 else reviewed / total * 100")
@@ -396,8 +516,12 @@ run_agent_agy() {
 run_agent_codex() {
   local step="${PRA_UI_AGENT_NAME:-$4}"
   echo "$step $REVIEW_MODEL $REVIEW_EFFORT" >>"$HOME/calls"
-  test -n "$BOUNDED_STATE" || return 1
-  if [[ "$step" == code ]]; then
+  if [[ "$CASE" == large-* && -z "$BOUNDED_STATE" ]]; then
+    echo "$step" >>"$HOME/standard-calls"
+  elif [[ -z "$BOUNDED_STATE" ]]; then
+    return 1
+  fi
+  if [[ "$step" == code && -n "$BOUNDED_STATE" ]]; then
     PYTHONPATH="$SCRIPT_DIR" python3 - "$BOUNDED_STATE" "$SCRATCH" \
       "$HEAD_OID" "$DIFF_FILE" <<'PYTHON'
 import sys
@@ -431,6 +555,8 @@ PYTHON
             HEAD if case == "stale" else git("rev-parse", "HEAD"),
             "--keep-scratch",
         ]
+    if live_default or explicit:
+        args = ["--keep-scratch"]
     result = subprocess.run(
         ["bash", daemon / "review-pr.sh", *args, "--app-id", "1", PR],
         env={
@@ -445,6 +571,20 @@ PYTHON
             "PRA_CONTEXT_MAP": "serena" if sandbox else "select",
             "PRA_MCP_PYTHON": "/untrusted/override",
             "SEMGREP_CONFIG": str(tmp_path / "absent.yaml"),
+            **(
+                {
+                    "PR_REVIEW_FROM_POLL": "1",
+                    "REVIEW_HARNESS": "codex",
+                    "REVIEW_MODEL": "gpt-5.6-luna",
+                    "REVIEW_EFFORT": "low",
+                    "RISK_CHECK_MODEL": "agy:gemini-4-neon",
+                    "RISK_CHECK_EFFORT": "low",
+                    "CODE_FINDER_COUNCIL_MODELS": "codex:gpt-5.6-luna,codex:gpt-5.6-terra",
+                }
+                if live_default or explicit
+                else {}
+            ),
+            **({"PRA_BOUNDED_REVIEW": "selective"} if explicit else {}),
         },
         text=True,
         capture_output=True,
@@ -452,6 +592,23 @@ PYTHON
     )
     assert not (tmp_path / "error").exists(), result.stderr
     writes = tmp_path / "writes"
+    if oversized:
+        reason = {
+            "large-patch": "numbered diff exceeds 16 KiB",
+            "large-guidance": "repository conventions exceed the input limit",
+            "large-restricted": "secret artifact is not available",
+        }[case]
+        assert reason in result.stderr
+        if explicit or case == "large-restricted":
+            assert result.returncode == 1, result.stderr
+            assert not (tmp_path / "calls").exists()
+            assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
+        else:
+            assert result.returncode == 0, result.stderr
+            assert "standard review:" in result.stderr
+            assert "code" in (tmp_path / "standard-calls").read_text().splitlines()
+            assert writes.read_text().splitlines() == ["status", "check", "review", "edit", "done"]
+        return
     if case in {"stale", "moved", "late"}:
         assert result.returncode == 1 and "differs from the requested SHA" in result.stderr, (
             result.stderr
@@ -461,11 +618,13 @@ PYTHON
         else:
             assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
-    if not publish:
+    if not publish and not live_default:
         assert not writes.exists()
     if malformed:
         assert result.returncode != 0 and "schema-invalid" in result.stderr, result.stderr
         assert not (clone / ".pr-review-payload.json").exists()
+        if live_default:
+            assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
     assert result.returncode == 0, result.stderr
     if historical:

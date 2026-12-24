@@ -80,7 +80,16 @@ def test_rejects_revisions_paths_roles_secrets_symlinks_and_binary(tmp_path):
     with pytest.raises(ValueError, match="full hexadecimal"):
         rt.ReviewTools(tmp_path, "HEAD", sha)
     review = rt.ReviewTools(tmp_path, sha, sha)
-    for path in ("../safe.txt", ".env.local", "AGENTS.md", ".claude/agents/role.md", "cert.pem"):
+    for path in (
+        "../safe.txt",
+        ".env",
+        ".env.local",
+        ".env.production.example",
+        ".env.example/nested.txt",
+        "AGENTS.md",
+        ".claude/agents/role.md",
+        "cert.pem",
+    ):
         with pytest.raises(ValueError):
             review.run("file_read", path=path)
     for path in ("link", "binary.txt"):
