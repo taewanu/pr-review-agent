@@ -11,6 +11,8 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESOLVE_PATH = REPO_ROOT / "daemon" / "resolve_threads.py"
 GITHUB_PR_LIB = REPO_ROOT / "daemon" / "lib-github-pr.sh"
@@ -27,6 +29,8 @@ parse_verdict = resolve_threads.parse_verdict
 # the module resolve_threads already imported.
 resolution = resolve_threads.resolution
 RESOLVED_SENTINEL = resolution.RESOLUTION_SENTINEL
+HEAD_SHA = "a" * 40
+OLD_SHA = "b" * 40
 
 
 # ---------- IncrementDiff.parse / touched (OLD side) ----------
@@ -400,33 +404,56 @@ def test_verdict_last_fence_wins():
 # ---------- Slice B: has_resolution_stamp routing (candidate vs retry) ----------
 
 
+def _stamped_body(sha: str | None, *, linked: bool = False) -> str:
+    link = (
+        f"[`{sha[:7]}:L10`](https://github.com/o/r/blob/{sha}/a.py#L10)" if linked and sha else None
+    )
+    stamp = resolution.build_stamp("loop now caps", link)
+    if sha and not linked:
+        stamp = stamp.replace(
+            RESOLVED_SENTINEL,
+            f"<!-- pr-review-agent:resolution-head:{sha} -->\n\n{RESOLVED_SENTINEL}",
+        )
+    return f"Unbounded loop.\n\n{stamp}"
+
+
+def _stamped_thread(sha: str | None = HEAD_SHA, *, linked: bool = False, **over) -> dict:
+    return _thread(root_body=_stamped_body(sha, linked=linked), has_resolution_stamp=True, **over)
+
+
 def test_noted_thread_excluded_from_candidates():
     # An already-noted open thread is never re-judged: it would otherwise get a
     # second note (and a redundant agent call) every time a later commit touches it.
-    assert select_candidates([_thread(has_resolution_stamp=True)], DIFF, "operator") == []
+    assert select_candidates([_stamped_thread()], DIFF, "operator", head_sha=HEAD_SHA) == []
 
 
 def test_all_open_excludes_noted_thread():
     # The force-push path drops the diff filter but must still skip noted threads,
     # else a rebase would re-note every prior fix.
-    out = select_candidates([_thread(has_resolution_stamp=True)], DIFF, "operator", all_open=True)
+    out = select_candidates([_stamped_thread()], DIFF, "operator", all_open=True, head_sha=HEAD_SHA)
     assert out == []
 
 
-def test_retry_selects_open_noted_daemon_thread():
-    assert select_retry_threads([_thread(has_resolution_stamp=True)], "operator") == [
-        {"thread_id": "PRRT_1"}
-    ]
+@pytest.mark.parametrize("linked", [False, True])
+def test_retry_selects_open_noted_daemon_thread(linked):
+    assert select_retry_threads(
+        [_stamped_thread(linked=linked)], "operator", HEAD_SHA, {"PRRT_1"}
+    ) == [{"thread_id": "PRRT_1"}]
 
 
 def test_retry_excludes_unnoted_thread():
     # No note yet -> nothing to retry; it flows through the judge path instead.
-    assert select_retry_threads([_thread(has_resolution_stamp=False)], "operator") == []
+    assert (
+        select_retry_threads(
+            [_thread(has_resolution_stamp=False)], "operator", HEAD_SHA, {"PRRT_1"}
+        )
+        == []
+    )
 
 
 def test_retry_excludes_resolved_thread():
     assert (
-        select_retry_threads([_thread(has_resolution_stamp=True, is_resolved=True)], "operator")
+        select_retry_threads([_stamped_thread(is_resolved=True)], "operator", HEAD_SHA, {"PRRT_1"})
         == []
     )
 
@@ -436,7 +463,7 @@ def test_retry_excludes_non_daemon_thread():
     # rooted by another login is not the bot's, stamp or not.
     assert (
         select_retry_threads(
-            [_thread(has_resolution_stamp=True, root_author="someone")], "operator"
+            [_stamped_thread(root_author="someone")], "operator", HEAD_SHA, {"PRRT_1"}
         )
         == []
     )
@@ -447,13 +474,26 @@ def test_candidate_and_retry_are_disjoint():
     # retry, never both. A touched-but-unnoted one judges; a noted one retries.
     threads = [
         _thread(thread_id="PRRT_judge", has_resolution_stamp=False),
-        _thread(thread_id="PRRT_retry", has_resolution_stamp=True),
+        _stamped_thread(thread_id="PRRT_retry"),
     ]
-    judged = {c["thread_id"] for c in select_candidates(threads, DIFF, "operator")}
-    retried = {r["thread_id"] for r in select_retry_threads(threads, "operator")}
+    judged = {
+        c["thread_id"] for c in select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    }
+    retried = {
+        r["thread_id"] for r in select_retry_threads(threads, "operator", HEAD_SHA, {"PRRT_retry"})
+    }
     assert judged == {"PRRT_judge"}
     assert retried == {"PRRT_retry"}
     assert judged.isdisjoint(retried)
+
+
+@pytest.mark.parametrize(("sha", "linked"), [(OLD_SHA, False), (OLD_SHA, True), (None, False)])
+def test_stale_or_unversioned_stamp_is_rejudged_not_retried(sha, linked):
+    threads = [_stamped_thread(sha, linked=linked)]
+    assert select_retry_threads(threads, "operator", HEAD_SHA, {"PRRT_1"}) == []
+    candidates = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    assert [thread["thread_id"] for thread in candidates] == ["PRRT_1"]
+    assert candidates[0]["finding_body"] == "Unbounded loop."
 
 
 # ---------- #159 / ADR 0019: Resolution stamp (appended to the Finding comment) ----------
@@ -648,28 +688,46 @@ def test_act_dry_run_outdated_thread_drops_anchor():
 
 # ---------- act stamps the Finding comment and resolves, through a gh stub ----------
 
+HEAD_LOOKUP = "api repos/base-owner/base-repo/pulls/17 --jq .head.sha"
+
 
 def _run_act(
     notes: list[dict],
     retry: list[dict],
     *,
     fail_ops: list[str] | None = None,
+    live_heads: tuple[str | None, ...] = (),
+    pending_path: Path | None = None,
 ):
     """Run `resolve_threads.py act` with a recording gh stub on PATH. Returns
-    (result, calls): calls is a list of argv strings in order. update_review_comment
-    and resolve_thread read only the returncode, so the stub needs no canned stdout;
-    it can be made to fail only for calls whose argv contains a given substring."""
+    (result, calls). Each item in live_heads supplies a head read; None fails it."""
     fail_ops = fail_ops or []
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
         (tmpd / "notes.json").write_text(json.dumps(notes))
         (tmpd / "retry.json").write_text(json.dumps(retry))
+        (tmpd / "heads").write_text(
+            "".join(f"{head if head is not None else 'FAIL'}\n" for head in live_heads)
+        )
         argv_log = tmpd / "argv.txt"
         stub = tmpd / "gh"
         lines = [
             "#!/usr/bin/env bash",
             f'printf "%s\\0" "$*" >> "{argv_log}"',
+            f'if [[ "$*" == "{HEAD_LOOKUP}" ]]; then',
+            f'  i="$(< "{tmpd / "reads"}")"; i=$((i+1))',
+            f'  printf "%s" "$i" > "{tmpd / "reads"}"',
+            f'  if [[ "$i" -le {len(live_heads)} ]]; then',
+            f'    head="$(sed -n "${{i}}p" "{tmpd / "heads"}")"',
+            '    [[ "$head" != FAIL ]] || exit 1',
+            '    printf "%s\\n" "$head"',
+            "  else",
+            f'    printf "%s\\n" "{HEAD_SHA}"',
+            "  fi",
+            "  exit 0",
+            "fi",
         ]
+        (tmpd / "reads").write_text("0")
         if fail_ops:
             clauses = " ".join(f'*"{op}"*) exit 1 ;;' for op in fail_ops)
             lines.append(f'case "$*" in {clauses} esac')
@@ -691,11 +749,121 @@ def _run_act(
             "--head-repo",
             "r",
             "--head-sha",
-            "abcdef1234567890",
+            HEAD_SHA,
+            "--base-owner",
+            "base-owner",
+            "--base-repo",
+            "base-repo",
+            "--pr-number",
+            "17",
         ]
+        if pending_path is not None:
+            argv += ["--pending", str(pending_path)]
         result = subprocess.run(argv, capture_output=True, text=True, env=env)
         calls = argv_log.read_text().split("\0")[:-1] if argv_log.exists() else []
         return result, calls
+
+
+@pytest.mark.parametrize(
+    ("live_heads", "expected_ops", "message", "resolved"),
+    [
+        (("b" * 40,), ["head"], "PR head changed", 0),
+        ((None,), ["head"], "could not read PR head", 0),
+        (("",), ["head"], "could not read PR head", 0),
+        ((HEAD_SHA, "b" * 40), ["head", "RC_a", "head"], "PR head changed", 0),
+        (
+            (HEAD_SHA, HEAD_SHA, "b" * 40),
+            ["head", "RC_a", "head", "PRRT_a", "head"],
+            "PR head changed",
+            1,
+        ),
+        (
+            (),
+            ["head", "RC_a", "head", "PRRT_a", "head", "RC_b", "head", "PRRT_b", "head", "PRRT_c"],
+            "2 stamped, 3 resolved",
+            3,
+        ),
+    ],
+)
+def test_act_checks_base_pr_head_before_each_mutation(live_heads, expected_ops, message, resolved):
+    notes = [
+        {
+            "thread_id": f"PRRT_{suffix}",
+            "comment_id": f"RC_{suffix}",
+            "finding_body": "Unbounded loop.",
+            "path": "a.py",
+            "line": 10,
+            "rationale": "loop now caps",
+        }
+        for suffix in ("a", "b")
+    ]
+    result, calls = _run_act(notes, [{"thread_id": "PRRT_c"}], live_heads=live_heads)
+    assert result.returncode == 0, result.stderr
+    assert message in result.stderr
+    assert int(result.stdout) == resolved
+    assert [
+        "head"
+        if call == HEAD_LOOKUP
+        else next(
+            (
+                part.split("=", 1)[1]
+                for part in call.split()
+                if part.startswith(("commentId=", "threadId="))
+            ),
+            call,
+        )
+        for call in calls
+    ] == expected_ops
+
+
+def test_act_mid_retry_head_change_stops_remaining_retries():
+    result, calls = _run_act(
+        [], [{"thread_id": "PRRT_a"}, {"thread_id": "PRRT_b"}], live_heads=(HEAD_SHA, "b" * 40)
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PR head changed" in result.stderr
+    assert "(1 retried)" in result.stderr
+    assert int(result.stdout) == 1
+    assert [calls[0], calls[-1]] == [HEAD_LOOKUP, HEAD_LOOKUP]
+    assert len(calls) == 3 and "threadId=PRRT_a" in calls[1]
+
+
+@pytest.mark.parametrize("head", [None, "", OLD_SHA])
+@pytest.mark.parametrize("stamp_first", [True, False])
+def test_act_preserves_pending_resolutions_only_when_head_is_unreadable(
+    tmp_path, head, stamp_first
+):
+    pending = tmp_path / "pending.json"
+    pending.write_text(json.dumps({"head_sha": HEAD_SHA, "thread_ids": ["retry-a", "retry-b"]}))
+    notes = [
+        {
+            "thread_id": "new",
+            "comment_id": "RC_new",
+            "finding_body": "Unbounded loop.",
+            "rationale": "loop now caps",
+        }
+    ]
+    result, calls = _run_act(
+        notes if stamp_first else [],
+        [{"thread_id": tid} for tid in ("retry-a", "retry-b")],
+        live_heads=(HEAD_SHA, head) if stamp_first else (head,),
+        pending_path=pending,
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == 0
+    assert not any("resolveReviewThread" in call for call in calls)
+    assert any("UpdateComment" in call for call in calls) == stamp_first
+    if head == OLD_SHA:
+        assert not pending.exists()
+    else:
+        expected_ids = ["new", "retry-a", "retry-b"] if stamp_first else ["retry-a", "retry-b"]
+        assert json.loads(pending.read_text()) == {"head_sha": HEAD_SHA, "thread_ids": expected_ids}
+
+
+def test_act_with_no_work_does_not_query_head():
+    result, calls = _run_act([], [])
+    assert result.returncode == 0, result.stderr
+    assert calls == []
 
 
 def test_act_stamps_comment_then_resolves():
@@ -807,8 +975,8 @@ def test_act_update_failure_leaves_thread_open():
 
 def test_act_already_stamped_skips_edit_still_resolves():
     # A re-run over a comment that already carries the stamp (its resolve had dropped):
-    # append_stamp returns None, so no second edit, but the thread is still resolved.
-    body = f"Unbounded loop.\n\n✅ _Resolved_: loop now caps\n\n{RESOLVED_SENTINEL}"
+    # No second edit is needed when the stamp is already for the reviewed head.
+    body = _stamped_body(HEAD_SHA)
     result, calls = _run_act(
         [
             {
@@ -825,6 +993,74 @@ def test_act_already_stamped_skips_edit_still_resolves():
     assert result.returncode == 0, result.stderr
     assert "UpdateComment" not in "\n".join(calls), "an already-stamped comment is not re-edited"
     assert any("resolveReviewThread" in c and "PRRT_a" in c for c in calls)
+
+
+def test_act_replaces_stale_stamp_after_rejudgment_even_without_a_link():
+    result, calls = _run_act(
+        [
+            {
+                "thread_id": "PRRT_a",
+                "comment_id": "RC_a",
+                "finding_body": _stamped_body(OLD_SHA),
+                "path": "a.py",
+                "rationale": "loop now exits at the limit",
+            }
+        ],
+        [],
+    )
+    assert result.returncode == 0, result.stderr
+    update = next(call for call in calls if "UpdateComment" in call)
+    assert update.count(RESOLVED_SENTINEL) == 1
+    assert HEAD_SHA in update and OLD_SHA not in update
+    assert "Unbounded loop." in update and "loop now exits at the limit" in update
+    assert any("resolveReviewThread" in c and "PRRT_a" in c for c in calls)
+
+
+def test_resolution_stamp_with_reply_footer_still_retries_on_matching_head():
+    body = _stamped_body(HEAD_SHA) + "\n\n<!-- pr-review-agent:reply:42 -->"
+    threads = [_thread(root_body=body, has_resolution_stamp=True)]
+    assert select_retry_threads(threads, "operator", HEAD_SHA, {"PRRT_1"}) == [
+        {"thread_id": "PRRT_1"}
+    ]
+    assert select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA) == []
+
+
+def test_act_replaces_stale_stamp_in_place_and_preserves_trailing_footer():
+    footer = "\n\n<!-- pr-review-agent:reply:42 -->\n\nOther trailing text.\n"
+    body = _stamped_body(OLD_SHA) + footer
+    threads = [_thread(root_body=body, has_resolution_stamp=True)]
+    [candidate] = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    assert candidate["finding_body"] == "Unbounded loop." + footer
+    result, calls = _run_act([candidate | {"rationale": "loop now exits at the limit"}], [])
+    assert result.returncode == 0, result.stderr
+    update = next(call for call in calls if "UpdateComment" in call)
+    assert update.count(RESOLVED_SENTINEL) == 1
+    assert HEAD_SHA in update and OLD_SHA not in update
+    assert update.endswith(RESOLVED_SENTINEL + footer)
+
+
+@pytest.mark.parametrize("live_head", [HEAD_SHA, OLD_SHA, None])
+def test_act_clears_stale_stamp_for_still_open_finding(live_head):
+    footer = "\n\n<!-- pr-review-agent:reply:42 -->\n\nOther trailing text.\n"
+    threads = [_thread(root_body=_stamped_body(OLD_SHA) + footer, has_resolution_stamp=True)]
+    [candidate] = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    result, calls = _run_act([candidate | {"fixed": False}], [], live_heads=(live_head,))
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == 0
+    assert calls[0] == HEAD_LOOKUP
+    if live_head == HEAD_SHA:
+        assert len(calls) == 2
+        assert "UpdateComment" in calls[1]
+        assert calls[1].endswith("body=Unbounded loop." + footer)
+    else:
+        assert calls == [HEAD_LOOKUP]
+
+
+def test_act_leaves_unstamped_open_finding_unchanged():
+    [candidate] = select_candidates([_thread()], DIFF, "operator", head_sha=HEAD_SHA)
+    result, calls = _run_act([candidate | {"fixed": False}], [])
+    assert result.returncode == 0, result.stderr
+    assert calls == []
 
 
 def test_act_skips_when_comment_id_missing():

@@ -105,6 +105,43 @@ dispatch_review() {
   return 0
 }
 
+retry_review_resolutions() (
+  local owner="$1" repo="$2" pr="$3" head_sha="$4" pr_url="$5"
+  local lock work count meta head_repo pending pending_head current_head
+  pending="$(resolution_pending_path "$owner" "$repo" "$pr")"
+  [[ -f "$pending" ]] || return 0
+  lock="$(acquire_pr_lock "$owner" "$repo" "$pr")" || return 0
+  work=""
+  trap 'release_pr_lock "$lock"; [[ -z "$work" ]] || rm -rf "$work"' EXIT
+  [[ -f "$pending" ]] || return 0
+  pending_head="$(jq -er '.head_sha' "$pending")" || return 1
+  if [[ "$pending_head" != "$head_sha" ]]; then
+    current_head="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
+      --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+      gh api "repos/$owner/$repo/pulls/$pr" --jq .head.sha)" || return 1
+    if [[ "$current_head" == "$head_sha" && "$current_head" =~ ^[0-9a-f]{40}$ ]]; then
+      rm -f "$pending" || return 1
+    fi
+    return 0
+  fi
+  work="$(mktemp -d "$CYCLE_OUTCOME_DIR/.retry.XXXXXX")" || return 1
+  fetch_open_review_threads "$owner" "$repo" "$pr" >"$work/threads" || return 1
+  python3 "$SCRIPT_DIR/resolve_threads.py" select-retry --threads "$work/threads" \
+    --operator "$PRA_BOT_LOGIN_GQL" --head-sha "$head_sha" --pending "$pending" >"$work/retry" || return 1
+  if ! jq -e 'length > 0' "$work/retry" >/dev/null; then
+    return 0
+  fi
+  count="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" --timeout "$PER_PR_TIMEOUT" \
+    python3 "$SCRIPT_DIR/resolve_threads.py" act --retry "$work/retry" \
+    --base-owner "$owner" --base-repo "$repo" --pr-number "$pr" --head-sha "$head_sha" \
+    --pending "$pending")" || return 1
+  if [[ "$count" != 0 ]]; then
+    meta="$(derive_pr_metadata "$pr_url")" || return 1
+    head_repo="$(jq -r '[.headRepositoryOwner.login, .headRepository.name] | join("/")' <<<"$meta")" || return 1
+    _refresh_review_verdict "$owner" "$repo" "$pr" "$head_sha" "https://github.com/$head_repo"
+  fi
+)
+
 dry_run_result_path() {
   local pr_url="$1" head_sha="$2" path
   [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] &&
@@ -182,6 +219,11 @@ for ri in "${!REPOS[@]}"; do
     if [[ "$dry_run" -eq 0 ]] && ! run_with_pr_timeout "reply-dispatch" "$pr_url" "$head_sha" \
       bash "$SCRIPT_DIR/reply-pr.sh" --app-id "$GITHUB_APP_ID" "$pr_url"; then
       log_err "reply check failed for $pr_url — continuing to review step"
+    fi
+
+    if [[ "$dry_run" -eq 0 ]] &&
+      ! retry_review_resolutions "$owner" "$repo_name" "$pr_number" "$head_sha" "$pr_url"; then
+      log_info "resolution retry failed for $pr_url (non-fatal)"
     fi
 
     last_sha=""

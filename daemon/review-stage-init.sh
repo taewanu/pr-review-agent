@@ -440,12 +440,13 @@ extract_truncated_count() {
 
 # resolution: best-effort because the review has already landed.
 resolution() {
-  local threads_file candidates_file retry_file notes_file notes_jsonl finding_file judge_raw
+  local threads_file candidates_file retry_file notes_file notes_jsonl finding_file judge_raw pending
   threads_file="$SCRATCH/.pr-review-threads.json"
   candidates_file="$SCRATCH/.pr-review-candidates.json"
   retry_file="$SCRATCH/.pr-review-retry.json"
   notes_file="$SCRATCH/.pr-review-stamps.json"
   notes_jsonl="$SCRATCH/.pr-review-stamps.jsonl"
+  pending="$(resolution_pending_path "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER")"
 
   if ! fetch_open_review_threads "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" >"$threads_file"; then
     log_info "reviewThreads query failed; skipping resolution"
@@ -453,7 +454,8 @@ resolution() {
   fi
 
   if ! python3 "$SCRIPT_DIR/resolve_threads.py" select-retry \
-    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" >"$retry_file"; then
+    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" --head-sha "$HEAD_OID" \
+    --pending "$pending" >"$retry_file"; then
     printf '[]' >"$retry_file"
   fi
 
@@ -461,7 +463,7 @@ resolution() {
   local untouched_cap="${RESOLVE_UNTOUCHED_CAP:-5}"
   local touched_cap="${RESOLVE_TOUCHED_CAP:-10}"
   local select_args=(--threads "$threads_file" --diff "$DIFF_FILE" --operator "$PRA_BOT_LOGIN_GQL"
-    --untouched-cap "$untouched_cap" --touched-cap "$touched_cap")
+    --head-sha "$HEAD_OID" --untouched-cap "$untouched_cap" --touched-cap "$touched_cap")
   if [[ $diff_scoped -eq 0 ]]; then
     select_args+=(--all-open)
   fi
@@ -521,19 +523,23 @@ resolution() {
       fi
 
       verdict="$(python3 "$SCRIPT_DIR/resolve_threads.py" parse-verdict "$judge_raw")"
-      fixed="$(jq -r '.fixed' <<<"$verdict")"
+      fixed="$(jq -r 'if .invalid then "invalid" else .fixed end' <<<"$verdict")"
       rationale="$(jq -r '.rationale' <<<"$verdict")"
+      if [[ "$fixed" != "invalid" && -n "${BOUNDED_STATE:-}" ]] && ((reads_after <= reads_before)); then
+        log_info "fix-check returned a verdict without reading HEAD source for ${loc} (${tid}); leaving open"
+        continue
+      fi
       if [[ "$fixed" == "true" ]]; then
-        if [[ -n "${BOUNDED_STATE:-}" ]] && ((reads_after <= reads_before)); then
-          log_info "fix-check reported fixed without reading HEAD source for ${loc} (${tid}); leaving open"
-          continue
-        fi
         log_info "fix detected ${loc} (${tid}): ${rationale}"
         jq -c --argjson i "$i" --arg rationale "$rationale" \
-          '.[$i] | {thread_id, comment_id, path, line, head_line, head_start_line, finding_body, rationale: $rationale}' \
+          '.[$i] + {rationale: $rationale}' \
           "$candidates_file" >>"$notes_jsonl"
       else
         log_info "left open ${loc} (${tid}): ${rationale}"
+        if [[ "$fixed" == "false" ]]; then
+          jq -c --argjson i "$i" '.[$i] | select(.comment_body != null) + {fixed: false}' \
+            "$candidates_file" >>"$notes_jsonl"
+        fi
       fi
     done
   fi
@@ -543,15 +549,18 @@ resolution() {
   notes_n="$(jq 'length' "$notes_file")"
   retry_n="$(jq 'length' "$retry_file")"
   if [[ "$notes_n" -eq 0 && "$retry_n" -eq 0 ]]; then
-    log_info "nothing to resolve (no fixed findings, no retries)"
+    log_info "no resolution updates or retries"
     return 0
   fi
 
-  log_info "stamping ${notes_n} resolved finding(s), retrying ${retry_n} resolve(s)"
-  run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
+  log_info "updating ${notes_n} resolution stamp(s), retrying ${retry_n} resolve(s)"
+  if ! push_fixed="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     python3 "$SCRIPT_DIR/resolve_threads.py" act \
-    --notes "$notes_file" --retry "$retry_file" \
-    --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID" ||
-    log_info "resolution stamping failed (non-fatal)"
+    --notes "$notes_file" --retry "$retry_file" --pending "$pending" \
+    --base-owner "$BASE_OWNER" --base-repo "$BASE_REPO" --pr-number "$PR_NUMBER" \
+    --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID")"; then
+    push_fixed=0
+    log_info "resolution updates failed (non-fatal)"
+  fi
   return 0
 }
