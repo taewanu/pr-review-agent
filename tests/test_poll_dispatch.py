@@ -111,7 +111,11 @@ case "$args" in
   *"/issues/"*"/comments"*)
     echo '[]'; exit 0 ;;
   "api graphql"*resolveReviewThread*)
-    echo "${{args##*threadId=}}" >> "$data/resolved_threads"
+    thread_id="${{args##*threadId=}}"
+    [[ ! -f "$data/resolve-fail-$thread_id" ]] || exit 1
+    echo "$thread_id" >> "$data/resolved_threads"
+    echo '{{}}'; exit 0 ;;
+  "api graphql"*updatePullRequestReviewComment*)
     echo '{{}}'; exit 0 ;;
   "api graphql"*reviewThreads*)
     jq -n --slurpfile nodes "$data/threads.json" \
@@ -175,6 +179,7 @@ def _run_poll(
     reviews: dict[int, list[dict]] | None = None,
     reviews_fail: set[int] | None = None,
     threads: tuple[dict, ...] = (),
+    initial_resolution: dict[str, bool] | None = None,
     state_seed: dict[int, str] | None = None,
     review_fail: set[int] | None = None,
     review_pause: int | None = None,
@@ -252,6 +257,53 @@ def _run_poll(
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env.update(app_env)
     env["PR_REVIEW_STATE_DIR"] = str(state_dir)
+    if initial_resolution:
+        notes = data / "notes.json"
+        notes.write_text(
+            json.dumps(
+                [
+                    {
+                        "thread_id": thread_id,
+                        "comment_id": f"comment-{thread_id}",
+                        "finding_body": "Finding.",
+                        "rationale": "now fixed",
+                    }
+                    for thread_id in initial_resolution
+                ]
+            )
+        )
+        for thread_id, success in initial_resolution.items():
+            if not success:
+                (data / f"resolve-fail-{thread_id}").touch()
+        owner, repo = OWNER_REPO.split("/")
+        initial = subprocess.run(
+            [
+                "python3",
+                str(DAEMON / "resolve_threads.py"),
+                "act",
+                "--notes",
+                str(notes),
+                "--base-owner",
+                owner,
+                "--base-repo",
+                repo,
+                "--pr-number",
+                "1",
+                "--head-sha",
+                prs[0]["headRefOid"],
+                "--pending",
+                str(state_dir / f"{owner}-{repo}-1.resolution-pending.json"),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+        )
+        assert initial.returncode == 0, initial.stderr
+        assert int(initial.stdout) == sum(initial_resolution.values())
+        for marker in data.glob("resolve-fail-*"):
+            marker.unlink()
+        (data / "resolved_threads").unlink(missing_ok=True)
     if ui_feed is not None:
         ui_feed.touch()
         env["PRA_UI_EVENTS"] = str(ui_feed)
@@ -390,12 +442,66 @@ def test_same_sha_poll_retries_current_stamps_without_review(
         "comments": {"nodes": [{"body": body, "author": {"login": BOT_LOGIN_GQL}}]},
     }
     res = _run_poll(
-        tmp_path, [_pr(1)], state_seed={1: SHA_HEAD}, threads=(thread,), dry_run=dry_run
+        tmp_path,
+        [_pr(1)],
+        state_seed={1: SHA_HEAD},
+        threads=(thread,),
+        dry_run=dry_run,
+        initial_resolution={"thread-1": False},
     )
     assert res.resolved_threads == expected
     assert not res.reviewed(1)
     assert res.state[1]["last_reviewed_sha"] == SHA_HEAD
     assert "resolution retry failed" not in res.stderr
+
+
+def test_retry_failed_resolution_without_reclosing_manual_reopen(tmp_path):
+    body = (
+        "Finding.\n\n✅ _Resolved_: now fixed\n\n"
+        f"<!-- pr-review-agent:resolution-head:{SHA_HEAD} -->\n\n"
+        "<!-- pr-review-agent:resolved -->"
+    )
+    threads = tuple(
+        {
+            "id": thread_id,
+            "isResolved": False,
+            "comments": {"nodes": [{"body": body, "author": {"login": BOT_LOGIN_GQL}}]},
+        }
+        for thread_id in ("failed", "reopened")
+    )
+    state_dir = tmp_path / "state"
+    res = _run_poll(
+        tmp_path / "retry",
+        [_pr(1)],
+        state_dir=state_dir,
+        state_seed={1: SHA_HEAD},
+        threads=threads,
+        initial_resolution={"failed": False, "reopened": True},
+    )
+    assert res.resolved_threads == ["failed"]
+    assert not res.reviewed(1)
+    assert list(state_dir.glob("*.resolution-pending.json")) == []
+    res = _run_poll(tmp_path / "reopen", [_pr(1)], state_dir=state_dir, threads=threads)
+    assert res.resolved_threads == []
+    assert not res.reviewed(1)
+
+
+def test_poll_discards_failed_attempts_after_head_changes(tmp_path):
+    state_dir = tmp_path / "state"
+    first = _run_poll(
+        tmp_path / "first",
+        [_pr(1)],
+        state_dir=state_dir,
+        state_seed={1: SHA_HEAD},
+        dry_run=True,
+        initial_resolution={"failed": False},
+    )
+    assert first.resolved_threads == []
+    assert len(list(state_dir.glob("*.resolution-pending.json"))) == 1
+    next_tick = _run_poll(tmp_path / "next", [_pr(1, head=SHA_PRIOR)], state_dir=state_dir)
+    assert next_tick.resolved_threads == []
+    assert next_tick.reviewed(1)
+    assert list(state_dir.glob("*.resolution-pending.json")) == []
 
 
 def test_discovery_failure_falls_back_to_state(tmp_path):

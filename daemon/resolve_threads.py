@@ -43,9 +43,11 @@ notification dropped as redundant with the Operator's own pre-merge review (ADR 
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -242,11 +244,13 @@ def select_candidates(
     return chosen_touched + chosen_untouched
 
 
-def select_retry_threads(threads: list[dict], operator: str, head_sha: str) -> list[dict]:
-    """Retry only open, daemon-owned threads with a stamp for the reviewed head."""
+def select_retry_threads(
+    threads: list[dict], operator: str, head_sha: str, pending: set[str]
+) -> list[dict]:
+    """Retry failed attempts only while the owned thread is open and its stamp is current."""
     retry: list[dict] = []
     for t in threads:
-        if t.get("is_resolved"):
+        if t.get("is_resolved") or t["thread_id"] not in pending:
             continue
         if t.get("root_author") != operator:
             continue
@@ -255,6 +259,31 @@ def select_retry_threads(threads: list[dict], operator: str, head_sha: str) -> l
             continue
         retry.append({"thread_id": t["thread_id"]})
     return retry
+
+
+def _read_pending(path: Path, head_sha: str) -> set[str]:
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return set()
+    if state["head_sha"] != head_sha:
+        return set()
+    return set(state["thread_ids"])
+
+
+def _write_pending(path: Path, head_sha: str, thread_ids: set[str]) -> None:
+    if not thread_ids:
+        path.unlink(missing_ok=True)
+        return
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
+            tmp = Path(stream.name)
+            json.dump({"head_sha": head_sha, "thread_ids": sorted(thread_ids)}, stream)
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def parse_verdict(raw: str) -> dict:
@@ -421,6 +450,7 @@ def post_and_resolve(
     head_owner: str,
     head_repo: str,
     head_sha: str,
+    pending_path: Path | None = None,
 ) -> dict:
     """Stamp each resolved Finding's comment in place, then resolve its thread plus
     every retry thread (#159, ADR 0019).
@@ -439,14 +469,22 @@ def post_and_resolve(
     cleared_threads = []
     resolved_threads = []
     retried_threads = []
+    pending = _read_pending(pending_path, head_sha) if pending_path is not None else set()
 
     def resolve_if_current(tid: str) -> bool:
         if not _head_matches(base_pr, head_sha):
             return False
+        # A successful retry must not survive a crash as permission to close a reopened thread.
+        if pending_path is not None and tid in pending:
+            pending.remove(tid)
+            _write_pending(pending_path, head_sha, pending)
         rrc, rerr = resolution.resolve_thread(tid)
         if rrc == 0:
             resolved_threads.append(tid)
         else:
+            if pending_path is not None:
+                pending.add(tid)
+                _write_pending(pending_path, head_sha, pending)
             print(f"resolveReviewThread failed for thread {tid}: {rerr.strip()}", file=sys.stderr)
         return True
 
@@ -509,9 +547,12 @@ def _cmd_select(args: argparse.Namespace) -> int:
 
 def _cmd_select_retry(args: argparse.Namespace) -> int:
     threads = json.loads(args.threads.read_text())
-    print(
-        json.dumps(select_retry_threads(threads, args.operator, args.head_sha), ensure_ascii=False)
-    )
+    pending = _read_pending(args.pending, args.head_sha)
+    retry = select_retry_threads(threads, args.operator, args.head_sha, pending)
+    remaining = {item["thread_id"] for item in retry}
+    if remaining != pending:
+        _write_pending(args.pending, args.head_sha, remaining)
+    print(json.dumps(retry, ensure_ascii=False))
     return 0
 
 
@@ -540,6 +581,7 @@ def _cmd_act(args: argparse.Namespace) -> int:
         head_owner=args.head_owner,
         head_repo=args.head_repo,
         head_sha=args.head_sha,
+        pending_path=args.pending,
     )
     print(
         f"resolution: {len(result['stamped'])} stamped, {len(result['resolved'])} resolved "
@@ -591,6 +633,9 @@ def main() -> int:
     p_retry.add_argument("--threads", type=Path, required=True, help="open-threads JSON array")
     p_retry.add_argument("--operator", required=True, help="daemon's gh login")
     p_retry.add_argument("--head-sha", required=True, help="reviewed PR head SHA")
+    p_retry.add_argument(
+        "--pending", type=Path, required=True, help="PR's pending resolution state"
+    )
     p_retry.set_defaults(func=_cmd_select_retry)
 
     p_act = sub.add_parser("act", help="update resolution stamps and resolve fixed threads")
@@ -602,6 +647,7 @@ def main() -> int:
         "an existing stamp, and fixed=false clears a stale stamp without resolving the thread",
     )
     p_act.add_argument("--retry", type=Path, help="JSON array of {thread_id} to resolve only")
+    p_act.add_argument("--pending", type=Path, help="PR's pending resolution state")
     p_act.add_argument("--head-owner", default="", help="head repo owner for the blob link")
     p_act.add_argument("--head-repo", default="", help="head repo name for the blob link")
     p_act.add_argument("--head-sha", default="", help="expected PR head SHA and stamp link target")

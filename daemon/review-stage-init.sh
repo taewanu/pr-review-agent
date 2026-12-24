@@ -440,12 +440,13 @@ extract_truncated_count() {
 
 # resolution: best-effort because the review has already landed.
 resolution() {
-  local threads_file candidates_file retry_file notes_file notes_jsonl finding_file judge_raw
+  local threads_file candidates_file retry_file notes_file notes_jsonl finding_file judge_raw pending
   threads_file="$SCRATCH/.pr-review-threads.json"
   candidates_file="$SCRATCH/.pr-review-candidates.json"
   retry_file="$SCRATCH/.pr-review-retry.json"
   notes_file="$SCRATCH/.pr-review-stamps.json"
   notes_jsonl="$SCRATCH/.pr-review-stamps.jsonl"
+  pending="$(resolution_pending_path "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER")"
 
   if ! fetch_open_review_threads "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" >"$threads_file"; then
     log_info "reviewThreads query failed; skipping resolution"
@@ -453,7 +454,8 @@ resolution() {
   fi
 
   if ! python3 "$SCRIPT_DIR/resolve_threads.py" select-retry \
-    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" --head-sha "$HEAD_OID" >"$retry_file"; then
+    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" --head-sha "$HEAD_OID" \
+    --pending "$pending" >"$retry_file"; then
     printf '[]' >"$retry_file"
   fi
 
@@ -554,7 +556,7 @@ resolution() {
   log_info "updating ${notes_n} resolution stamp(s), retrying ${retry_n} resolve(s)"
   if ! push_fixed="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     python3 "$SCRIPT_DIR/resolve_threads.py" act \
-    --notes "$notes_file" --retry "$retry_file" \
+    --notes "$notes_file" --retry "$retry_file" --pending "$pending" \
     --base-owner "$BASE_OWNER" --base-repo "$BASE_REPO" --pr-number "$PR_NUMBER" \
     --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID")"; then
     push_fixed=0

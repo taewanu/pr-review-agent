@@ -436,25 +436,36 @@ def test_all_open_excludes_noted_thread():
 
 @pytest.mark.parametrize("linked", [False, True])
 def test_retry_selects_open_noted_daemon_thread(linked):
-    assert select_retry_threads([_stamped_thread(linked=linked)], "operator", HEAD_SHA) == [
-        {"thread_id": "PRRT_1"}
-    ]
+    assert select_retry_threads(
+        [_stamped_thread(linked=linked)], "operator", HEAD_SHA, {"PRRT_1"}
+    ) == [{"thread_id": "PRRT_1"}]
 
 
 def test_retry_excludes_unnoted_thread():
     # No note yet -> nothing to retry; it flows through the judge path instead.
-    assert select_retry_threads([_thread(has_resolution_stamp=False)], "operator", HEAD_SHA) == []
+    assert (
+        select_retry_threads(
+            [_thread(has_resolution_stamp=False)], "operator", HEAD_SHA, {"PRRT_1"}
+        )
+        == []
+    )
 
 
 def test_retry_excludes_resolved_thread():
-    assert select_retry_threads([_stamped_thread(is_resolved=True)], "operator", HEAD_SHA) == []
+    assert (
+        select_retry_threads([_stamped_thread(is_resolved=True)], "operator", HEAD_SHA, {"PRRT_1"})
+        == []
+    )
 
 
 def test_retry_excludes_non_daemon_thread():
     # Authorship alone decides ownership under App identity (ADR 0036): a thread
     # rooted by another login is not the bot's, stamp or not.
     assert (
-        select_retry_threads([_stamped_thread(root_author="someone")], "operator", HEAD_SHA) == []
+        select_retry_threads(
+            [_stamped_thread(root_author="someone")], "operator", HEAD_SHA, {"PRRT_1"}
+        )
+        == []
     )
 
 
@@ -468,7 +479,9 @@ def test_candidate_and_retry_are_disjoint():
     judged = {
         c["thread_id"] for c in select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
     }
-    retried = {r["thread_id"] for r in select_retry_threads(threads, "operator", HEAD_SHA)}
+    retried = {
+        r["thread_id"] for r in select_retry_threads(threads, "operator", HEAD_SHA, {"PRRT_retry"})
+    }
     assert judged == {"PRRT_judge"}
     assert retried == {"PRRT_retry"}
     assert judged.isdisjoint(retried)
@@ -477,7 +490,7 @@ def test_candidate_and_retry_are_disjoint():
 @pytest.mark.parametrize(("sha", "linked"), [(OLD_SHA, False), (OLD_SHA, True), (None, False)])
 def test_stale_or_unversioned_stamp_is_rejudged_not_retried(sha, linked):
     threads = [_stamped_thread(sha, linked=linked)]
-    assert select_retry_threads(threads, "operator", HEAD_SHA) == []
+    assert select_retry_threads(threads, "operator", HEAD_SHA, {"PRRT_1"}) == []
     candidates = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
     assert [thread["thread_id"] for thread in candidates] == ["PRRT_1"]
     assert candidates[0]["finding_body"] == "Unbounded loop."
@@ -971,7 +984,9 @@ def test_act_replaces_stale_stamp_after_rejudgment_even_without_a_link():
 def test_resolution_stamp_with_reply_footer_still_retries_on_matching_head():
     body = _stamped_body(HEAD_SHA) + "\n\n<!-- pr-review-agent:reply:42 -->"
     threads = [_thread(root_body=body, has_resolution_stamp=True)]
-    assert select_retry_threads(threads, "operator", HEAD_SHA) == [{"thread_id": "PRRT_1"}]
+    assert select_retry_threads(threads, "operator", HEAD_SHA, {"PRRT_1"}) == [
+        {"thread_id": "PRRT_1"}
+    ]
     assert select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA) == []
 
 

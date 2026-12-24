@@ -59,6 +59,10 @@ _state_path() {
   printf '%s/%s-%s-%s.json' "$(_state_dir)" "$1" "$2" "$3"
 }
 
+resolution_pending_path() {
+  printf '%s/%s-%s-%s.resolution-pending.json' "$(_state_dir)" "$1" "$2" "$3"
+}
+
 state_read() {
   local path
   path="$(_state_path "$1" "$2" "$3")"
