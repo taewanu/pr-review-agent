@@ -143,11 +143,7 @@ if [[ -n "$WORKFLOW_MODE" ]]; then
     log_err "PRA_CONTEXT_MAP requires serena or select for the workflow"
     exit 1
   fi
-  serena_python="${HOME:-}/.local/share/pr-review-agent/serena/venv/bin/python"
   unset PRA_MCP_PYTHON
-  if [[ -x "$serena_python" ]]; then
-    export PRA_MCP_PYTHON="$serena_python"
-  fi
 fi
 if [[ -n "${PRA_BOUNDED_DIFF:-}" && (-z "${PRA_BOUNDED_REVIEW:-}" ||
   ! "$PRA_BOUNDED_DIFF" =~ ^(inline|lookup)$) ]]; then
