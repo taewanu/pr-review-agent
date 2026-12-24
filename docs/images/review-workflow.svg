@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1134" height="488" viewBox="0 0 1134 488" role="img" aria-labelledby="title description">
+  <title id="title">How a review runs</title>
+  <desc id="description">Three stages limit model work and token use. First, the Router checks paths and Semgrep without calling a model, then uses the diff-only Risk Check when needed. Code Finder always runs; Intent Finder and Security Finder run only when selected. Second, the optional Context Map uses local Tree-sitter analysis and can add sandboxed Serena language-server lookups to point to possible callers, tests, and callees. Bounded Exploration sets a shared file-read limit. Third, the filter drops draft findings below the minimum score, and Selective Verification can rule out certain draft findings before a Verifier is called. Verifiers check the evidence for remaining draft findings and merge duplicates within each group. If no draft findings remain, skip the Verifier and update the GitHub status comment and review check. Posted runs publish comments only for new findings, inline when they match diff lines, on changed files, or in the review body.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#9aa8bb"/>
+    </marker>
+    <marker id="skip-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#7ee787"/>
+    </marker>
+  </defs>
+
+  <rect width="1134" height="488" rx="18" fill="#161b22"/>
+  <rect x="166" y="61" width="721" height="408" rx="14" fill="#21252b" stroke="#3a404a"/>
+
+  <g fill="none" stroke="#9aa8bb" stroke-width="1.6" marker-end="url(#arrow)">
+    <path d="M144 222H184"/>
+    <path d="M355 222H373Q382 222 382 213V165Q382 156 391 156H404"/>
+    <path d="M355 222H404"/>
+    <path d="M355 222H373Q382 222 382 231V279Q382 288 391 288H404"/>
+    <path d="M597 156H609Q618 156 618 165V213Q618 222 627 222H640"/>
+    <path d="M597 222H640"/>
+    <path d="M597 288H609Q618 288 618 279V231Q618 222 627 222H640"/>
+    <path d="M736 222H766"/>
+    <path d="M871 222H899Q908 222 908 213V165Q908 156 917 156H940"/>
+    <path d="M871 222H940"/>
+    <path d="M871 222H899Q908 222 908 231V271Q908 280 917 280H940"/>
+  </g>
+  <g fill="none" stroke="#7ee787" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#skip-arrow)">
+    <path d="M688 253V320Q688 329 697 329H1106Q1115 329 1115 320V231Q1115 222 1106 222H1100"/>
+    <path d="M1020 329V315"/>
+  </g>
+
+  <g fill="#2d3139" stroke="#49515e">
+    <rect x="20" y="195" width="124" height="54" rx="9"/>
+    <rect x="940" y="129" width="160" height="54" rx="9"/>
+    <rect x="940" y="195" width="160" height="54" rx="9"/>
+    <rect x="940" y="261" width="160" height="54" rx="9"/>
+  </g>
+  <rect x="184" y="185" width="171" height="74" rx="9" fill="#243b4a" stroke="#527a90"/>
+  <g fill="#3f355c" stroke="#9a87be">
+    <rect x="404" y="129" width="193" height="54" rx="9"/>
+    <g stroke-dasharray="5 4">
+      <rect x="404" y="195" width="193" height="54" rx="9"/>
+      <rect x="404" y="261" width="193" height="54" rx="9"/>
+    </g>
+  </g>
+  <g fill="#544726" stroke="#937c42">
+    <rect x="640" y="191" width="96" height="62" rx="9"/>
+    <rect x="766" y="191" width="105" height="62" rx="9"/>
+  </g>
+  <g fill="#1d3629" stroke="#2f6f4e">
+    <rect x="176" y="351" width="187" height="103" rx="16"/>
+    <rect x="377" y="351" width="247" height="103" rx="16"/>
+    <rect x="638" y="351" width="239" height="103" rx="16"/>
+  </g>
+
+  <g font-family="system-ui, -apple-system, sans-serif" text-anchor="middle" fill="#f0f6fc">
+    <text x="567" y="39" font-size="26" font-weight="700">How a review runs</text>
+    <g font-size="13" font-weight="600" fill="#bcc7d5">
+      <text x="82" y="85">On GitHub</text>
+      <text x="526.5" y="85">On your machine</text>
+      <text x="1020" y="85">On GitHub</text>
+    </g>
+    <g font-size="15" font-weight="700">
+      <text x="269.5" y="111" fill="#a8d9ef">1. Route</text>
+      <text x="500.5" y="111" fill="#dacafc">2. Find</text>
+      <text x="755.5" y="111" fill="#f5d990">3. Filter &amp; Verify</text>
+      <text x="1020" y="111">4. Post</text>
+    </g>
+    <g font-size="14" font-weight="650">
+      <text x="82" y="227">Pull request</text>
+      <text x="269.5" y="217">Router</text>
+      <text x="500.5" y="153">Code Finder</text>
+      <text x="500.5" y="219">Intent Finder</text>
+      <text x="500.5" y="285">Security Finder</text>
+      <text x="688" y="219">Filter</text>
+      <text x="818.5" y="219">Verifier</text>
+      <text x="1020" y="153">Review comments</text>
+      <text x="1020" y="227">Status comment</text>
+      <text x="1020" y="293">Review check</text>
+    </g>
+    <g font-size="12" fill="#d3dbe6">
+      <text x="269.5" y="237" font-size="11">paths · Semgrep · Risk Check</text>
+      <text x="500.5" y="169">always</text>
+      <text x="500.5" y="235">PR goals or a linked issue</text>
+      <text x="500.5" y="301" font-size="11">risky or too large for Risk Check</text>
+      <text x="688" y="236" font-size="11">draft findings</text>
+      <text x="818.5" y="236" font-size="11">checks evidence</text>
+      <text x="1020" y="169">only if new findings</text>
+    </g>
+    <text x="500.5" y="335" font-size="11" font-weight="600" fill="#bcc7d5">Run in parallel · use the numbered diff</text>
+    <text x="805" y="319" font-size="12" font-weight="700" fill="#7ee787">0 draft findings → skip Verifier</text>
+    <g font-size="11" font-weight="750" letter-spacing="1.2" fill="#7ee787">
+      <text x="269.5" y="371">TOKEN SAVER</text>
+      <text x="500.5" y="371">TOKEN SAVER</text>
+      <text x="755.5" y="371">TOKEN SAVER</text>
+    </g>
+    <g font-size="12" font-weight="700" fill="#cef5d1">
+      <text x="269.5" y="394">Paths &amp; Semgrep first</text>
+      <text x="500.5" y="391" font-size="11">Context Map (Tree-sitter + Serena)*</text>
+      <text x="500.5" y="425">Bounded Exploration*</text>
+      <text x="755.5" y="394">Selective Verification*</text>
+    </g>
+    <g font-size="12" fill="#cef5d1">
+      <text x="269.5" y="413">No model for these rules</text>
+      <text x="269.5" y="435">Run only needed Finders</text>
+      <text x="500.5" y="406">Find callers, tests, and callees</text>
+      <text x="500.5" y="440">Shared file-read limit</text>
+      <text x="755.5" y="413">Quick pre-check filter</text>
+      <text x="755.5" y="435">60/100 minimum score by default</text>
+    </g>
+    <text x="1020" y="405" font-size="12" font-weight="600" fill="#bcc7d5">* When enabled</text>
+  </g>
+</svg>
