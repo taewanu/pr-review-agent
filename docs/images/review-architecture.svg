@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="810" viewBox="0 0 1040 810" role="img" aria-labelledby="title description">
+  <title id="title">Detailed review architecture</title>
+  <desc id="description">Six stages run from preparation and risk routing to parallel Finders, merging and selective filtering, independent Verifiers, and GitHub or local output. The Context Engine supplies review guidance and optional local code locations and static analysis. Optional sandboxed Serena lookups add Python and TypeScript caller locations, with local fallback. Bounded Exploration provides read-only tools to Finders and Verifiers under a shared default limit of eight calls and sixteen kibibytes of returned source text.</desc>
+  <defs>
+    <marker id="flow-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#9aa8bb"/>
+    </marker>
+    <marker id="tool-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#7ee787"/>
+    </marker>
+  </defs>
+
+  <rect width="1040" height="810" rx="20" fill="#161b22"/>
+  <rect x="24" y="72" width="498" height="721" rx="16" fill="#1d242d" stroke="#394450"/>
+  <rect x="536" y="72" width="480" height="721" rx="16" fill="#1d242d" stroke="#394450"/>
+
+  <g fill="none" stroke="#9aa8bb" stroke-width="1.7" marker-end="url(#flow-arrow)">
+    <path d="M273 192V208"/>
+    <path d="M273 296V312"/>
+    <path d="M273 440V456"/>
+    <path d="M273 538V554"/>
+    <path d="M273 641V657"/>
+  </g>
+  <g fill="none" stroke="#7ee787" stroke-opacity=".8" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#tool-arrow)">
+    <path d="M560 260H548Q541 260 541 267V347Q541 354 534 354H498"/>
+    <path d="M560 397H498"/>
+    <path d="M560 582H498"/>
+  </g>
+
+  <g stroke="#527a90" fill="#243645">
+    <rect x="48" y="124" width="450" height="68" rx="10"/>
+    <rect x="48" y="208" width="450" height="88" rx="10"/>
+  </g>
+  <rect x="48" y="312" width="450" height="128" rx="10" fill="#342c48" stroke="#75649f"/>
+  <g stroke="#937c42" fill="#393222">
+    <rect x="48" y="456" width="450" height="82" rx="10"/>
+    <rect x="48" y="554" width="450" height="87" rx="10"/>
+  </g>
+  <rect x="48" y="657" width="450" height="112" rx="10" fill="#27313d" stroke="#536276"/>
+  <g stroke="#3f7156" fill="#20352b">
+    <rect x="560" y="124" width="432" height="166" rx="10"/>
+    <rect x="560" y="312" width="432" height="280" rx="10"/>
+    <rect x="560" y="612" width="432" height="157" rx="10"/>
+  </g>
+  <path d="M580 411H972M580 522H972" fill="none" stroke="#456758"/>
+  <rect x="580" y="717" width="154" height="30" rx="8" fill="#294739"/>
+
+  <g font-family="system-ui, -apple-system, sans-serif" fill="#f0f6fc">
+    <text x="520" y="48" text-anchor="middle" font-size="28" font-weight="700">Detailed review architecture</text>
+    <g font-size="14" font-weight="700" letter-spacing="1.3" fill="#b8c8dc">
+      <text x="48" y="105">REVIEW FLOW</text>
+      <text x="560" y="105">SHARED DATA &amp; TOOLS</text>
+    </g>
+    <g font-size="17" font-weight="700">
+      <text x="68" y="150" fill="#a8d9ef">1. Prepare</text>
+      <text x="68" y="235" fill="#a8d9ef">2. Risk Check &amp; Router</text>
+      <text x="68" y="339" fill="#dacafc">3. Parallel Finders</text>
+      <text x="68" y="482" fill="#f5d990">4. Merge &amp; Selective Verification</text>
+      <text x="68" y="581" fill="#f5d990">5. Independent Verifiers</text>
+      <text x="68" y="684">6. Finalize &amp; Output</text>
+      <text x="580" y="153" fill="#a8ecb7">Context Engine</text>
+      <text x="580" y="341" fill="#a8ecb7">Bounded Exploration MCP</text>
+      <text x="580" y="641" fill="#a8ecb7">Serena LSP</text>
+    </g>
+    <g font-size="14" fill="#dce5f0">
+      <text x="68" y="175">Poll or review one PR · check out files · number the diff</text>
+      <text x="68" y="259">Path rules and Semgrep first, without a model.</text>
+      <text x="68" y="280">Model Risk Check only if needed (diff ≤ 64 KiB).</text>
+      <text x="68" y="364"><tspan font-weight="700">Code Finder</tspan> · one by default; two on risky PRs</text>
+      <text x="68" y="384">when a second Council model is configured.</text>
+      <text x="68" y="405"><tspan font-weight="700">Intent Finder</tspan> · actionable PR claims or linked issue.</text>
+      <text x="68" y="426"><tspan font-weight="700">Security Finder</tspan> · risk, or too large for Risk Check.</text>
+      <text x="68" y="506">Combine drafts; keep scores ≥ 60/100 by default.</text>
+      <text x="68" y="526">Optional pre-check; keep duplicates for Verifiers.</text>
+      <text x="68" y="605">Code, Intent, and Security run in parallel; skip roles</text>
+      <text x="68" y="625">with no drafts. Check evidence and merge duplicates.</text>
+      <text x="68" y="708">Match diff lines; fall back to file or review body.</text>
+      <text x="68" y="730"><tspan font-weight="700">Dry run</tspan> · local report, no GitHub posts</text>
+      <text x="68" y="752"><tspan font-weight="700">Live review</tspan> · comments, status comment, <tspan font-family="monospace">review</tspan> check</text>
+      <text x="580" y="180">Base-branch <tspan font-family="monospace">REVIEW.md</tspan> and the default review guide.</text>
+      <text x="580" y="202">Repository rules and conventions for Code Finder.</text>
+      <text x="580" y="234">Optional Tree-sitter index of possible callers, tests,</text>
+      <text x="580" y="256">and callees, plus optional static analysis hints.</text>
+      <text x="580" y="367">On by default for compatible live reviews with</text>
+      <text x="580" y="388">Codex or Antigravity CLI.</text>
+      <text x="580" y="436" font-weight="700">Read-only tools</text>
+      <text x="580" y="498">Tools vary by role, patch mode, and caller data.</text>
+      <text x="580" y="516">Lookup mode can expose <tspan font-family="monospace">review_patch</tspan> instead.</text>
+      <text x="580" y="552" font-weight="700" fill="#a8ecb7">8 calls / 16 KiB by default</text>
+      <text x="580" y="574">Shared by Finders and Verifiers; limits source text.</text>
+      <text x="580" y="667">Optional sandboxed Python, TS, and TSX caller lookup.</text>
+      <text x="580" y="689">Falls back to local Tree-sitter analysis if unavailable.</text>
+    </g>
+    <g font-family="ui-monospace, monospace" font-size="13" fill="#dce5f0">
+      <text x="580" y="459">file_find · file_read · code_search</text>
+      <text x="580" y="480">file_read_diff · caller_locations</text>
+    </g>
+    <text x="657" y="737" text-anchor="middle" font-size="12" font-weight="700" fill="#a8ecb7">Feeds Context Engine</text>
+  </g>
+</svg>

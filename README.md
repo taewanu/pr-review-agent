@@ -80,6 +80,10 @@ apply to risky PRs or when the Security Finder runs. See
 [Bounded Exploration and Selective Verification](docs/running.md#bounded-exploration-and-selective-verification)
 for setup and details.
 
+### Detailed architecture
+
+![Detailed review architecture](docs/images/review-architecture.svg)
+
 ## Know before you start
 
 - **Keep the daemon running.** macOS is the tested platform. Reviews start on the next poll (every 5 minutes by default) and take several minutes.
