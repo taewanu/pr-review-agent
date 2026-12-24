@@ -32,18 +32,24 @@ code, drops unconfirmed findings, and merges duplicates within that batch.
 
 ```mermaid
 flowchart TD
-    PR["Check out PR and fetch diff"] --> Route["Router: changed paths, Semgrep, and diff-only Risk Check when needed"]
-    Route --> Context["Prepare Finder inputs: numbered diff, base-branch REVIEW.md, and context map when enabled"]
+    PR["Check out PR and fetch diff"] --> Number["Number the diff"]
+    Number --> Budget["Initialize shared source-read budget when Bounded Exploration is enabled"]
+    Budget --> Route["Router: changed paths, Semgrep, and Risk Check on the numbered diff when needed"]
+    Route --> Context["Prepare Finder inputs: base-branch REVIEW.md and context map when enabled"]
     Context -->|Always| Code["Code Finder"]
     Context -->|Actionable PR description or linked issue| Intent["Intent Finder"]
     Context -->|Risk detected or diff too large for Risk Check| Security["Security Finder"]
     Code --> Gate["Combine findings and apply confidence threshold"]
     Intent --> Gate
     Security --> Gate
-    Gate -->|Candidates remain| Verify["Run a separate Verifier for each Finder type with findings"]
-    Gate -->|No candidates remain| Result{"Review mode"}
-    Verify --> Anchor["Anchor verified findings to the diff"]
-    Anchor --> Result
+    Gate --> Select{"Selective Verification enabled?"}
+    Select -->|Yes| Filter["Filter narrowly defined diff-contradicted Code findings on non-risky PRs"]
+    Select -->|No| Remain{"Candidates remain?"}
+    Filter --> Remain
+    Remain -->|Yes| Verify["Run a separate Verifier for each Finder type with findings"]
+    Remain -->|No| Anchor["Anchor findings to the diff"]
+    Verify --> Anchor
+    Anchor --> Result{"Review mode"}
     Result -->|Dry run| Preview["Save local results without posting"]
     Result -->|Post| Publish["Update GitHub status comment and review check; post review only if there are new findings"]
 ```
@@ -53,6 +59,14 @@ the Code Finder council has a second member configured, both Code Finders feed
 one Verifier batch. If a diff qualifies for Risk Check but exceeds its size
 limit, the Router selects the Security Finder without adding a second Code
 Finder on size alone.
+
+Compatible live Codex and Antigravity CLI reviews default to
+[Bounded Exploration and Selective Verification](docs/running.md#bounded-exploration-and-selective-verification).
+Ordinary dry runs use the standard workflow by default. Selective Verification
+can drop a low-severity Code finding before Verifier batching only when it
+asserts the opposite of a uniquely quoted, newly added JavaScript or TypeScript
+Boolean constant and explicitly confirms that the changed line settles the claim.
+It does not filter findings on risky PRs or when the Security Finder runs.
 
 ## Know before you start
 
@@ -122,10 +136,11 @@ virtual environment from Quick start before running either. The TUI runs the
 same daemon; Node.js is optional when you use the bash commands.
 
 In the dashboard, press Enter on a PR in the overview to open its workflow
-diagram. Use ↑/↓ to scroll the steps, ←/→ to switch PRs, and `v` to switch
-between the diagram and detailed list. The dashboard shows each step's status
-and usage when reported by the CLI. Press `q` to return home or Ctrl+C to quit;
-both stop only processes the TUI started.
+diagram. Use ↑/↓ to scroll the steps and ←/→ to move between retained review
+attempts, which may belong to the same PR. Press `v` to switch between the
+diagram and detailed list. The dashboard shows each step's status and usage
+when reported by the CLI. Press `q` to return home or Ctrl+C to quit; both stop
+only processes the TUI started.
 
 See [TUI](docs/tui.md) for all controls and settings.
 
