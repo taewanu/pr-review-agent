@@ -112,7 +112,11 @@ class ReviewTools:
             raise ValueError("invalid path")
         if {".claude", ".agents", ".codex", ".git"}.intersection(lower) or lower[-1] in ROLE_NAMES:
             raise ValueError("role artifact is not available")
-        if any(part.startswith((".env", ".pr-review-")) for part in lower):
+        if any(part.startswith(".env") for part in lower[:-1]) or (
+            lower[-1].startswith(".env") and lower[-1] != ".env.example"
+        ):
+            raise ValueError("secret artifact is not available")
+        if any(part.startswith(".pr-review-") for part in lower):
             raise ValueError("secret artifact is not available")
         if lower[-1].endswith(SECRET_SUFFIXES):
             raise ValueError("secret artifact is not available")
