@@ -88,12 +88,12 @@ Each polling cycle, the daemon lists open PRs on each watched repository. It ski
 The daemon reviews each remaining PR in five steps.
 
 1. Makes a per-PR clone.
-2. Runs the first Code Finder on every PR. A risky path, Semgrep finding, or positive Risk Check also starts the Security Finder and the second Code Finder if configured. Risk Check reads only the numbered diff when the rules find no risk on a nonempty change that includes code. A failed or invalid check logs a warning and adds no risk signal.
+2. Runs the first Code Finder on every PR. A risky path, Semgrep finding, or positive Risk Check also starts the Security Finder and the second Code Finder if configured. Risk Check reads only the numbered diff when the rules find no risk on a nonempty change that includes code. A failed or invalid check stops a bounded review; otherwise it logs a warning and adds no risk signal.
 3. Filters low-confidence findings and runs one Verifier per Finder type with candidates. Verifiers run concurrently within the shared slot limit. Both Code Finders share a single Verifier so it can compare duplicates without seeing which model reported them. With two Code Finders the findings cap applies after verification.
 4. Posts the remaining findings as one `COMMENT` review.
 5. Concludes the `review` check ([ADR 0039](adr/0039-review-state-on-the-checks-row.md)).
 
-Numbered diffs replace long SVG path coordinates with their character count until a script, CDATA section or gap in the diff makes the context uncertain. Each Verifier starts with the files named by its candidates and receives the entire numbered diff if any path is missing. Finders and Verifiers can inspect the original diff in the clone. The daemon uses the original diff to place comments.
+Numbered diffs replace long SVG path coordinates with their character count until a script, CDATA section or gap in the diff makes the context uncertain. Each Verifier starts with the files named by its candidates and receives the entire numbered diff if any path is missing. In [bounded reviews](#bounded-exploration-and-selective-verification), Finders and Verifiers inspect source through read-only review tools instead of opening files in the clone. The daemon uses the original diff to place comments.
 
 On later commits, the daemon reviews only the new changes. It resolves threads whose findings the new code fixed ([ADR 0017](adr/0017-commit-driven-thread-resolution.md)).
 
@@ -288,15 +288,17 @@ Both workflow commands use low effort, ignore saved model choices and disable qu
 - Gemini Neon via `agy` gets the numbered diff for Risk Check when routing needs it. The workspace starts empty. The daemon requests tool restrictions and rejects reported tool activity.
 - Codex Luna runs the first Code Finder, conditional Intent and Security Finders, and independent Verifiers. A risky change adds a second Code Finder on Codex Terra. Verifiers run only for remaining findings of their type.
 - The preset requests sandboxed Serena lookup and logs the actual source of the index. `fallback` means only local results were available. Set `PRA_CONTEXT_MAP=select` for local indexing alone. The preset uses the project Python for review MCP, separate from Serena's environment. It ignores `PRA_MCP_PYTHON`.
-- Verification defaults to `selective`. Set `PRA_BOUNDED_REVIEW=shadow` to measure proposed exclusions while retaining every verification batch. Both modes stop on missing or malformed Finder responses.
+- Verification defaults to `selective`. Set `PRA_BOUNDED_REVIEW=shadow` to measure proposed exclusions while retaining every verification batch. Both modes stop on missing or malformed Finder responses. Set `PRA_BOUNDED_REVIEW=off` to use the preset without bounded review.
 
 The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.json` alongside the dry-run results. The budget counts tool calls and returned bytes. Token totals include only reported usage. A small tool budget cannot guarantee a token ceiling.
 
-**Live posting requires a separate command.** Only run `bash daemon/review-pr.sh --workflow-live "$HEAD_SHA" "$PR_URL"` to post a new review. Supply the full current PR head SHA. The daemon checks it before checkout, before publication and immediately before each review or file comment request. A mismatch stops remaining posts. Earlier comments, statuses and checks can remain. A push between the final read and the write can still make the pinned review outdated. Neither command accepts polling or incremental reviews. Only the test command accepts `--at-sha`. Omit both workflow flags to return to the configured workflow.
+**The preset's live command requires a separate invocation.** Run `bash daemon/review-pr.sh --workflow-live "$HEAD_SHA" "$PR_URL"` to use the preset and post a new review. Supply the full current PR head SHA. The daemon checks it before checkout, before publication and immediately before each review or file comment request. A mismatch stops remaining posts. Earlier comments, statuses and checks can remain. A push between the final read and the write can still make the pinned review outdated. Neither command accepts polling or incremental reviews. Only the test command accepts `--at-sha`. Omit both workflow flags to return to the configured workflow.
 
-### Bounded dry runs
+### Bounded exploration and selective verification
 
-Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex or Antigravity CLI (`REVIEW_HARNESS=agy`, macOS, 1.6.0 or later), verification enabled, and the project dependencies installed. The daemon prefers the checkout's `.venv/bin/python` and otherwise uses its current Python. For a manual dry run, you can set `PRA_MCP_PYTHON` to an absolute path to another interpreter with the pinned `mcp==1.29.0`. Bounded dry runs reject live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
+Live reviews, including polling, default to `PRA_BOUNDED_REVIEW=selective` when the configured harness is Codex or Antigravity CLI (`REVIEW_HARNESS=agy`, macOS, 1.6.0 or later). These runs pin the PR head read at startup and recheck it before publishing and before each review or file comment request. Claude Code reviews are unchanged. Ordinary dry runs still default to the standard workflow; set `PRA_BOUNDED_REVIEW=selective` to preview the live behavior or `PRA_BOUNDED_REVIEW=shadow` to compare the local contradiction check with full verification.
+
+To return to standard exploration and verification, set `PRA_BOUNDED_REVIEW=off` in `.env` or export it for the daemon. Unset `PRA_BOUNDED_DIFF` when opting out. Bounded review requires verification to be enabled, rejects unsupported role providers and does not fall back to unrestricted calls. It requires the project dependencies: the daemon prefers the checkout's `.venv/bin/python`, otherwise its current Python. Only a manual dry run without a workflow flag can override this with `PRA_MCP_PYTHON` set to the absolute path of an interpreter with `mcp==1.29.0`.
 
 With `PR_URL` set to the full PR URL, check the tool environment first. The last command calls models and consumes quota.
 
@@ -314,16 +316,16 @@ For `agy`, skip the Codex preflight command and select `REVIEW_HARNESS=agy` with
 
 Code and Intent Finders start with the supplied evidence and request source for unresolved questions. Code Finders receive the numbered patch inline by default. They can read files, find paths and search code. A per-file diff tool remains available when the numbered patch omits SVG geometry. Other Finders and Verifiers retain per-file diff access.
 
-Set `PRA_BOUNDED_DIFF=lookup` alongside `PRA_BOUNDED_REVIEW` to compare patch delivery. Both modes include the same repository guidance. In lookup mode each Code Finder must fetch the numbered patch through `review_patch`, which counts against the shared limits. Setup rejects shortened patches and patches exceeding 8,192 bytes or the configured byte budget. Keep the commit, models and guidance fixed when comparing runs.
+Set `PRA_BOUNDED_DIFF=lookup` in a bounded review to compare patch delivery. Both modes include the same repository guidance. In lookup mode each Code Finder must fetch the numbered patch through `review_patch`, which counts against the shared limits. Setup rejects shortened patches and patches exceeding 8,192 bytes or the configured byte budget. Keep the commit, models and guidance fixed when comparing runs.
 
 The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller. A bounded Intent decision must also quote a claim from the supplied PR text. A changed line alone cannot establish what the author promised.
 
 When matching lines exceed 8 KiB, search returns just the file and line locations. Use `file_read` for the relevant ranges. An incomplete search or a clipped list of locations still fails the run.
 
-A numbered diff or applicable head conventions over 16 KiB each stop the experiment. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before rendering a successful dry run.
+A numbered diff or applicable head conventions over 16 KiB each stop the bounded review. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before producing a verdict or a successful dry run. On incremental live reviews, a fix check with an incomplete tool budget leaves the existing thread open.
 
 - `shadow` keeps all verification batches. The log compares proposed exclusions with findings the Verifier kept or merged. Agreement alone cannot establish correctness.
-- `selective` tests the proposed exclusions. Only a low-severity Code finding whose entire bold sentence claims the opposite of a uniquely quoted, newly added JavaScript or TypeScript Boolean constant can qualify. The finding must explicitly confirm that the changed line settles the claim. Risky changes, Security and Intent findings, uncertain claims and unmatched quotes retain independent verification. A model call is saved only when a whole batch becomes empty.
+- `selective` applies those exclusions. Only a low-severity Code finding whose entire bold sentence claims the opposite of a uniquely quoted, newly added JavaScript or TypeScript Boolean constant can qualify. The finding must explicitly confirm that the changed line settles the claim. Risky changes, Security and Intent findings, uncertain claims and unmatched quotes retain independent verification. A model call is saved only when a whole batch becomes empty.
 
 ### Optional code locations
 

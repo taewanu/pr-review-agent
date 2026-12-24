@@ -18,7 +18,9 @@ FUTURE_MARKERS = ("CURRENT_BODY", "FUTURE_FIX", "LIVE_ISSUE", "LIVE_GUIDANCE")
 FROZEN_CLAIM = "FROZEN_CLAIM: Convert empty tallies to zero."
 
 
-def _preset(tmp_path: Path, flag: str, *, poll: bool = False) -> subprocess.CompletedProcess:
+def _preset(
+    tmp_path: Path, flag: str, *, poll: bool = False, **settings: str
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
             "bash",
@@ -28,18 +30,20 @@ set -euo pipefail
 SCRIPT_DIR="$1"
 source "$SCRIPT_DIR/lib.sh"
 require_commands() { :; }
-require_review_harness() { :; }
+require_review_harness() { printf 'preflight: %s\n' "$*" >&2; }
 resolve_review_harness() { printf '%s' "${REVIEW_HARNESS:-missing}"; }
 resolve_review_model() { printf '%s' "${REVIEW_MODEL:-missing}"; }
 resolve_review_fallbacks() { :; }
 require_app_key() {
   printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$DRY_RUN" "$PRA_BOUNDED_REVIEW" "$REVIEW_HARNESS" \
-    "$REVIEW_MODEL" "$REVIEW_EFFORT" "$RISK_CHECK_MODEL" "$CODE_FINDER_COUNCIL_MODELS" \
-    "$SECURITY_FINDER_MODEL"
+    "$REVIEW_MODEL" "${REVIEW_EFFORT:-}" "${RISK_CHECK_MODEL:-}" "${CODE_FINDER_COUNCIL_MODELS:-}" \
+    "${SECURITY_FINDER_MODEL:-}"
   exit 0
 }
 if [[ "$2" == --workflow-live ]]; then
   set -- "$2" "$4" "$3"
+elif [[ -z "$2" ]]; then
+  set -- "$3"
 else
   set -- "$2" "$3"
 fi
@@ -57,6 +61,7 @@ source "$SCRIPT_DIR/review-stage-init.sh"
             "PATH": os.environ["PATH"],
             "PR_REVIEW_FROM_POLL": "1" if poll else "0",
             "HOME": str(tmp_path),
+            **settings,
         },
         timeout=15,
     )
@@ -70,6 +75,51 @@ def test_workflow_flags_are_explicit_single_pr_presets(tmp_path, flag, dry):
         f"{dry}|selective|codex|gpt-5.6-luna|low|agy:gemini-4-neon|"
         "codex:gpt-5.6-luna,codex:gpt-5.6-terra|codex:gpt-5.6-luna"
     )
+
+
+@pytest.mark.parametrize(
+    ("harness", "flag", "mode", "expected"),
+    [
+        ("codex", "", None, "selective"),
+        ("agy", "", None, "selective"),
+        ("codex", "", "off", ""),
+        ("agy", "", "off", ""),
+        ("claude", "", None, ""),
+        ("codex", "--dry-run", None, ""),
+        ("agy", "--dry-run", None, ""),
+        ("codex", "--workflow-test", "off", ""),
+    ],
+)
+def test_bounded_mode_follows_live_harness_with_explicit_opt_out(
+    tmp_path, harness, flag, mode, expected
+):
+    settings = {"REVIEW_HARNESS": harness, "REVIEW_MODEL": "test-model"}
+    if mode is not None:
+        settings["PRA_BOUNDED_REVIEW"] = mode
+    result = _preset(tmp_path, flag, poll=not flag, **settings)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[1] == expected
+    if harness == "codex":
+        assert f"preflight: codex{' --bounded' if expected else ''}\n" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("harness", "settings", "message"),
+    [
+        ("claude", {"PRA_BOUNDED_REVIEW": "selective"}, "supports only Codex and agy"),
+        ("agy", {"SKIP_EDITOR": "1"}, "requires verification enabled"),
+        (
+            "codex",
+            {"PRA_BOUNDED_REVIEW": "off", "PRA_BOUNDED_DIFF": "lookup"},
+            "PRA_BOUNDED_DIFF requires",
+        ),
+    ],
+)
+def test_invalid_bounded_configuration_fails_before_auth(tmp_path, harness, settings, message):
+    result = _preset(tmp_path, "", REVIEW_HARNESS=harness, **settings)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert result.stdout == ""
 
 
 def test_live_workflow_is_rejected_from_poll_before_auth_or_agents(tmp_path):
@@ -96,6 +146,10 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
         "stale",
         "moved",
         "late",
+        "default-live",
+        "default-moved",
+        "default-late",
+        "default-malformed",
         "pinned",
         "frozen",
         "frozen-drift",
@@ -105,6 +159,8 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
     ],
 )
 def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
+    live_default = case.startswith("default-")
+    case = case.removeprefix("default-")
     malformed = case == "malformed"
     duplicate = case.startswith("duplicate-") or case == "cap"
     publish = case in {"live", "duplicate-live"}
@@ -431,6 +487,8 @@ PYTHON
             HEAD if case == "stale" else git("rev-parse", "HEAD"),
             "--keep-scratch",
         ]
+    if live_default:
+        args = ["--keep-scratch"]
     result = subprocess.run(
         ["bash", daemon / "review-pr.sh", *args, "--app-id", "1", PR],
         env={
@@ -445,6 +503,19 @@ PYTHON
             "PRA_CONTEXT_MAP": "serena" if sandbox else "select",
             "PRA_MCP_PYTHON": "/untrusted/override",
             "SEMGREP_CONFIG": str(tmp_path / "absent.yaml"),
+            **(
+                {
+                    "PR_REVIEW_FROM_POLL": "1",
+                    "REVIEW_HARNESS": "codex",
+                    "REVIEW_MODEL": "gpt-5.6-luna",
+                    "REVIEW_EFFORT": "low",
+                    "RISK_CHECK_MODEL": "agy:gemini-4-neon",
+                    "RISK_CHECK_EFFORT": "low",
+                    "CODE_FINDER_COUNCIL_MODELS": "codex:gpt-5.6-luna,codex:gpt-5.6-terra",
+                }
+                if live_default
+                else {}
+            ),
         },
         text=True,
         capture_output=True,
@@ -461,11 +532,13 @@ PYTHON
         else:
             assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
-    if not publish:
+    if not publish and not live_default:
         assert not writes.exists()
     if malformed:
         assert result.returncode != 0 and "schema-invalid" in result.stderr, result.stderr
         assert not (clone / ".pr-review-payload.json").exists()
+        if live_default:
+            assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
     assert result.returncode == 0, result.stderr
     if historical:

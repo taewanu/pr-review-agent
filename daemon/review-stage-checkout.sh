@@ -45,6 +45,13 @@ check_workflow_head() {
     exit 1
   fi
 }
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$DRY_RUN" == 0 ]]; then
+  if [[ ! "$HEAD_OID" =~ $FULL_SHA ]]; then
+    log_err "bounded live review requires a full PR head SHA"
+    exit 1
+  fi
+  WORKFLOW_HEAD="${WORKFLOW_HEAD:-$HEAD_OID}"
+fi
 if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
   check_workflow_head "$HEAD_OID"
 fi
