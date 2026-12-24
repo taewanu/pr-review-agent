@@ -476,7 +476,7 @@ resolution() {
   if [[ "$n" -gt 0 ]]; then
     log_info "judging ${n} candidate thread(s) for commit-driven resolution"
     local fix_check_timeout="${FIX_CHECK_AGENT_TIMEOUT:-180}"
-    local i tid loc verdict fixed rationale rc judge_prompt
+    local i tid loc verdict fixed rationale rc judge_prompt budget_report reads_before reads_after
     for ((i = 0; i < n; i++)); do
       tid="$(jq -r ".[$i].thread_id" "$candidates_file")"
       loc="$(jq -r ".[$i] | .path + (if .line == null then \"\" else \":\" + (.line | tostring) end)" \
@@ -496,6 +496,13 @@ resolution() {
           printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
         fi
       } >"$judge_prompt"
+      if [[ -n "${BOUNDED_STATE:-}" ]]; then
+        if ! budget_report="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE")"; then
+          log_info "fix-check tool budget incomplete for ${loc} (${tid}); leaving open"
+          break
+        fi
+        reads_before="$(jq -er '.roles["judge-fix"].file_reads // 0' <<<"$budget_report")"
+      fi
       rc=0
       (run_agent_in_slot "$SCRATCH" judge-fix \
         read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
@@ -505,16 +512,22 @@ resolution() {
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"
         continue
       fi
-      if [[ -n "${BOUNDED_STATE:-}" ]] &&
-        ! python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" >/dev/null; then
-        log_info "fix-check tool budget incomplete for ${loc} (${tid}); leaving open"
-        break
+      if [[ -n "${BOUNDED_STATE:-}" ]]; then
+        if ! budget_report="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE")"; then
+          log_info "fix-check tool budget incomplete for ${loc} (${tid}); leaving open"
+          break
+        fi
+        reads_after="$(jq -er '.roles["judge-fix"].file_reads // 0' <<<"$budget_report")"
       fi
 
       verdict="$(python3 "$SCRIPT_DIR/resolve_threads.py" parse-verdict "$judge_raw")"
       fixed="$(jq -r '.fixed' <<<"$verdict")"
       rationale="$(jq -r '.rationale' <<<"$verdict")"
       if [[ "$fixed" == "true" ]]; then
+        if [[ -n "${BOUNDED_STATE:-}" ]] && ((reads_after <= reads_before)); then
+          log_info "fix-check reported fixed without reading HEAD source for ${loc} (${tid}); leaving open"
+          continue
+        fi
         log_info "fix detected ${loc} (${tid}): ${rationale}"
         jq -c --argjson i "$i" --arg rationale "$rationale" \
           '.[$i] | {thread_id, comment_id, path, line, head_line, head_start_line, finding_body, rationale: $rationale}' \

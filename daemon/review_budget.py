@@ -47,7 +47,8 @@ def create(path: Path, max_calls: int, max_bytes: int) -> None:
             CREATE TABLE roles (
                 role TEXT PRIMARY KEY,
                 calls INTEGER NOT NULL DEFAULT 0,
-                text_bytes INTEGER NOT NULL DEFAULT 0
+                text_bytes INTEGER NOT NULL DEFAULT 0,
+                file_reads INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE caller_pages (
                 role TEXT NOT NULL,
@@ -142,6 +143,10 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
             _mark(connection, "byte_limit")
         elif result.get("truncated") or result.get("incomplete"):
             _mark(connection, "truncated")
+        elif tool == "file_read":
+            connection.execute(
+                "UPDATE roles SET file_reads = file_reads + 1 WHERE role = ?", (role,)
+            )
         elif tool == "caller_locations" and caller_role(role):
             connection.execute(
                 "INSERT OR IGNORE INTO caller_pages(role, page) VALUES (?, ?)",
@@ -165,7 +170,11 @@ def status(path: Path) -> dict:
         if row is None:
             raise ValueError("invalid review budget state")
         roles = {
-            item["role"]: {"calls": item["calls"], "text_bytes": item["text_bytes"]}
+            item["role"]: {
+                "calls": item["calls"],
+                "text_bytes": item["text_bytes"],
+                "file_reads": item["file_reads"],
+            }
             for item in connection.execute("SELECT * FROM roles ORDER BY role")
         }
         return {

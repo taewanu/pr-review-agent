@@ -123,7 +123,7 @@ run_agent read-only 1 prompt "$3" code
         assert not account.exists()
 
 
-@pytest.mark.parametrize("mode", ["standard", "bounded", "bounded-exhausted"])
+@pytest.mark.parametrize("mode", ["standard", "bounded", "bounded-no-read", "bounded-exhausted"])
 def test_fix_check_failure_stamps_already_verified_fixes(tmp_path, mode):
     init = (DAEMON / "review-stage-init.sh").read_text()
     resolution = init[init.index("resolution()") :]
@@ -144,7 +144,11 @@ run_with_app_token() { shift 2; "$@"; }
 run_agent() {
   cp "$3" "$SCRATCH/prompt-${4##*-}"
   case "$4" in
-    *-0.txt) echo verdict >"$4" ;;
+    *-0.txt)
+      if [[ "$mode" == bounded || "$mode" == bounded-exhausted ]]; then
+        touch "$SCRATCH/read"
+      fi
+      echo verdict >"$4" ;;
     *-1.txt) if [[ "$mode" == bounded-exhausted ]]; then
         touch "$SCRATCH/exhausted"; echo verdict >"$4"
       else
@@ -155,8 +159,11 @@ run_agent() {
 }
 python3() {
   if [[ "$1" == */review_budget.py ]]; then
-    [[ ! -e "$SCRATCH/exhausted" ]]
-    return
+    [[ ! -e "$SCRATCH/exhausted" ]] || return 1
+    local reads=0
+    [[ ! -e "$SCRATCH/read" ]] || reads=1
+    printf '{"roles":{"judge-fix":{"file_reads":%s}}}\n' "$reads"
+    return 0
   fi
   case "$2" in
     select-retry) echo '[]' ;;
@@ -187,8 +194,12 @@ python3() {
         assert "fix-check tool budget incomplete" in result.stderr
     else:
         assert "Codex CLI could not authenticate." in result.stderr
-    published = json.loads((tmp_path / "published.json").read_text())
-    assert [finding["thread_id"] for finding in published] == ["first"]
+    if mode == "bounded-no-read":
+        assert "without reading HEAD source" in result.stderr
+        assert not (tmp_path / "published.json").exists()
+    else:
+        published = json.loads((tmp_path / "published.json").read_text())
+        assert [finding["thread_id"] for finding in published] == ["first"]
     assert not (tmp_path / "unexpected-fix-check").exists()
 
 
