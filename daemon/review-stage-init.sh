@@ -521,19 +521,23 @@ resolution() {
       fi
 
       verdict="$(python3 "$SCRIPT_DIR/resolve_threads.py" parse-verdict "$judge_raw")"
-      fixed="$(jq -r '.fixed' <<<"$verdict")"
+      fixed="$(jq -r 'if .invalid then "invalid" else .fixed end' <<<"$verdict")"
       rationale="$(jq -r '.rationale' <<<"$verdict")"
+      if [[ "$fixed" != "invalid" && -n "${BOUNDED_STATE:-}" ]] && ((reads_after <= reads_before)); then
+        log_info "fix-check returned a verdict without reading HEAD source for ${loc} (${tid}); leaving open"
+        continue
+      fi
       if [[ "$fixed" == "true" ]]; then
-        if [[ -n "${BOUNDED_STATE:-}" ]] && ((reads_after <= reads_before)); then
-          log_info "fix-check reported fixed without reading HEAD source for ${loc} (${tid}); leaving open"
-          continue
-        fi
         log_info "fix detected ${loc} (${tid}): ${rationale}"
         jq -c --argjson i "$i" --arg rationale "$rationale" \
           '.[$i] + {rationale: $rationale}' \
           "$candidates_file" >>"$notes_jsonl"
       else
         log_info "left open ${loc} (${tid}): ${rationale}"
+        if [[ "$fixed" == "false" ]]; then
+          jq -c --argjson i "$i" '.[$i] | select(.comment_body != null) + {fixed: false}' \
+            "$candidates_file" >>"$notes_jsonl"
+        fi
       fi
     done
   fi
@@ -543,18 +547,18 @@ resolution() {
   notes_n="$(jq 'length' "$notes_file")"
   retry_n="$(jq 'length' "$retry_file")"
   if [[ "$notes_n" -eq 0 && "$retry_n" -eq 0 ]]; then
-    log_info "nothing to resolve (no fixed findings, no retries)"
+    log_info "no resolution updates or retries"
     return 0
   fi
 
-  log_info "stamping ${notes_n} resolved finding(s), retrying ${retry_n} resolve(s)"
+  log_info "updating ${notes_n} resolution stamp(s), retrying ${retry_n} resolve(s)"
   if ! push_fixed="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     python3 "$SCRIPT_DIR/resolve_threads.py" act \
     --notes "$notes_file" --retry "$retry_file" \
     --base-owner "$BASE_OWNER" --base-repo "$BASE_REPO" --pr-number "$PR_NUMBER" \
     --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID")"; then
     push_fixed=0
-    log_info "resolution stamping failed (non-fatal)"
+    log_info "resolution updates failed (non-fatal)"
   fi
   return 0
 }

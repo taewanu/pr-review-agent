@@ -28,8 +28,8 @@ Pure selection/format entry points (unit-tested without gh):
   select_retry_threads: open, daemon-owned threads with a stamp from the reviewed
     head. Older and unversioned stamps require a fresh judgment.
 
-  parse_verdict: the Fix-check agent's {fixed, rationale}. Any parse or schema
-    failure returns fixed=False, so a malformed judgment leaves the thread open.
+  parse_verdict: the Fix-check agent's {fixed, rationale}. Parse or schema
+    failures are marked invalid and leave the thread and its comment unchanged.
 
   degrade_rationale: the rationale a stamp will carry, voice-cleaned. A positive fix
     verdict resolves regardless of wording (#168), so an off-voice rationale is degraded
@@ -258,7 +258,7 @@ def select_retry_threads(threads: list[dict], operator: str, head_sha: str) -> l
 
 
 def parse_verdict(raw: str) -> dict:
-    """Parse the Fix-check agent's stdout into {fixed: bool, rationale: str}.
+    """Parse a Fix-check verdict, flagging malformed output as invalid.
 
     Same last-```json-fence convention as the review and reply agents. Safe-biased
     (ADR 0017): any parse failure or missing/invalid field returns fixed=False, so
@@ -266,15 +266,19 @@ def parse_verdict(raw: str) -> dict:
     """
     body = last_json_fence_body(raw)
     if body is None:
-        return {"fixed": False, "rationale": "no json fence in fix-check output"}
+        return {"fixed": False, "invalid": True, "rationale": "no json fence in fix-check output"}
     try:
         data = json.loads(body)
     except json.JSONDecodeError as exc:
-        return {"fixed": False, "rationale": f"verdict parse failed: {exc}"}
-    fixed = data.get("fixed")
-    rationale = data.get("rationale")
+        return {"fixed": False, "invalid": True, "rationale": f"verdict parse failed: {exc}"}
+    fixed = data.get("fixed") if isinstance(data, dict) else None
+    rationale = data.get("rationale") if isinstance(data, dict) else None
     if not isinstance(fixed, bool) or not isinstance(rationale, str) or not rationale.strip():
-        return {"fixed": False, "rationale": "verdict missing 'fixed' bool or 'rationale' text"}
+        return {
+            "fixed": False,
+            "invalid": True,
+            "rationale": "verdict missing 'fixed' bool or 'rationale' text",
+        }
     return {"fixed": fixed, "rationale": rationale.strip()}
 
 
@@ -337,9 +341,9 @@ def head_link_range(
 def _vet_notes(
     notes: list[dict], head_owner: str, head_repo: str, head_sha: str
 ) -> tuple[list[dict], list[str]]:
-    """Build each note's voice-clean Resolution stamp, returning (postable, degraded).
+    """Prepare resolution stamp edits, returning (postable, degraded).
 
-    Every note becomes postable: a positive fix verdict must resolve (ADR 0019, #168),
+    A still-open verdict only clears a stale stamp. A positive fix verdict must resolve,
     so the stamp's wording can never block it. A rationale that trips the voice gate is
     degraded (degrade_rationale) to a clean stand-in rather than dropped. `postable`
     carries the edit target per note (`thread_id`, `comment_id` the Finding's root
@@ -351,6 +355,19 @@ def _vet_notes(
     degraded: list[str] = []
     for n in notes:
         tid = n["thread_id"]
+        body = n.get("comment_body") or n.get("finding_body") or ""
+        if n.get("fixed") is False:
+            finding, stamp_head, _ = _split_resolution_stamp(body)
+            if finding != body and stamp_head != head_sha:
+                postable.append(
+                    {
+                        "thread_id": tid,
+                        "comment_id": n.get("comment_id"),
+                        "body": body,
+                        "stamp": None,
+                    }
+                )
+            continue
         rationale, notice = degrade_rationale(n.get("rationale") or "")
         if notice:
             degraded.append(f"resolution stamp {tid}: {notice}")
@@ -365,7 +382,7 @@ def _vet_notes(
             {
                 "thread_id": tid,
                 "comment_id": n.get("comment_id"),
-                "body": n.get("comment_body") or n.get("finding_body") or "",
+                "body": body,
                 "stamp": stamp,
             }
         )
@@ -419,6 +436,7 @@ def post_and_resolve(
         print(f"resolution-stamp degraded: {line}", file=sys.stderr)
 
     stamped_threads = []
+    cleared_threads = []
     resolved_threads = []
     retried_threads = []
 
@@ -441,7 +459,8 @@ def post_and_resolve(
             continue
         finding, stamp_head, tail = _split_resolution_stamp(note["body"])
         if stamp_head != head_sha:
-            new_body = f"{finding}\n\n{note['stamp']}{tail}"
+            stamp = note["stamp"]
+            new_body = finding + tail if stamp is None else f"{finding}\n\n{stamp}{tail}"
             if not _head_matches(base_pr, head_sha):
                 break
             urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)
@@ -450,6 +469,9 @@ def post_and_resolve(
                     f"comment stamp update failed for thread {tid}: {uerr.strip()}", file=sys.stderr
                 )
                 continue
+        if note["stamp"] is None:
+            cleared_threads.append(tid)
+            continue
         stamped_threads.append(tid)
         if not resolve_if_current(tid):
             break
@@ -462,6 +484,7 @@ def post_and_resolve(
 
     return {
         "stamped": stamped_threads,
+        "cleared": cleared_threads,
         "resolved": resolved_threads,
         "retried": retried_threads,
         "degraded": len(degraded),
@@ -498,11 +521,15 @@ def _cmd_act(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         postable, degraded = _vet_notes(notes, args.head_owner, args.head_repo, args.head_sha)
+        stamped = [p for p in postable if p["stamp"] is not None]
         plan = {
-            "would_stamp": [{"thread_id": p["thread_id"], "stamp": p["stamp"]} for p in postable],
-            "would_resolve": [p["thread_id"] for p in postable] + [r["thread_id"] for r in retry],
+            "would_stamp": [{"thread_id": p["thread_id"], "stamp": p["stamp"]} for p in stamped],
+            "would_resolve": [p["thread_id"] for p in stamped] + [r["thread_id"] for r in retry],
             "degraded": degraded,
         }
+        cleared = [p["thread_id"] for p in postable if p["stamp"] is None]
+        if cleared:
+            plan["would_clear"] = cleared
         print(json.dumps(plan, ensure_ascii=False))
         return 0
 
@@ -516,7 +543,8 @@ def _cmd_act(args: argparse.Namespace) -> int:
     )
     print(
         f"resolution: {len(result['stamped'])} stamped, {len(result['resolved'])} resolved "
-        f"({len(result['retried'])} retried), {result['degraded']} degraded",
+        f"({len(result['retried'])} retried), {len(result['cleared'])} cleared, "
+        f"{result['degraded']} degraded",
         file=sys.stderr,
     )
     print(len(result["resolved"]))
@@ -565,12 +593,13 @@ def main() -> int:
     p_retry.add_argument("--head-sha", required=True, help="reviewed PR head SHA")
     p_retry.set_defaults(func=_cmd_select_retry)
 
-    p_act = sub.add_parser("act", help="stamp resolved Findings in place and resolve their threads")
+    p_act = sub.add_parser("act", help="update resolution stamps and resolve fixed threads")
     p_act.add_argument(
         "--notes",
         type=Path,
         help="JSON array of {thread_id, comment_id, finding_body, path, line, "
-        "head_line, head_start_line, rationale}; optional comment_body preserves an existing stamp",
+        "head_line, head_start_line, rationale}; optional comment_body preserves "
+        "an existing stamp, and fixed=false clears a stale stamp without resolving the thread",
     )
     p_act.add_argument("--retry", type=Path, help="JSON array of {thread_id} to resolve only")
     p_act.add_argument("--head-owner", default="", help="head repo owner for the blob link")

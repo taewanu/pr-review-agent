@@ -123,7 +123,9 @@ run_agent read-only 1 prompt "$3" code
         assert not account.exists()
 
 
-@pytest.mark.parametrize("mode", ["standard", "bounded", "bounded-no-read", "bounded-exhausted"])
+@pytest.mark.parametrize(
+    "mode", ["standard", "bounded", "bounded-no-read", "bounded-exhausted", "still-open", "invalid"]
+)
 def test_fix_check_failure_stamps_already_verified_fixes(tmp_path, mode):
     init = (DAEMON / "review-stage-init.sh").read_text()
     resolution = init[init.index("resolution()") :]
@@ -136,7 +138,7 @@ BASE_OWNER=owner BASE_REPO=repo PR_NUMBER=1 PR_URL=url
 PRA_BOT_LOGIN_GQL=bot PRA_APP_ID=1 PRA_INSTALLATION_ID=2
 HEAD_REPO_OWNER=owner HEAD_REPO_NAME=repo HEAD_OID=sha
 STATUS_DONE=1 diff_scoped=0 DIFF_FILE=diff
-if [[ "$mode" != standard ]]; then BOUNDED_STATE="$SCRATCH/budget"; fi
+if [[ "$mode" == bounded* ]]; then BOUNDED_STATE="$SCRATCH/budget"; fi
 fetch_open_review_threads() { echo '[]'; }
 acquire_claude_slot() { :; }
 release_claude_slot() { :; }
@@ -168,9 +170,14 @@ python3() {
   case "$2" in
     select-retry) echo '[]' ;;
     select)
-      printf '%s\n' '[{"thread_id":"first","finding_body":"Guard the divisor."},' \
-        '{"thread_id":"second"},{"thread_id":"third"}]' ;;
-    parse-verdict) echo '{"fixed":true,"rationale":"Verified"}' ;;
+      printf '%s\n' '[{"thread_id":"first","finding_body":"Guard the divisor.",' \
+        '"comment_body":"Stale stamp."},{"thread_id":"second"},{"thread_id":"third"}]' ;;
+    parse-verdict)
+      case "$mode" in
+        still-open) echo '{"fixed":false,"rationale":"Still broken"}' ;;
+        invalid) command python3 "$@" ;;
+        *) echo '{"fixed":true,"rationale":"Verified"}' ;;
+      esac ;;
     act) cp "$4" "$SCRATCH/published.json" ;;
   esac
 }
@@ -186,7 +193,7 @@ python3() {
     )
     assert result.returncode == 0, result.stderr
     prompt = (tmp_path / "prompt-0.txt").read_text()
-    if mode == "standard":
+    if mode in {"standard", "still-open", "invalid"}:
         assert ".pr-review-finding-0.json" in prompt
     else:
         assert "Guard the divisor." in prompt
@@ -197,9 +204,13 @@ python3() {
     if mode == "bounded-no-read":
         assert "without reading HEAD source" in result.stderr
         assert not (tmp_path / "published.json").exists()
+    elif mode == "invalid":
+        assert not (tmp_path / "published.json").exists()
     else:
         published = json.loads((tmp_path / "published.json").read_text())
         assert [finding["thread_id"] for finding in published] == ["first"]
+        if mode == "still-open":
+            assert published[0]["fixed"] is False
     assert not (tmp_path / "unexpected-fix-check").exists()
 
 

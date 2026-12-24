@@ -989,6 +989,30 @@ def test_act_replaces_stale_stamp_in_place_and_preserves_trailing_footer():
     assert update.endswith(RESOLVED_SENTINEL + footer)
 
 
+@pytest.mark.parametrize("live_head", [HEAD_SHA, OLD_SHA, None])
+def test_act_clears_stale_stamp_for_still_open_finding(live_head):
+    footer = "\n\n<!-- pr-review-agent:reply:42 -->\n\nOther trailing text.\n"
+    threads = [_thread(root_body=_stamped_body(OLD_SHA) + footer, has_resolution_stamp=True)]
+    [candidate] = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    result, calls = _run_act([candidate | {"fixed": False}], [], live_heads=(live_head,))
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == 0
+    assert calls[0] == HEAD_LOOKUP
+    if live_head == HEAD_SHA:
+        assert len(calls) == 2
+        assert "UpdateComment" in calls[1]
+        assert calls[1].endswith("body=Unbounded loop." + footer)
+    else:
+        assert calls == [HEAD_LOOKUP]
+
+
+def test_act_leaves_unstamped_open_finding_unchanged():
+    [candidate] = select_candidates([_thread()], DIFF, "operator", head_sha=HEAD_SHA)
+    result, calls = _run_act([candidate | {"fixed": False}], [])
+    assert result.returncode == 0, result.stderr
+    assert calls == []
+
+
 def test_act_skips_when_comment_id_missing():
     # A degraded fetch can yield comment_id=None. The stamp is skipped rather than
     # firing a doomed null-id mutation, and the thread is left open (not resolved).

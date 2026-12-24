@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from app_auth_fixture import BOT_LOGIN_REST, install_app_stubs
+from app_auth_fixture import BOT_LOGIN_GQL, BOT_LOGIN_REST, install_app_stubs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DAEMON = REPO_ROOT / "daemon"
@@ -71,6 +71,7 @@ class PollResult:
     reply_calls: list[str]
     state: dict[int, dict]
     stderr: str
+    resolved_threads: list[str]
     peak_concurrency: int = 0
 
     def reviewed(self, pr: int) -> bool:
@@ -98,6 +99,10 @@ case "$args" in
   "auth status"*) exit 0 ;;
   "repo view"*) echo '{{"viewerPermission":"WRITE"}}'; exit 0 ;;
   "pr list"*) cat "$data/pr_list.json"; exit 0 ;;
+  "pr view"*)
+    echo '{{"headRepositoryOwner":{{"login":"fork-owner"}},"headRepository":{{"name":"fork"}},
+      "headRefName":"topic","headRefOid":"{head_sha}"}}'
+    exit 0 ;;
   *"/pulls/"*"/reviews"*)
     [[ "$args" =~ /pulls/([0-9]+)/reviews ]] && n="${{BASH_REMATCH[1]}}"
     [[ -f "$data/reviews_${{n}}.FAIL" ]] && {{ echo "boom" >&2; exit 1; }}
@@ -105,6 +110,17 @@ case "$args" in
     exit 0 ;;
   *"/issues/"*"/comments"*)
     echo '[]'; exit 0 ;;
+  "api graphql"*resolveReviewThread*)
+    echo "${{args##*threadId=}}" >> "$data/resolved_threads"
+    echo '{{}}'; exit 0 ;;
+  "api graphql"*reviewThreads*)
+    jq -n --slurpfile nodes "$data/threads.json" \
+      '{{data:{{repository:{{pullRequest:{{reviewThreads:{{pageInfo:{{hasNextPage:false}},nodes:$nodes[0]}}}}}}}}}}'
+    exit 0 ;;
+  *"/pulls/"*"--jq .head.sha")
+    [[ "$args" =~ /pulls/([0-9]+) ]] && n="${{BASH_REMATCH[1]}}"
+    jq -r --argjson n "$n" '.[] | select(.number == $n).headRefOid' "$data/pr_list.json"
+    exit 0 ;;
   *) echo "stub gh: unexpected args: $args" >&2; exit 99 ;;
 esac
 """
@@ -158,6 +174,7 @@ def _run_poll(
     *,
     reviews: dict[int, list[dict]] | None = None,
     reviews_fail: set[int] | None = None,
+    threads: tuple[dict, ...] = (),
     state_seed: dict[int, str] | None = None,
     review_fail: set[int] | None = None,
     review_pause: int | None = None,
@@ -188,7 +205,7 @@ def _run_poll(
     ):
         shutil.copy(script, daemon / script.name)
     # Resolve imports next to the real entry points as their dependencies change.
-    for name in ("save_dry_run.py", "ui_events.py"):
+    for name in ("save_dry_run.py", "ui_events.py", "resolve_threads.py"):
         (daemon / name).symlink_to(DAEMON / name)
 
     (root / ".env").write_text(
@@ -199,6 +216,7 @@ def _run_poll(
     )
 
     (data / "pr_list.json").write_text(json.dumps(prs))
+    (data / "threads.json").write_text(json.dumps(threads))
     (data / "findings.json").write_text("[]")
     for number, payload in (reviews or {}).items():
         (data / f"reviews_{number}.json").write_text(json.dumps(payload))
@@ -220,7 +238,7 @@ def _run_poll(
     if review_pause is not None:
         (faildir / f"pause_{review_pause}").touch()
 
-    _executable(bindir / "gh", _STUB_GH.format(data=data))
+    _executable(bindir / "gh", _STUB_GH.format(data=data, head_sha=SHA_HEAD))
     _executable(
         daemon / "review-pr.sh",
         _STUB_REVIEW.format(
@@ -278,6 +296,11 @@ def _run_poll(
         reply_calls=reply_log.read_text().splitlines() if reply_log.exists() else [],
         state=state,
         stderr=proc.stderr,
+        resolved_threads=(
+            (data / "resolved_threads").read_text().splitlines()
+            if (data / "resolved_threads").exists()
+            else []
+        ),
         peak_concurrency=peak,
     )
 
@@ -343,6 +366,36 @@ def test_discovery_failure_with_no_state_skips_the_pr(tmp_path):
     assert res.replied(1)
     assert "discovery API down" in res.stderr
     assert 1 not in res.state
+
+
+@pytest.mark.parametrize(
+    ("stamp_sha", "dry_run", "expected"),
+    [
+        (SHA_HEAD, False, ["thread-1"]),
+        (SHA_PRIOR, False, []),
+        (SHA_HEAD, True, []),
+    ],
+)
+def test_same_sha_poll_retries_current_stamps_without_review(
+    tmp_path, stamp_sha, dry_run, expected
+):
+    body = (
+        "Finding.\n\n✅ _Resolved_: now fixed\n\n"
+        f"<!-- pr-review-agent:resolution-head:{stamp_sha} -->\n\n"
+        "<!-- pr-review-agent:resolved -->"
+    )
+    thread = {
+        "id": "thread-1",
+        "isResolved": False,
+        "comments": {"nodes": [{"body": body, "author": {"login": BOT_LOGIN_GQL}}]},
+    }
+    res = _run_poll(
+        tmp_path, [_pr(1)], state_seed={1: SHA_HEAD}, threads=(thread,), dry_run=dry_run
+    )
+    assert res.resolved_threads == expected
+    assert not res.reviewed(1)
+    assert res.state[1]["last_reviewed_sha"] == SHA_HEAD
+    assert "resolution retry failed" not in res.stderr
 
 
 def test_discovery_failure_falls_back_to_state(tmp_path):
