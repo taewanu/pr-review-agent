@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -116,15 +117,11 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
         for script in DAEMON.glob(pattern):
             shutil.copyfile(script, daemon / script.name)
     sandbox = os.environ.get("PRA_TEST_SERENA_SANDBOX") == "1"
-    path = os.environ["PATH"]
+    path = str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]
     if sandbox:
         tools = Path(".local/share/pr-review-agent/serena")
-        path = str(Path.home() / tools / "venv/bin") + os.pathsep + path
         (tmp_path / tools).parent.mkdir(parents=True)
         (tmp_path / tools).symlink_to(Path.home() / tools)
-    else:
-        # The ordinary CI job has no MCP SDK. Only replace the import probe.
-        (daemon / "review_mcp.py").write_text("import sys\nassert sys.argv[1:] == ['--help']\n")
     clone = tmp_path / "clone"
     clone.mkdir()
 
@@ -573,7 +570,6 @@ def test_jsts_shadow_vs_selective_verification_comparison(tmp_path):
         for pattern in ("*.sh", "*.py", "*.sb"):
             for script in DAEMON.glob(pattern):
                 shutil.copyfile(script, daemon / script.name)
-        (daemon / "review_mcp.py").write_text("import sys\nassert sys.argv[1:] == ['--help']\n")
 
         clone = run_dir / "clone"
         clone.mkdir()
@@ -705,7 +701,7 @@ JSON
             ["bash", daemon / "review-pr.sh", "--workflow-test", "--app-id", "1", PR],
             env={
                 "HOME": str(run_dir),
-                "PATH": os.environ["PATH"],
+                "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
                 "PRA_BOUNDED_REVIEW": mode,
                 "PRA_CONTEXT_MAP": "select",
                 "SEMGREP_CONFIG": str(run_dir / "absent.yaml"),

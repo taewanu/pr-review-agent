@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from caller_locations import caller_role, page_text, read_pages
+from review_mcp_runtime import review_mcp_command
 
 if TYPE_CHECKING:
     from review_tools import ReviewTools
@@ -255,11 +256,8 @@ def main() -> int:
             guides = read_guides(tools.repo, tools.head, conventions, limit=16384)
             if guides:
                 args.state.with_suffix(".guides").write_text(json.dumps(guides, ensure_ascii=False))
-            python = os.environ.get("PRA_MCP_PYTHON", sys.executable)
-            if not Path(python).is_absolute():
-                raise ValueError("PRA_MCP_PYTHON must be an absolute path")
             subprocess.run(
-                [python, "-I", str(Path(__file__).with_name("review_mcp.py")), "--help"],
+                [*review_mcp_command(), "--help"],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 timeout=15,

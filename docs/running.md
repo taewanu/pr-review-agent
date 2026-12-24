@@ -287,7 +287,7 @@ Both workflow commands use low effort, ignore saved model choices and disable qu
 
 - Gemini Neon via `agy` gets the numbered diff for Risk Check when routing needs it. The workspace starts empty. The daemon requests tool restrictions and rejects reported tool activity.
 - Codex Luna runs the first Code Finder, conditional Intent and Security Finders, and independent Verifiers. A risky change adds a second Code Finder on Codex Terra. Verifiers run only for remaining findings of their type.
-- The preset requests sandboxed Serena lookup and logs the actual source of the index. `fallback` means only local results were available. Set `PRA_CONTEXT_MAP=select` for local indexing alone. The preset uses the installed Serena Python for MCP when available, otherwise the daemon Python. It ignores `PRA_MCP_PYTHON`.
+- The preset requests sandboxed Serena lookup and logs the actual source of the index. `fallback` means only local results were available. Set `PRA_CONTEXT_MAP=select` for local indexing alone. The preset uses the project Python for review MCP, separate from Serena's environment. It ignores `PRA_MCP_PYTHON`.
 - Verification defaults to `selective`. Set `PRA_BOUNDED_REVIEW=shadow` to measure proposed exclusions while retaining every verification batch. Both modes stop on missing or malformed Finder responses.
 
 The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.json` alongside the dry-run results. The budget counts tool calls and returned bytes. Token totals include only reported usage. A small tool budget cannot guarantee a token ceiling.
@@ -296,14 +296,14 @@ The kept checkout contains `.pr-review-reflection.json` and `.pr-review-budget.j
 
 ### Bounded dry runs
 
-Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex or Antigravity CLI (`REVIEW_HARNESS=agy`, macOS, 1.6.0 or later), verification enabled and an absolute `PRA_MCP_PYTHON` path to an interpreter with `mcp.server.mcpserver`. It rejects live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
+Use `PRA_BOUNDED_REVIEW=shadow` to compare a local contradiction check with the independent Verifier. Without a workflow flag, this experiment requires Codex or Antigravity CLI (`REVIEW_HARNESS=agy`, macOS, 1.6.0 or later), verification enabled, and the project dependencies installed. The daemon prefers the checkout's `.venv/bin/python` and otherwise uses its current Python. For a manual dry run, you can set `PRA_MCP_PYTHON` to an absolute path to another interpreter with the pinned `mcp==1.29.0`. Bounded dry runs reject live posting, unsupported providers and unrestricted quota fallbacks. Use command-scoped settings. Unset both `PRA_BOUNDED_REVIEW` and `PRA_BOUNDED_DIFF` before a normal review. No model selection changes are saved.
 
 With `PR_URL` set to the full PR URL, check the tool environment first. The last command calls models and consumes quota.
 
 ```sh
-"$PRA_MCP_PYTHON" -I daemon/review_mcp.py --help
+.venv/bin/python -I daemon/review_mcp.py --help
 python3 daemon/codex_exec.py check --bounded
-PRA_BOUNDED_REVIEW=shadow PRA_MCP_PYTHON="$PRA_MCP_PYTHON" bash daemon/review-pr.sh --dry-run "$PR_URL"
+PRA_BOUNDED_REVIEW=shadow bash daemon/review-pr.sh --dry-run "$PR_URL"
 ```
 
 Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search, patch lookups and caller pages. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).

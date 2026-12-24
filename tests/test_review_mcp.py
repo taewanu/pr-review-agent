@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
-
-pytest.importorskip("mcp.server.mcpserver")
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -18,6 +15,7 @@ DAEMON = Path(__file__).parents[1] / "daemon"
 sys.path.insert(0, str(DAEMON))
 import codex_exec  # noqa: E402
 import review_budget  # noqa: E402
+import review_mcp_runtime  # noqa: E402
 from anchor_findings import numbered_diff  # noqa: E402
 
 
@@ -32,7 +30,7 @@ def git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
-    monkeypatch.setenv("PRA_MCP_PYTHON", os.environ.get("PRA_MCP_PYTHON", sys.executable))
+    monkeypatch.delenv("PRA_MCP_PYTHON", raising=False)
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -69,6 +67,38 @@ def review(tmp_path: Path, monkeypatch) -> tuple[Path, Path, str, Path]:
     return repo, diff, head, state
 
 
+@pytest.mark.parametrize("override", [None, "", "relative/python", "/explicit/python"])
+@pytest.mark.parametrize("executable", [True, False])
+def test_review_mcp_command_uses_checkout_python(tmp_path, monkeypatch, override, executable):
+    checkout = tmp_path / "operator checkout"
+    daemon = checkout / "daemon"
+    daemon.mkdir(parents=True)
+    venv_python = checkout / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    if executable:
+        venv_python.symlink_to(sys.executable)
+    else:
+        venv_python.touch(mode=0o644)
+    target = tmp_path / "target checkout"
+    target.mkdir()
+    monkeypatch.chdir(target)
+    monkeypatch.setattr(review_mcp_runtime, "__file__", str(daemon / "review_mcp_runtime.py"))
+    if override is None:
+        monkeypatch.delenv("PRA_MCP_PYTHON", raising=False)
+    else:
+        monkeypatch.setenv("PRA_MCP_PYTHON", override)
+    if override == "relative/python":
+        with pytest.raises(ValueError, match="must be an absolute path"):
+            review_mcp_runtime.review_mcp_command()
+    else:
+        python = override or (str(venv_python) if executable else sys.executable)
+        assert review_mcp_runtime.review_mcp_command() == [
+            python,
+            "-I",
+            str(daemon / "review_mcp.py"),
+        ]
+
+
 def parameters(
     repo: Path,
     diff: Path,
@@ -98,13 +128,13 @@ def test_real_stdio_exposes_only_bounded_text_tools(review) -> None:
                 "code_search",
                 "file_read_diff",
             }
-            assert all(tool.annotations.read_only_hint for tool in listed.tools)
-            assert all(not tool.annotations.destructive_hint for tool in listed.tools)
-            assert all(tool.annotations.idempotent_hint for tool in listed.tools)
-            assert all(not tool.annotations.open_world_hint for tool in listed.tools)
+            assert all(tool.annotations.readOnlyHint for tool in listed.tools)
+            assert all(not tool.annotations.destructiveHint for tool in listed.tools)
+            assert all(tool.annotations.idempotentHint for tool in listed.tools)
+            assert all(not tool.annotations.openWorldHint for tool in listed.tools)
 
             found = await session.call_tool("file_find", {"query": "sample"})
-            assert found.structured_content is None
+            assert found.structuredContent is None
             assert found.content[0].text == "sample.txt\n"
             diff = await session.call_tool("file_read_diff", {"path": "sample.txt"})
             assert "-two" in diff.content[0].text
@@ -162,7 +192,7 @@ def test_real_stdio_pages_caller_locations_through_the_shared_budget(review) -> 
                 delivered = []
                 for page in (1, 2):
                     result = await session.call_tool("caller_locations", {"page": page})
-                    assert result.structured_content is None
+                    assert result.structuredContent is None
                     text = result.content[0].text
                     rows = json.loads(text.splitlines()[1])
                     delivered.extend(f"{path}:{n}" for _, _, _, path, lines in rows for n in lines)
