@@ -453,7 +453,7 @@ resolution() {
   fi
 
   if ! python3 "$SCRIPT_DIR/resolve_threads.py" select-retry \
-    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" >"$retry_file"; then
+    --threads "$threads_file" --operator "$PRA_BOT_LOGIN_GQL" --head-sha "$HEAD_OID" >"$retry_file"; then
     printf '[]' >"$retry_file"
   fi
 
@@ -461,7 +461,7 @@ resolution() {
   local untouched_cap="${RESOLVE_UNTOUCHED_CAP:-5}"
   local touched_cap="${RESOLVE_TOUCHED_CAP:-10}"
   local select_args=(--threads "$threads_file" --diff "$DIFF_FILE" --operator "$PRA_BOT_LOGIN_GQL"
-    --untouched-cap "$untouched_cap" --touched-cap "$touched_cap")
+    --head-sha "$HEAD_OID" --untouched-cap "$untouched_cap" --touched-cap "$touched_cap")
   if [[ $diff_scoped -eq 0 ]]; then
     select_args+=(--all-open)
   fi

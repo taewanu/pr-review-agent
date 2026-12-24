@@ -25,10 +25,8 @@ Pure selection/format entry points (unit-tested without gh):
     code is untouched since it was posted (a prior increment would have judged it
     otherwise), so `originalLine` stays a valid old-side coordinate across ticks.
 
-  select_retry_threads: an open, daemon-owned thread that already carries a
-    resolution stamp. The stamp landed but its resolve dropped (rate-limit); this
-    re-resolves it with no re-judgment and no second stamp (ADR 0017 §4). The
-    has_resolution_stamp exclusion in select_candidates is what keeps the two disjoint.
+  select_retry_threads: open, daemon-owned threads with a stamp from the reviewed
+    head. Older and unversioned stamps require a fresh judgment.
 
   parse_verdict: the Fix-check agent's {fixed, rationale}. Any parse or schema
     failure returns fixed=False, so a malformed judgment leaves the thread open.
@@ -36,9 +34,6 @@ Pure selection/format entry points (unit-tested without gh):
   degrade_rationale: the rationale a stamp will carry, voice-cleaned. A positive fix
     verdict resolves regardless of wording (#168), so an off-voice rationale is degraded
     to a clean stand-in, never dropped; the resolve is gated on the judgment alone.
-
-  build_stamp / append_stamp: the stamp text (built from the voice-clean rationale) and
-    the idempotent append onto the Finding comment's existing body.
 
 The `act` subcommand stamps each resolved Finding's comment in place via
 resolution.update_review_comment and resolves both the freshly-stamped and the
@@ -63,10 +58,7 @@ import voice  # noqa: E402
 from diff_paths import parse_diff_path  # noqa: E402
 from json_fence import last_json_fence_body  # noqa: E402
 from links import build_blob_link  # noqa: E402
-from resolution import (  # noqa: E402
-    append_stamp,
-    build_stamp,
-)
+from resolution import RESOLUTION_SENTINEL, build_stamp  # noqa: E402
 
 # Old-side range of a hunk: `@@ -<start>,<count> +... @@`. Count defaults to 1
 # when omitted; a count of 0 is a pure insertion with no old-side lines.
@@ -133,6 +125,27 @@ class IncrementDiff:
         return any(s <= hi and lo <= e for s, e in self.ranges[path])
 
 
+STAMP_HEAD_PREFIX = "<!-- pr-review-agent:resolution-head:"
+LEGACY_STAMP_HEAD = re.compile(
+    r" in_ \[`[0-9a-f]{7}:L\d+(?:-L\d+)?`\]"
+    r"\(https://github\.com/[^/\s]+/[^/\s]+/blob/([0-9a-f]{40})/"
+)
+
+
+def _split_resolution_stamp(body: str) -> tuple[str, str | None]:
+    finding, sep, stamp = body.rstrip().rpartition("\n\n✅ _Resolved")
+    stamp, sentinel, tail = stamp.rpartition(f"\n\n{RESOLUTION_SENTINEL}")
+    if not (sep and sentinel and not tail and stamp.startswith(("_: ", " in_ "))):
+        return body, None
+
+    head_marker = stamp.rsplit("\n\n", 1)[-1]
+    if head_marker.startswith(STAMP_HEAD_PREFIX):
+        match = re.fullmatch(rf"{re.escape(STAMP_HEAD_PREFIX)}([0-9a-f]{{40}}) -->", head_marker)
+    else:
+        match = LEGACY_STAMP_HEAD.match(stamp)
+    return finding, match[1] if match else None
+
+
 def select_candidates(
     threads: list[dict],
     diff: IncrementDiff,
@@ -140,13 +153,14 @@ def select_candidates(
     all_open: bool = False,
     untouched_cap: int = 0,
     touched_cap: int = 10,
+    *,
+    head_sha: str = "",
 ) -> list[dict]:
     """Open, daemon-owned threads of prior Findings the new HEAD might have fixed.
 
     Every candidate is open (not resolved on GitHub), bot-owned (root comment
     authored by the bot's own login, so a human's manual comment never qualifies,
-    ADR 0036), and not yet stamped (a thread judged fixed on an earlier tick goes
-    to select_retry_threads, never re-judged here).
+    ADR 0036), and not already stamped for the reviewed head.
 
     Among those, a Finding is `touched` when its `original_line` (creation-side
     coordinate) falls inside an old-side hunk of this increment's diff. A file-level
@@ -174,9 +188,9 @@ def select_candidates(
             continue
         if t.get("root_author") != operator:
             continue
-        if t.get("has_resolution_stamp"):
+        body, stamp_head = _split_resolution_stamp(t.get("root_body") or "")
+        if stamp_head and stamp_head == head_sha:
             continue
-        body = t.get("root_body") or ""
         path = t.get("path") or ""
         line = t.get("original_line")
         if not isinstance(line, int):
@@ -225,24 +239,16 @@ def select_candidates(
     return chosen_touched + chosen_untouched
 
 
-def select_retry_threads(threads: list[dict], operator: str) -> list[dict]:
-    """Open, daemon-owned threads already carrying a resolution stamp (ADR 0017 §4).
-
-    These are the stuck-open state: the stamp landed on an earlier tick but the
-    resolve mutation dropped under rate-limit. They re-resolve here with no
-    re-judgment and no second stamp; the stamp is the work, the resolve is the
-    retry. Disjoint from select_candidates by construction: a stamped thread is
-    excluded there (has_resolution_stamp) and selected here. No diff filter, since after a
-    fix the Finding's `original_line` no longer shares a coordinate space with the
-    new increment's diff, so candidacy by diff would never re-catch it.
-    """
+def select_retry_threads(threads: list[dict], operator: str, head_sha: str) -> list[dict]:
+    """Retry only open, daemon-owned threads with a stamp for the reviewed head."""
     retry: list[dict] = []
     for t in threads:
         if t.get("is_resolved"):
             continue
         if t.get("root_author") != operator:
             continue
-        if not t.get("has_resolution_stamp"):
+        _, stamp_head = _split_resolution_stamp(t.get("root_body") or "")
+        if not stamp_head or stamp_head != head_sha:
             continue
         retry.append({"thread_id": t["thread_id"]})
     return retry
@@ -347,12 +353,17 @@ def _vet_notes(
             degraded.append(f"resolution stamp {tid}: {notice}")
         link_line, link_end = head_link_range(n.get("head_line"), n.get("head_start_line"))
         link = build_blob_link(head_owner, head_repo, head_sha, n.get("path"), link_line, link_end)
+        stamp = build_stamp(rationale, link)
+        if re.fullmatch(r"[0-9a-f]{40}", head_sha):
+            stamp = stamp.removesuffix(RESOLUTION_SENTINEL) + (
+                f"{STAMP_HEAD_PREFIX}{head_sha} -->\n\n{RESOLUTION_SENTINEL}"
+            )
         postable.append(
             {
                 "thread_id": tid,
                 "comment_id": n.get("comment_id"),
                 "body": n.get("finding_body") or "",
-                "stamp": build_stamp(rationale, link),
+                "stamp": stamp,
             }
         )
     return postable, degraded
@@ -396,10 +407,8 @@ def post_and_resolve(
 
     Stamp-then-resolve order and best-effort throughout (ADR 0017 §4): the stamp is
     the audit trace and must land first, so a thread is only resolved after its
-    comment edit succeeds. append_stamp returns None when the comment is already
-    stamped (a re-run), in which case the edit is skipped but the thread is still
-    resolved (the stuck-open case the retry path also handles). An update failure
-    leaves the thread open and unstamped for a later tick. Resolve is idempotent, so
+    comment edit succeeds. A current stamp skips the edit; a stale one is replaced.
+    An update failure leaves the thread open for a later tick. Resolve is idempotent, so
     a retry thread re-resolves harmlessly. No batched review here, unlike the reply
     path: the stamp is a silent in-place edit, not a notifying comment (ADR 0019)."""
     postable, degraded = _vet_notes(notes, head_owner, head_repo, head_sha)
@@ -427,8 +436,9 @@ def post_and_resolve(
             # open rather than fire a doomed null-id mutation, same as a missing tid.
             print(f"no comment id for thread {tid}; skipping stamp", file=sys.stderr)
             continue
-        new_body = append_stamp(note["body"], note["stamp"])
-        if new_body is not None:
+        finding, stamp_head = _split_resolution_stamp(note["body"])
+        if stamp_head != head_sha:
+            new_body = "\n\n".join((finding, note["stamp"]))
             if not _head_matches(base_pr, head_sha):
                 break
             urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)
@@ -462,6 +472,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
         threads,
         diff,
         args.operator,
+        head_sha=args.head_sha,
         all_open=args.all_open,
         untouched_cap=args.untouched_cap,
         touched_cap=args.touched_cap,
@@ -472,7 +483,9 @@ def _cmd_select(args: argparse.Namespace) -> int:
 
 def _cmd_select_retry(args: argparse.Namespace) -> int:
     threads = json.loads(args.threads.read_text())
-    print(json.dumps(select_retry_threads(threads, args.operator), ensure_ascii=False))
+    print(
+        json.dumps(select_retry_threads(threads, args.operator, args.head_sha), ensure_ascii=False)
+    )
     return 0
 
 
@@ -523,6 +536,7 @@ def main() -> int:
         "--diff", type=Path, required=True, help="increment diff (LAST_SHA..HEAD)"
     )
     p_select.add_argument("--operator", required=True, help="daemon's gh login")
+    p_select.add_argument("--head-sha", required=True, help="reviewed PR head SHA")
     p_select.add_argument(
         "--all-open",
         action="store_true",
@@ -542,11 +556,10 @@ def main() -> int:
     )
     p_select.set_defaults(func=_cmd_select)
 
-    p_retry = sub.add_parser(
-        "select-retry", help="emit open threads already carrying a resolution stamp"
-    )
+    p_retry = sub.add_parser("select-retry", help="emit open threads stamped for the reviewed head")
     p_retry.add_argument("--threads", type=Path, required=True, help="open-threads JSON array")
     p_retry.add_argument("--operator", required=True, help="daemon's gh login")
+    p_retry.add_argument("--head-sha", required=True, help="reviewed PR head SHA")
     p_retry.set_defaults(func=_cmd_select_retry)
 
     p_act = sub.add_parser("act", help="stamp resolved Findings in place and resolve their threads")

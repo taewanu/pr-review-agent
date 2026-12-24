@@ -29,6 +29,8 @@ parse_verdict = resolve_threads.parse_verdict
 # the module resolve_threads already imported.
 resolution = resolve_threads.resolution
 RESOLVED_SENTINEL = resolution.RESOLUTION_SENTINEL
+HEAD_SHA = "a" * 40
+OLD_SHA = "b" * 40
 
 
 # ---------- IncrementDiff.parse / touched (OLD side) ----------
@@ -402,45 +404,57 @@ def test_verdict_last_fence_wins():
 # ---------- Slice B: has_resolution_stamp routing (candidate vs retry) ----------
 
 
+def _stamped_body(sha: str | None, *, linked: bool = False) -> str:
+    link = (
+        f"[`{sha[:7]}:L10`](https://github.com/o/r/blob/{sha}/a.py#L10)" if linked and sha else None
+    )
+    stamp = resolution.build_stamp("loop now caps", link)
+    if sha and not linked:
+        stamp = stamp.replace(
+            RESOLVED_SENTINEL,
+            f"<!-- pr-review-agent:resolution-head:{sha} -->\n\n{RESOLVED_SENTINEL}",
+        )
+    return f"Unbounded loop.\n\n{stamp}"
+
+
+def _stamped_thread(sha: str | None = HEAD_SHA, *, linked: bool = False, **over) -> dict:
+    return _thread(root_body=_stamped_body(sha, linked=linked), has_resolution_stamp=True, **over)
+
+
 def test_noted_thread_excluded_from_candidates():
     # An already-noted open thread is never re-judged: it would otherwise get a
     # second note (and a redundant agent call) every time a later commit touches it.
-    assert select_candidates([_thread(has_resolution_stamp=True)], DIFF, "operator") == []
+    assert select_candidates([_stamped_thread()], DIFF, "operator", head_sha=HEAD_SHA) == []
 
 
 def test_all_open_excludes_noted_thread():
     # The force-push path drops the diff filter but must still skip noted threads,
     # else a rebase would re-note every prior fix.
-    out = select_candidates([_thread(has_resolution_stamp=True)], DIFF, "operator", all_open=True)
+    out = select_candidates([_stamped_thread()], DIFF, "operator", all_open=True, head_sha=HEAD_SHA)
     assert out == []
 
 
-def test_retry_selects_open_noted_daemon_thread():
-    assert select_retry_threads([_thread(has_resolution_stamp=True)], "operator") == [
+@pytest.mark.parametrize("linked", [False, True])
+def test_retry_selects_open_noted_daemon_thread(linked):
+    assert select_retry_threads([_stamped_thread(linked=linked)], "operator", HEAD_SHA) == [
         {"thread_id": "PRRT_1"}
     ]
 
 
 def test_retry_excludes_unnoted_thread():
     # No note yet -> nothing to retry; it flows through the judge path instead.
-    assert select_retry_threads([_thread(has_resolution_stamp=False)], "operator") == []
+    assert select_retry_threads([_thread(has_resolution_stamp=False)], "operator", HEAD_SHA) == []
 
 
 def test_retry_excludes_resolved_thread():
-    assert (
-        select_retry_threads([_thread(has_resolution_stamp=True, is_resolved=True)], "operator")
-        == []
-    )
+    assert select_retry_threads([_stamped_thread(is_resolved=True)], "operator", HEAD_SHA) == []
 
 
 def test_retry_excludes_non_daemon_thread():
     # Authorship alone decides ownership under App identity (ADR 0036): a thread
     # rooted by another login is not the bot's, stamp or not.
     assert (
-        select_retry_threads(
-            [_thread(has_resolution_stamp=True, root_author="someone")], "operator"
-        )
-        == []
+        select_retry_threads([_stamped_thread(root_author="someone")], "operator", HEAD_SHA) == []
     )
 
 
@@ -449,13 +463,24 @@ def test_candidate_and_retry_are_disjoint():
     # retry, never both. A touched-but-unnoted one judges; a noted one retries.
     threads = [
         _thread(thread_id="PRRT_judge", has_resolution_stamp=False),
-        _thread(thread_id="PRRT_retry", has_resolution_stamp=True),
+        _stamped_thread(thread_id="PRRT_retry"),
     ]
-    judged = {c["thread_id"] for c in select_candidates(threads, DIFF, "operator")}
-    retried = {r["thread_id"] for r in select_retry_threads(threads, "operator")}
+    judged = {
+        c["thread_id"] for c in select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    }
+    retried = {r["thread_id"] for r in select_retry_threads(threads, "operator", HEAD_SHA)}
     assert judged == {"PRRT_judge"}
     assert retried == {"PRRT_retry"}
     assert judged.isdisjoint(retried)
+
+
+@pytest.mark.parametrize(("sha", "linked"), [(OLD_SHA, False), (OLD_SHA, True), (None, False)])
+def test_stale_or_unversioned_stamp_is_rejudged_not_retried(sha, linked):
+    threads = [_stamped_thread(sha, linked=linked)]
+    assert select_retry_threads(threads, "operator", HEAD_SHA) == []
+    candidates = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    assert [thread["thread_id"] for thread in candidates] == ["PRRT_1"]
+    assert candidates[0]["finding_body"] == "Unbounded loop."
 
 
 # ---------- #159 / ADR 0019: Resolution stamp (appended to the Finding comment) ----------
@@ -650,7 +675,6 @@ def test_act_dry_run_outdated_thread_drops_anchor():
 
 # ---------- act stamps the Finding comment and resolves, through a gh stub ----------
 
-HEAD_SHA = "a" * 40
 HEAD_LOOKUP = "api repos/base-owner/base-repo/pulls/17 --jq .head.sha"
 
 
@@ -903,8 +927,8 @@ def test_act_update_failure_leaves_thread_open():
 
 def test_act_already_stamped_skips_edit_still_resolves():
     # A re-run over a comment that already carries the stamp (its resolve had dropped):
-    # append_stamp returns None, so no second edit, but the thread is still resolved.
-    body = f"Unbounded loop.\n\n✅ _Resolved_: loop now caps\n\n{RESOLVED_SENTINEL}"
+    # No second edit is needed when the stamp is already for the reviewed head.
+    body = _stamped_body(HEAD_SHA)
     result, calls = _run_act(
         [
             {
@@ -920,6 +944,27 @@ def test_act_already_stamped_skips_edit_still_resolves():
     )
     assert result.returncode == 0, result.stderr
     assert "UpdateComment" not in "\n".join(calls), "an already-stamped comment is not re-edited"
+    assert any("resolveReviewThread" in c and "PRRT_a" in c for c in calls)
+
+
+def test_act_replaces_stale_stamp_after_rejudgment_even_without_a_link():
+    result, calls = _run_act(
+        [
+            {
+                "thread_id": "PRRT_a",
+                "comment_id": "RC_a",
+                "finding_body": _stamped_body(OLD_SHA),
+                "path": "a.py",
+                "rationale": "loop now exits at the limit",
+            }
+        ],
+        [],
+    )
+    assert result.returncode == 0, result.stderr
+    update = next(call for call in calls if "UpdateComment" in call)
+    assert update.count(RESOLVED_SENTINEL) == 1
+    assert HEAD_SHA in update and OLD_SHA not in update
+    assert "Unbounded loop." in update and "loop now exits at the limit" in update
     assert any("resolveReviewThread" in c and "PRRT_a" in c for c in calls)
 
 
