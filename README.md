@@ -5,8 +5,7 @@ Reviews pull requests from your machine. Posts findings as inline comments under
 ## What it does
 
 - Runs on your Claude Code, Codex, or Antigravity CLI sign-in. No hosted service.
-- Runs the Code Finder on every PR, the Intent Finder when the PR has a description or linked issue, and the Security Finder when the path list, Semgrep, or a diff-only model check flags risk. The risk check and the Code and Security Finders do not use PR claims.
-- Drops findings below a confidence threshold (default 60 of 100). Each Verifier removes unconfirmed findings and merges reports of the same bug within its own batch.
+- Uses a [Finder and verifier workflow](#pr-review-workflow) to check candidate findings before posting.
 - Groups stale PR description corrections in one review-body note. Findings that require a code change still use the normal comment flow.
 - Checks a reply's claimed fix against the file at the current commit, then confirms it or names the mismatch.
 - Resolves its thread when a later commit fixes the finding. Leaves it open if in doubt.
@@ -23,6 +22,51 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
 > - A caller that keeps `derive_pr_metadata` and re-adds its own `gh pr view` passes, so the re-fetch regression the plan claims is caught goes unnoticed.
 >
 > ✅ _Resolved_: confirmed fixed by the author
+
+## PR review workflow
+
+The **Finder and verifier** workflow runs the selected Finders independently.
+The Intent Finder and its Verifier see PR claims; the Code Finder and Security
+Finder and their Verifiers do not. Each Verifier checks its batch against the
+code, drops unconfirmed findings, and merges duplicates within that batch.
+
+```mermaid
+flowchart TD
+    PR["Check out PR and fetch diff"] --> Number["Number the diff"]
+    Number --> Budget["Initialize shared source-read budget when Bounded Exploration is enabled"]
+    Budget --> Route["Router: changed paths, Semgrep, and Risk Check on the numbered diff when needed"]
+    Route --> Context["Prepare Finder inputs: base-branch REVIEW.md and context map when enabled"]
+    Context -->|Always| Code["Code Finder"]
+    Context -->|Actionable PR description or linked issue| Intent["Intent Finder"]
+    Context -->|Risk detected or diff too large for Risk Check| Security["Security Finder"]
+    Code --> Gate["Combine findings and apply confidence threshold"]
+    Intent --> Gate
+    Security --> Gate
+    Gate --> Select{"Selective Verification enabled?"}
+    Select -->|Yes| Filter["Filter narrowly defined diff-contradicted Code findings on non-risky PRs"]
+    Select -->|No| Remain{"Candidates remain?"}
+    Filter --> Remain
+    Remain -->|Yes| Verify["Run a separate Verifier for each Finder type with findings"]
+    Remain -->|No| Anchor["Anchor findings to the diff"]
+    Verify --> Anchor
+    Anchor --> Result{"Review mode"}
+    Result -->|Dry run| Preview["Save local results without posting"]
+    Result -->|Post| Publish["Update GitHub status comment and review check; post review only if there are new findings"]
+```
+
+The confidence threshold defaults to 60 of 100. If the Router detects risk and
+the Code Finder council has a second member configured, both Code Finders feed
+one Verifier batch. If a diff qualifies for Risk Check but exceeds its size
+limit, the Router selects the Security Finder without adding a second Code
+Finder on size alone.
+
+Compatible live Codex and Antigravity CLI reviews default to
+[Bounded Exploration and Selective Verification](docs/running.md#bounded-exploration-and-selective-verification).
+Ordinary dry runs use the standard workflow by default. Selective Verification
+can drop a low-severity Code finding before Verifier batching only when it
+asserts the opposite of a uniquely quoted, newly added JavaScript or TypeScript
+Boolean constant and explicitly confirms that the changed line settles the claim.
+It does not filter findings on risky PRs or when the Security Finder runs.
 
 ## Know before you start
 
@@ -64,27 +108,43 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
    bash daemon/run.sh
    ```
 
-## How to tell it worked
+## TUI guide
 
-### Optional TUI (React + Ink)
-
-For a live review dashboard and editable setup prompts, install Node.js 22.13+ and run:
+With Node.js 22.13+, run these commands from the repository root in an
+interactive terminal:
 
 ```bash
 npm ci
 npm start -- --demo
 ```
 
-The demo makes no GitHub or model calls. `npm start` opens the home screen: start the
-polling loop, review one PR (dry run or post), or choose **Workflow and models** to
-change review models and the Code Finder council. Run `npm start -- setup` to open
-**Workflow and models** directly. The TUI shows
-the router decision, each Finder and Verifier, and reported token/cost totals as calls
-finish. The Python/bash daemon still does the reviews; Node.js is optional.
+The demo replays three concurrent PRs without making GitHub or model calls.
+Run `npm start` for the home screen. Use ↑/↓ and Enter to choose:
 
-See [TUI](docs/tui.md) for controls, setup, and process ownership.
+- **Start live reviews**: choose dry run or posting, then poll the repositories
+  in `.env`.
+- **Review one pull request**: enter its GitHub PR URL, then choose dry run
+  (the default) or posting.
+- **Workflow and models**: choose the CLI, models, reasoning effort, and Code
+  Finder council. You can also open this screen with `npm start -- setup`.
+  Select a step and press Enter to pick a model or `e` to set its effort.
+  Press `s` to review changes, then choose whether to send test calls before
+  saving to `.env`.
 
-### Daemon output
+Dry runs and posted reviews both use your model account. Activate the Python
+virtual environment from Quick start before running either. The TUI runs the
+same daemon; Node.js is optional when you use the bash commands.
+
+In the dashboard, press Enter on a PR in the overview to open its workflow
+diagram. Use ↑/↓ to scroll the steps and ←/→ to move between retained review
+attempts, which may belong to the same PR. Press `v` to switch between the
+diagram and detailed list. The dashboard shows each step's status and usage
+when reported by the CLI. Press `q` to return home or Ctrl+C to quit; both stop
+only processes the TUI started.
+
+See [TUI](docs/tui.md) for all controls and settings.
+
+## How to tell it worked
 
 - The terminal prints `reviewing: <pr-url>`, then `cycle done`.
 - The PR gets a `review` check, a status comment from `<app-name>[bot]`, and a review with inline findings. With no findings, the check passes and no review posts.
@@ -97,8 +157,8 @@ The PR's author writes everything in the per-PR clone; everything else on the ma
 
 **What a pull request cannot do**
 
-- Configure the review agent. The roles run with `--restricted --strict-mcp-config`: no settings, hooks, MCP servers, or `CLAUDE.md` or `AGENTS.md` instructions load from the clone. The `code` role still reads the clone's `CLAUDE.md`, `AGENTS.md`, and ADRs as conventions.
-- Rewrite its own `REVIEW.md` guidance. Both review roles use `REVIEW.md` from the PR's base revision, not from the proposed changes. A root file covers the whole repo; a nested file covers only changed paths in its directory and descendants. These files are review guidance, not agent definitions.
+- Configure the review agent. The roles run with `--restricted --strict-mcp-config`: no settings, hooks, MCP servers, or `CLAUDE.md` or `AGENTS.md` instructions load from the clone. The Code Finder still reads the clone's `CLAUDE.md`, `AGENTS.md`, and ADRs as conventions.
+- Rewrite its own `REVIEW.md` guidance. Finders use `REVIEW.md` from the PR's base revision, not from the proposed changes. A root file covers the whole repo; a nested file covers only changed paths in its directory and descendants. These files are review guidance, not agent definitions.
 - Run a shell command outside a fixed set. Claude Code, running unattended, denies any command that needs approval. Read-only commands need none, and the review call's `acceptEdits` mode approves file edits and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp`, and `sed` inside the per-PR clone.
 - Read your home directory, the daemon's files, or another PR's clone from a shell command, write in the clone, or reach the network. The roles' commands run in Claude Code's OS sandbox; without it, no review starts.
 - Reach the App's token, which goes to one `gh` call at a time, never into the roles' environment.
