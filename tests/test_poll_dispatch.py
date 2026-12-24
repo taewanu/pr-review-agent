@@ -449,7 +449,7 @@ def test_same_sha_poll_retries_current_stamps_without_review(
         dry_run=dry_run,
         initial_resolution={"thread-1": False},
     )
-    assert res.resolved_threads == expected
+    assert res.resolved_threads == expected, res.stderr
     assert not res.reviewed(1)
     assert res.state[1]["last_reviewed_sha"] == SHA_HEAD
     assert "resolution retry failed" not in res.stderr
@@ -502,6 +502,28 @@ def test_poll_discards_failed_attempts_after_head_changes(tmp_path):
     assert next_tick.resolved_threads == []
     assert next_tick.reviewed(1)
     assert list(state_dir.glob("*.resolution-pending.json")) == []
+
+
+def test_mixed_case_pr_identity_shares_pending_state_and_lock(tmp_path):
+    shell = """
+set -euo pipefail
+source "$1"
+export PR_REVIEW_STATE_DIR="$2"
+printf '%s\n' "$(resolution_pending_path owner Repo 1)" "$(resolution_pending_path Owner repo 1)"
+lock="$(acquire_pr_lock Owner repo 1)"
+if acquire_pr_lock owner Repo 1; then exit 1; fi
+release_pr_lock "$lock"
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell, "_", str(DAEMON / "lib-state.sh"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        result.stdout.splitlines() == [str(tmp_path / "owner-repo-1.resolution-pending.json")] * 2
+    )
 
 
 def test_discovery_failure_falls_back_to_state(tmp_path):

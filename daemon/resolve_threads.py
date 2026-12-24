@@ -49,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from pathlib import Path
 
 # daemon/ is not a package and this script is run by path, so add its own dir to
@@ -418,7 +419,13 @@ def _vet_notes(
     return postable, degraded
 
 
-def _head_matches(base_pr: str, expected_sha: str) -> bool:
+class _HeadStatus(Enum):
+    CURRENT = auto()
+    CHANGED = auto()
+    UNREADABLE = auto()
+
+
+def _check_head(base_pr: str, expected_sha: str) -> _HeadStatus:
     try:
         proc = subprocess.run(
             ["gh", "api", base_pr, "--jq", ".head.sha"],
@@ -430,16 +437,16 @@ def _head_matches(base_pr: str, expected_sha: str) -> bool:
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         print("resolution stopped: could not read PR head", file=sys.stderr)
-        return False
+        return _HeadStatus.UNREADABLE
 
     head = proc.stdout.strip()
     if proc.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
         print("resolution stopped: could not read PR head", file=sys.stderr)
-        return False
+        return _HeadStatus.UNREADABLE
     if head != expected_sha:
         print("resolution stopped: PR head changed", file=sys.stderr)
-        return False
-    return True
+        return _HeadStatus.CHANGED
+    return _HeadStatus.CURRENT
 
 
 def post_and_resolve(
@@ -471,8 +478,23 @@ def post_and_resolve(
     retried_threads = []
     pending = _read_pending(pending_path, head_sha) if pending_path is not None else set()
 
+    def remember_pending(tid: str) -> None:
+        if pending_path is not None and tid not in pending:
+            pending.add(tid)
+            _write_pending(pending_path, head_sha, pending)
+
+    def check_head() -> _HeadStatus:
+        status = _check_head(base_pr, head_sha)
+        if status is _HeadStatus.CHANGED and pending_path is not None and pending:
+            pending.clear()
+            _write_pending(pending_path, head_sha, pending)
+        return status
+
     def resolve_if_current(tid: str) -> bool:
-        if not _head_matches(base_pr, head_sha):
+        status = check_head()
+        if status is _HeadStatus.UNREADABLE:
+            remember_pending(tid)
+        if status is not _HeadStatus.CURRENT:
             return False
         # A successful retry must not survive a crash as permission to close a reopened thread.
         if pending_path is not None and tid in pending:
@@ -482,9 +504,7 @@ def post_and_resolve(
         if rrc == 0:
             resolved_threads.append(tid)
         else:
-            if pending_path is not None:
-                pending.add(tid)
-                _write_pending(pending_path, head_sha, pending)
+            remember_pending(tid)
             print(f"resolveReviewThread failed for thread {tid}: {rerr.strip()}", file=sys.stderr)
         return True
 
@@ -499,7 +519,7 @@ def post_and_resolve(
         if stamp_head != head_sha:
             stamp = note["stamp"]
             new_body = finding + tail if stamp is None else f"{finding}\n\n{stamp}{tail}"
-            if not _head_matches(base_pr, head_sha):
+            if check_head() is not _HeadStatus.CURRENT:
                 break
             urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)
             if urc != 0:

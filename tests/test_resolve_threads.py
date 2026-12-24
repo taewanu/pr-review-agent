@@ -697,6 +697,7 @@ def _run_act(
     *,
     fail_ops: list[str] | None = None,
     live_heads: tuple[str | None, ...] = (),
+    pending_path: Path | None = None,
 ):
     """Run `resolve_threads.py act` with a recording gh stub on PATH. Returns
     (result, calls). Each item in live_heads supplies a head read; None fails it."""
@@ -756,6 +757,8 @@ def _run_act(
             "--pr-number",
             "17",
         ]
+        if pending_path is not None:
+            argv += ["--pending", str(pending_path)]
         result = subprocess.run(argv, capture_output=True, text=True, env=env)
         calls = argv_log.read_text().split("\0")[:-1] if argv_log.exists() else []
         return result, calls
@@ -823,6 +826,38 @@ def test_act_mid_retry_head_change_stops_remaining_retries():
     assert int(result.stdout) == 1
     assert [calls[0], calls[-1]] == [HEAD_LOOKUP, HEAD_LOOKUP]
     assert len(calls) == 3 and "threadId=PRRT_a" in calls[1]
+
+
+@pytest.mark.parametrize("head", [None, "", OLD_SHA])
+@pytest.mark.parametrize("stamp_first", [True, False])
+def test_act_preserves_pending_resolutions_only_when_head_is_unreadable(
+    tmp_path, head, stamp_first
+):
+    pending = tmp_path / "pending.json"
+    pending.write_text(json.dumps({"head_sha": HEAD_SHA, "thread_ids": ["retry-a", "retry-b"]}))
+    notes = [
+        {
+            "thread_id": "new",
+            "comment_id": "RC_new",
+            "finding_body": "Unbounded loop.",
+            "rationale": "loop now caps",
+        }
+    ]
+    result, calls = _run_act(
+        notes if stamp_first else [],
+        [{"thread_id": tid} for tid in ("retry-a", "retry-b")],
+        live_heads=(HEAD_SHA, head) if stamp_first else (head,),
+        pending_path=pending,
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == 0
+    assert not any("resolveReviewThread" in call for call in calls)
+    assert any("UpdateComment" in call for call in calls) == stamp_first
+    if head == OLD_SHA:
+        assert not pending.exists()
+    else:
+        expected_ids = ["new", "retry-a", "retry-b"] if stamp_first else ["retry-a", "retry-b"]
+        assert json.loads(pending.read_text()) == {"head_sha": HEAD_SHA, "thread_ids": expected_ids}
 
 
 def test_act_with_no_work_does_not_query_head():

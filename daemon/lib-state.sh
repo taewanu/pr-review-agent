@@ -59,8 +59,12 @@ _state_path() {
   printf '%s/%s-%s-%s.json' "$(_state_dir)" "$1" "$2" "$3"
 }
 
+_pr_lock_key() {
+  printf '%s-%s-%s' "$1" "$2" "$3" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
 resolution_pending_path() {
-  printf '%s/%s-%s-%s.resolution-pending.json' "$(_state_dir)" "$1" "$2" "$3"
+  printf '%s/%s.resolution-pending.json' "$(_state_dir)" "$(_pr_lock_key "$1" "$2" "$3")"
 }
 
 state_read() {
@@ -97,7 +101,7 @@ state_write() {
 # Serialize manual and daemon runs so they cannot double-post. Use noclobber
 # instead of flock on macOS; write the PID and epoch in one redirect.
 _lock_path() {
-  printf '%s/%s-%s-%s.lock' "$(_state_dir)" "$1" "$2" "$3"
+  printf '%s/%s.lock' "$(_state_dir)" "$(_pr_lock_key "$1" "$2" "$3")"
 }
 
 _write_file_noclobber() {
