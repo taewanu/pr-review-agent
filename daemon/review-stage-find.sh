@@ -44,6 +44,10 @@ if [[ $DRY_RUN -eq 0 ]]; then
   fi
 fi
 
+if [[ -z "${BOUNDED_AUTO_DEFAULT:-}" ]]; then
+  require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
+fi
+
 # Line-numbered diff for the agents; anchoring still uses the raw diff.
 python3 "$SCRIPT_DIR/anchor_findings.py" number "$DIFF_FILE" >"$NUMBERED_FILE"
 if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
@@ -67,7 +71,9 @@ if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
       ;;
   esac
 fi
-require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
+if [[ -n "${BOUNDED_AUTO_DEFAULT:-}" ]]; then
+  require_review_harness "$REVIEW_HARNESS" ${PRA_BOUNDED_REVIEW:+--bounded} || exit 1
+fi
 DIFF_SECTIONS="$(LC_ALL=C awk '
   sub(/^ *│diff --git /, "") {
     sections = sections NR " " $0 "\n"
