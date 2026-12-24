@@ -14,7 +14,7 @@ Review GitHub pull requests from your machine and post verified findings through
 ## What it does
 
 - **Runs locally** using your Claude Code, Codex, or Antigravity CLI sign-in. No hosted review service.
-- **Posts verified feedback.** Code changes get inline findings; stale PR description corrections are grouped in one review-body note.
+- **Posts verified feedback.** Code findings appear inline when anchored to the diff. Unanchored findings fall back to a file-level comment on a changed file or to the review body. Stale PR description corrections are grouped in one review-body note.
 - **Follows up on fixes.** It checks claimed fixes in replies against the current commit and confirms them or names the mismatch. It resolves its own threads when a later commit fixes the finding, and leaves them open if in doubt.
 - **Tracks review status.** It keeps one status comment per PR and sets a `review` check on each reviewed commit. The check fails while an agent finding thread is open.
 
@@ -35,11 +35,15 @@ Review GitHub pull requests from your machine and post verified findings through
 to run and where findings belong. Agents investigate the changes and check
 whether the evidence supports each finding.
 
+The router first checks changed paths and Semgrep rules. If they flag no risk
+and the diff qualifies, a diff-only Risk Check model can flag risk before
+Finders are selected.
+
 | Deterministic guardrails | Finder and verifier |
 | --- | --- |
-| Number the diff, route by changed paths and Semgrep, and use diff-only Risk Check when needed. | Run the selected Finders independently and in parallel. Only the Intent Finder and its Verifier see PR claims. |
+| Number the diff and apply path and Semgrep rules to guide routing. | Run the selected Finders independently and in parallel. Only the Intent Finder and its Verifier see PR claims. |
 | Load `REVIEW.md` from the base revision, add a context map when enabled, and enforce a shared source-read budget in bounded mode. | Look for candidates from separate code, intent, and security perspectives without making every PR pay for every perspective. |
-| Filter candidates before verification, anchor surviving findings to the diff, and manage GitHub posting and thread resolution. | Run a separate Verifier for each Finder type with candidates. It checks the evidence, drops unconfirmed findings, and merges duplicates within the batch. |
+| Filter candidates before verification, check diff anchors, and manage GitHub posting and thread resolution. | Run a separate Verifier for each Finder type with candidates. It checks the evidence, drops unconfirmed findings, and merges duplicates within the batch. |
 
 <a name="pr-review-workflow"></a>
 

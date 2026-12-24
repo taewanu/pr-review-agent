@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="366" viewBox="0 0 1040 366" role="img" aria-labelledby="title description">
   <title id="title">How a review runs</title>
-  <desc id="description">A GitHub pull request goes to a local router. Code always runs; Intent and Security run only when selected. Finders work in parallel, with a shared read budget in bounded mode. The gate filters findings, and independent Verifiers run only for batches with candidates. Posted runs update the status comment and review check, and leave inline comments for new findings.</desc>
+  <desc id="description">A local router checks paths and Semgrep rules first, then uses a diff-only Risk Check model when needed. Code always runs; Intent and Security run only when selected. Finders work in parallel, with a shared read budget in bounded mode. The gate filters findings, and independent Verifiers run only for batches with candidates. Posted runs update the status comment and review check, and publish new findings inline when anchored, at file level, or in the review body.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
       <path d="M0 0L8 4L0 8Z" fill="#9aa8bb"/>
@@ -52,12 +52,12 @@
     </g>
     <g font-size="14" font-weight="650">
       <text x="86" y="228">Pull request</text>
-      <text x="276.5" y="218" font-size="13">Deterministic Router</text>
+      <text x="276.5" y="218">Router</text>
       <text x="501.5" y="153">Code Finder</text>
       <text x="501.5" y="220">Intent Finder</text>
       <text x="501.5" y="287">Security Finder</text>
       <text x="725.5" y="211">Gate &amp; Verifier</text>
-      <text x="938.5" y="153">Inline comments</text>
+      <text x="938.5" y="153">Review comments</text>
       <text x="938.5" y="228">Status comment</text>
       <text x="938.5" y="295">Review check</text>
     </g>
