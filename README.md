@@ -1,18 +1,24 @@
 # pr-review-agent
 
-Reviews pull requests from your machine. Posts findings as inline comments under a GitHub App you register.
+Review GitHub pull requests from your machine and post verified findings through your own GitHub App.
+
+[![Platform: macOS](https://img.shields.io/badge/platform-macOS-57606a)](docs/running.md#requirements)
+[![Python 3.13+](https://img.shields.io/badge/Python-3.13%2B-3776ab)](docs/running.md#requirements)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2da44e)](LICENSE)
+[![Claude Code](https://img.shields.io/badge/CLI-Claude_Code-8250df)](docs/running.md#requirements)
+[![Codex](https://img.shields.io/badge/CLI-Codex-8250df)](docs/running.md#codex)
+[![Antigravity CLI](https://img.shields.io/badge/CLI-Antigravity_CLI-8250df)](docs/running.md#antigravity-cli)
+
+[Workflow](#how-a-review-runs) · [Quick start](#quick-start) · [TUI guide](#tui-guide) · [Security](#security) · [Documentation](#documentation)
 
 ## What it does
 
-- Runs on your Claude Code, Codex, or Antigravity CLI sign-in. No hosted service.
-- Uses a [Finder and verifier workflow](#pr-review-workflow) to check candidate findings before posting.
-- Groups stale PR description corrections in one review-body note. Findings that require a code change still use the normal comment flow.
-- Checks a reply's claimed fix against the file at the current commit, then confirms it or names the mismatch.
-- Resolves its thread when a later commit fixes the finding. Leaves it open if in doubt.
-- Keeps one status comment per PR and sets a `review` check on each reviewed commit, failed while a finding thread is open.
-- Ignores the reviewed repository's `.claude/` directory and settings.
+- **Runs locally** using your Claude Code, Codex, or Antigravity CLI sign-in. No hosted review service.
+- **Posts verified feedback.** Code changes get inline findings; stale PR description corrections are grouped in one review-body note.
+- **Follows up on fixes.** It checks claimed fixes in replies against the current commit and confirms them or names the mismatch. It resolves its own threads when a later commit fixes the finding, and leaves them open if in doubt.
+- **Tracks review status.** It keeps one status comment per PR and sets a `review` check on each reviewed commit. The check fails while an agent finding thread is open.
 
-A finding from the `intent` role on this repository's PR #310, whose test plan claimed more than the test checked. The author fixed it; the review agent confirmed:
+**Real finding from [PR #310](https://github.com/taewanu/pr-review-agent/pull/310).** The Intent Finder caught a test plan that promised more than the test checked. The author fixed it and the review agent confirmed:
 
 > _🔀 intent_ | _🔴 important_
 >
@@ -23,63 +29,47 @@ A finding from the `intent` role on this repository's PR #310, whose test plan c
 >
 > ✅ _Resolved_: confirmed fixed by the author
 
-## PR review workflow
+## Why this architecture
 
-The **Finder and verifier** workflow runs the selected Finders independently.
-The Intent Finder and its Verifier see PR claims; the Code Finder and Security
-Finder and their Verifiers do not. Each Verifier checks its batch against the
-code, drops unconfirmed findings, and merges duplicates within that batch.
+**Deterministic guardrails × Finder and verifier.** The daemon decides what work
+to run and where findings belong. Agents investigate the changes and check
+whether the evidence supports each finding.
 
-```mermaid
-flowchart TD
-    PR["Check out PR and fetch diff"] --> Number["Number the diff"]
-    Number --> Budget["Initialize shared source-read budget when Bounded Exploration is enabled"]
-    Budget --> Route["Router: changed paths, Semgrep, and Risk Check on the numbered diff when needed"]
-    Route --> Context["Prepare Finder inputs: base-branch REVIEW.md and context map when enabled"]
-    Context -->|Always| Code["Code Finder"]
-    Context -->|Actionable PR description or linked issue| Intent["Intent Finder"]
-    Context -->|Risk detected or diff too large for Risk Check| Security["Security Finder"]
-    Code --> Gate["Combine findings and apply confidence threshold"]
-    Intent --> Gate
-    Security --> Gate
-    Gate --> Select{"Selective Verification enabled?"}
-    Select -->|Yes| Filter["Filter narrowly defined diff-contradicted Code findings on non-risky PRs"]
-    Select -->|No| Remain{"Candidates remain?"}
-    Filter --> Remain
-    Remain -->|Yes| Verify["Run a separate Verifier for each Finder type with findings"]
-    Remain -->|No| Anchor["Anchor findings to the diff"]
-    Verify --> Anchor
-    Anchor --> Result{"Review mode"}
-    Result -->|Dry run| Preview["Save local results without posting"]
-    Result -->|Post| Publish["Update GitHub status comment and review check; post review only if there are new findings"]
-```
+| Deterministic guardrails | Finder and verifier |
+| --- | --- |
+| Number the diff, route by changed paths and Semgrep, and use diff-only Risk Check when needed. | Run the selected Finders independently and in parallel. Only the Intent Finder and its Verifier see PR claims. |
+| Load `REVIEW.md` from the base revision, add a context map when enabled, and enforce a shared source-read budget in bounded mode. | Look for candidates from separate code, intent, and security perspectives without making every PR pay for every perspective. |
+| Filter candidates before verification, anchor surviving findings to the diff, and manage GitHub posting and thread resolution. | Run a separate Verifier for each Finder type with candidates. It checks the evidence, drops unconfirmed findings, and merges duplicates within the batch. |
 
-The confidence threshold defaults to 60 of 100. If the Router detects risk and
-the Code Finder council has a second member configured, both Code Finders feed
-one Verifier batch. If a diff qualifies for Risk Check but exceeds its size
-limit, the Router selects the Security Finder without adding a second Code
-Finder on size alone.
+<a name="pr-review-workflow"></a>
 
-Compatible live Codex and Antigravity CLI reviews default to
-[Bounded Exploration and Selective Verification](docs/running.md#bounded-exploration-and-selective-verification).
-Ordinary dry runs use the standard workflow by default. Selective Verification
-can drop a low-severity Code finding before Verifier batching only when it
-asserts the opposite of a uniquely quoted, newly added JavaScript or TypeScript
-Boolean constant and explicitly confirms that the changed line settles the claim.
-It does not filter findings on risky PRs or when the Security Finder runs.
+## How a review runs
+
+![How a review runs](docs/images/review-workflow.svg)
+
+| Rule | What it saves |
+| --- | --- |
+| **64 KiB Risk Check limit** | If an eligible numbered diff exceeds the limit, skip Risk Check and run the Security Finder directly. |
+| **Code Finder council** | A risky PR gets a second Code Finder only if one is configured; size alone doesn't trigger it. Both Code Finders feed one Verifier batch. |
+| **60/100 default confidence threshold** | Drop lower-confidence findings before verification. Skip Verifiers when no candidates remain. |
+| **Bounded Exploration and Selective Verification** | Compatible live Codex and Antigravity CLI reviews share a source-read budget and can filter certain findings before verification. Ordinary dry runs use the standard workflow by default and save results locally without posting. |
+
+[Selective Verification](docs/running.md#bounded-exploration-and-selective-verification)
+only drops a low-severity Code finding when it contradicts a uniquely quoted,
+newly added JavaScript or TypeScript Boolean constant and explicitly says that
+line settles the claim. It does not filter risky PRs or runs with a Security Finder.
 
 ## Know before you start
 
-- **You register a GitHub App and keep the machine on.** Reviews run only while the daemon runs. Tested on macOS.
-- **It polls.** A review starts on the next polling cycle (default 5 minutes) and takes several minutes.
-- **It runs an agent over files any PR author wrote.** See [Security](#security).
-- **It is a `0.x` preview.** Review wording, line anchoring, and re-review skipping still change.
-- **It needs Claude Code, the Codex CLI, or the Antigravity CLI, `gh`, `jq`, and Python 3.13.** See [Requirements](docs/running.md#requirements).
-- **The first polling cycle reviews every open non-draft PR**, `MAX_PARALLEL` at a time. Each review spends agent CLI usage.
+- **Keep the daemon running.** macOS is the tested platform. Reviews start on the next poll (every 5 minutes by default) and take several minutes.
+- **Check your account usage.** The first poll reviews every open non-draft PR, up to `MAX_PARALLEL` at a time. Each review uses your model account.
+- **Install the prerequisites.** You need Python 3.13+, a signed-in review CLI, and tools including `gh` and `jq`. See the [full requirements](docs/running.md#requirements).
+- **Review the trust boundary.** The agent reads files written by PR authors. See [Security](#security) before enabling it on a repository.
+- **Expect preview behavior.** This is a `0.x` release; review wording, line anchoring, and re-review skipping can change.
 
 ## Quick start
 
-1. **Register a GitHub App** ([walkthrough](docs/github-app.md)). You end with its App ID, its private key at `~/.pr-review-agent/app.pem` (mode 0600), five permissions, the webhook off, and an install per watched repository.
+1. **Register a GitHub App** with [these five permissions](docs/github-app.md#steps) and the webhook off. Install it on each watched repository, copy the App ID, and save its key to `~/.pr-review-agent/app.pem` (mode 0600).
 
 2. **Clone, install dependencies, create `.env`.**
 
@@ -101,12 +91,14 @@ It does not filter findings on risky PRs or when the Security Finder runs.
    GITHUB_APP_ID=<your-app-id>
    ```
 
-4. **Start the daemon.** Then open a non-draft PR on a watched repository. On first interactive startup with the template settings, [setup prompts](docs/running.md#choosing-the-agent-cli-and-model) let you choose the review CLI and model; `n` keeps Claude Code and its default model. Run `bash bin/setup-model.sh` to resume saved progress or change settings later.
+4. **Start the daemon.** Then open a non-draft PR on a watched repository.
 
    ```bash
    source .venv/bin/activate
    bash daemon/run.sh
    ```
+
+   On first interactive startup with the template settings, [setup prompts](docs/running.md#choosing-the-agent-cli-and-model) let you choose a CLI and model. Press `n` to keep Claude Code and its default model, or run `bash bin/setup-model.sh` to change settings later.
 
 ## TUI guide
 
@@ -118,8 +110,9 @@ npm ci
 npm start -- --demo
 ```
 
-The demo replays three concurrent PRs without making GitHub or model calls.
-Run `npm start` for the home screen. Use ↑/↓ and Enter to choose:
+The demo replays three concurrent PRs without GitHub or model calls. For real
+reviews, activate the Python virtual environment from Quick start and run
+`npm start`. Use ↑/↓ and Enter on the home screen:
 
 - **Start live reviews**: choose dry run or posting, then poll the repositories
   in `.env`.
@@ -131,46 +124,44 @@ Run `npm start` for the home screen. Use ↑/↓ and Enter to choose:
   Press `s` to review changes, then choose whether to send test calls before
   saving to `.env`.
 
-Dry runs and posted reviews both use your model account. Activate the Python
-virtual environment from Quick start before running either. The TUI runs the
-same daemon; Node.js is optional when you use the bash commands.
+Dry runs and posted reviews both use your model account. The TUI runs the same
+daemon; Node.js is optional when you use the bash commands.
 
-In the dashboard, press Enter on a PR in the overview to open its workflow
-diagram. Use ↑/↓ to scroll the steps and ←/→ to move between retained review
-attempts, which may belong to the same PR. Press `v` to switch between the
-diagram and detailed list. The dashboard shows each step's status and usage
-when reported by the CLI. Press `q` to return home or Ctrl+C to quit; both stop
-only processes the TUI started.
+**Dashboard controls:** Enter opens the focused PR's workflow and shows step
+status and usage when the CLI reports it. Use ↑/↓ to scroll and ←/→ to move
+between retained attempts (which may be for the same PR). Press `v` to switch
+between the diagram and detailed list. Press `q` to return home or Ctrl+C to
+quit; both stop only processes the TUI started.
 
 See [TUI](docs/tui.md) for all controls and settings.
 
 ## How to tell it worked
 
-- The terminal prints `reviewing: <pr-url>`, then `cycle done`.
-- The PR gets a `review` check, a status comment from `<app-name>[bot]`, and a review with inline findings. With no findings, the check passes and no review posts.
+- **Terminal:** Look for `reviewing: <pr-url>`, then `cycle done`.
+- **GitHub:** Look for the `review` check and a status comment from `<app-name>[bot]`. A review posts only for new findings; a previous finding thread can still keep the check failing.
 
 Press Ctrl-C to stop. If nothing appears, see [Troubleshooting](docs/troubleshooting.md).
 
 ## Security
 
-The PR's author writes everything in the per-PR clone; everything else on the machine is yours. Below are Claude Code's limits; [Codex's](docs/running.md#codex) and [the Antigravity CLI's](docs/running.md#antigravity-cli) differ.
+Treat the per-PR clone as untrusted. The limits below apply to Claude Code.
+[Codex](docs/running.md#codex) and the [Antigravity CLI](docs/running.md#antigravity-cli)
+have different safeguards.
 
-**What a pull request cannot do**
+**What the daemon isolates**
 
-- Configure the review agent. The roles run with `--restricted --strict-mcp-config`: no settings, hooks, MCP servers, or `CLAUDE.md` or `AGENTS.md` instructions load from the clone. The Code Finder still reads the clone's `CLAUDE.md`, `AGENTS.md`, and ADRs as conventions.
-- Rewrite its own `REVIEW.md` guidance. Finders use `REVIEW.md` from the PR's base revision, not from the proposed changes. A root file covers the whole repo; a nested file covers only changed paths in its directory and descendants. These files are review guidance, not agent definitions.
-- Run a shell command outside a fixed set. Claude Code, running unattended, denies any command that needs approval. Read-only commands need none, and the review call's `acceptEdits` mode approves file edits and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp`, and `sed` inside the per-PR clone.
-- Read your home directory, the daemon's files, or another PR's clone from a shell command, write in the clone, or reach the network. The roles' commands run in Claude Code's OS sandbox; without it, no review starts.
-- Reach the App's token, which goes to one `gh` call at a time, never into the roles' environment.
-- Plant files under the daemon's working-file names. The daemon deletes every `.pr-review-*` entry at the clone's root before it writes.
+- **Role configuration.** `--restricted --strict-mcp-config` prevents the clone's `.claude/`, settings, hooks, MCP servers, and `CLAUDE.md` or `AGENTS.md` instructions from configuring the roles. The Code Finder may still read the clone's `CLAUDE.md`, `AGENTS.md`, and ADRs as conventions.
+- **Review guidance.** Only the PR's base revision supplies `REVIEW.md`. A root file applies repo-wide; a nested file applies to changed paths in its directory and descendants. Neither defines agent roles.
+- **Shell commands.** Claude Code denies commands needing approval. Read-only commands need none; the review call's `acceptEdits` mode approves edits and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp`, and `sed` inside the clone. A separate OS sandbox blocks shell writes in the clone, network access, and reads of your home directory, daemon files, or other PR clones. Without the sandbox, no review starts.
+- **Credentials and working files.** The App token goes to one `gh` call at a time, never to a role. The daemon removes clone-root `.pr-review-*` entries before writing its own files.
 
 **What this does not protect against**
 
-- Prompt injection. PR text can steer a role into a wrong or empty review. The limits above bound a role's actions, not its words.
-- Changes inside the per-PR clone. In the review call, a steered role can overwrite files there with the Write tool, including the other role's output. The sandbox blocks shell writes, not the file tools.
-- Reads outside the denied locations. A role's shell command can still read system paths like `/etc`.
-- Linux. The sandbox is tested on macOS only.
-- Disclosure to the model provider. The PR's files go to your agent CLI's provider, under your account's training settings.
+- **Prompt injection:** PR text can still steer a role into a wrong or empty review.
+- **File tool writes:** The Write tool can overwrite files within the PR clone, including other roles' output. The OS sandbox blocks shell writes, not file tools.
+- **Other system reads:** Shell commands can still read system paths such as `/etc` outside the denied locations.
+- **Linux:** The sandbox is tested on macOS only.
+- **Provider disclosure:** PR files go to your CLI's model provider under your account's training settings.
 
 The App holds the [five permissions](docs/github-app.md#steps) ([why Contents: write](docs/github-app.md#why-contents-needs-write-access)). Its private key stays on your machine.
 
@@ -181,6 +172,8 @@ Use "Report a vulnerability" on this repository's Security tab, not a public iss
 - [GitHub App](docs/github-app.md): registration and permissions.
 - [Configuration](docs/configuration.md): settings and defaults.
 - [Running](docs/running.md): requirements, the agent CLI and model, the `review` check, replies, background mode, one-shot commands, forking.
+- [TUI guide](docs/tui.md): terminal dashboard, controls, and settings.
+- [Default review guide](docs/review-guide.md): what the Code, Intent, and Security Finders look for.
 - [Troubleshooting](docs/troubleshooting.md): errors and fixes.
 - [ADRs](docs/adr/): design decisions.
 
