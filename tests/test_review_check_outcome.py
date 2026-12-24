@@ -117,6 +117,7 @@ def _run_review(
     thread_read_fails: bool = False,
     results_state: Path | None = None,
     dry_run: bool = False,
+    live_head: str = "",
 ) -> subprocess.CompletedProcess:
     review = review_script_text(DAEMON / "review-pr.sh")
     handlers = review[
@@ -321,6 +322,10 @@ CHECK_RUN_ID=42 CHECK_RUN_CONCLUDED=0
 STATUS_COMMENT_ID=21 STATUS_DONE=0 STATUS_TRAIL_PRIOR=""
 STATUS_SCOPE=full STATUS_FILE_COUNT=1 STATUS_FILES=""
 KEEP_SCRATCH=1 DRY_RUN=0 LAST_SHA=""
+if [[ -n "$7" ]]; then
+  LAST_SHA=old-head
+  LIVE_HEAD="$7"
+fi
 if [[ "$6" == dry ]]; then
   DRY_RUN=1 CHECK_RUN_ID="" STATUS_COMMENT_ID=""
 fi
@@ -428,6 +433,11 @@ submit_review() {
   printf '{}'
 }
 run_with_app_token() {
+  if [[ "${*:3}" == "--timeout "*' gh api repos/owner/repo/pulls/1 --jq .head.sha' ]]; then
+    [[ "${LIVE_HEAD:-}" != unavailable ]] || return 1
+    printf '%s\n' "${LIVE_HEAD:-}"
+    return
+  fi
   if [[ "$3 $4" == "gh api" && "$5" == graphql ]]; then
     [[ ! -e "$SCRATCH/threads.FAIL" ]] || return 1
     cat "$SCRATCH/threads.json"
@@ -436,6 +446,7 @@ run_with_app_token() {
   [[ "$*" == *"gh api -X PATCH repos/owner/repo/check-runs/42 --input -" ]] || return 1
   cat >>"$SCRATCH/check.json"
 }
+resolution() { touch "$SCRATCH/resolution-called"; }
 if [[ "$scenario" == description-note* ]]; then
   export _GH_TOKEN_CACHE_2="test-token 9999999999" SCRATCH
   gh() {
@@ -562,6 +573,7 @@ review_budget.run(state, None, sys.argv[2], "file_read", path="target")' "$BOUND
             scenario,
             str(results_state) if results_state else "",
             "dry" if dry_run else "live",
+            live_head,
         ],
         capture_output=True,
         text=True,
@@ -730,6 +742,14 @@ def test_publish_check_uses_verified_open_threads(
         status = (tmp_path / "status.txt").read_text()
         assert "could not verify open review threads" in status.splitlines()[0]
         assert "pr-review-agent:sha:deadbeef" in status
+
+
+@pytest.mark.parametrize("live_head", ["deadbeef", "advanced-head", "unavailable"])
+def test_publish_guards_incremental_resolution_without_blocking_status(tmp_path, live_head):
+    result = _run_review(tmp_path, "claude", "healthy", live_head=live_head)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "resolution-called").exists() == (live_head == "deadbeef")
+    assert json.loads((tmp_path / "check.json").read_text())["status"] == "completed"
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])

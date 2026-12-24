@@ -103,15 +103,18 @@ fi
 
 STATUS_DONE=1
 
-# Resolve threads before rendering terminal status so the index reflects this tick's resolutions.
-if [[ -n "$LAST_SHA" && $DRY_RUN -eq 0 ]]; then
-  log_step "commit-driven resolution"
-  resolution || log_info "resolution skipped (non-fatal)"
-fi
-
 delta_args=()
 if [[ -n "$LAST_SHA" && $DRY_RUN -eq 0 ]]; then
-  push_fixed="$(jq 'length' "$SCRATCH/.pr-review-stamps.json" 2>/dev/null || printf 0)"
+  push_fixed=0
+  if ! current_head="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
+    --timeout "${GH_API_CALL_TIMEOUT:-90}" \
+    gh api "repos/${BASE_OWNER}/${BASE_REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" ||
+    [[ -z "$current_head" || "$current_head" != "$HEAD_OID" ]]; then
+    log_info "resolution skipped: PR head is unavailable or changed"
+  else
+    log_step "commit-driven resolution"
+    resolution || log_info "resolution skipped (non-fatal)"
+  fi
   delta_args=(--new "$threaded_count" --fixed "$push_fixed")
 fi
 

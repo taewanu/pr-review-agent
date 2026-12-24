@@ -49,6 +49,7 @@ notification dropped as redundant with the Operator's own pre-merge review (ADR 
 import argparse
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -357,10 +358,35 @@ def _vet_notes(
     return postable, degraded
 
 
+def _head_matches(base_pr: str, expected_sha: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["gh", "api", base_pr, "--jq", ".head.sha"],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        print("resolution stopped: could not read PR head", file=sys.stderr)
+        return False
+
+    head = proc.stdout.strip()
+    if proc.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
+        print("resolution stopped: could not read PR head", file=sys.stderr)
+        return False
+    if head != expected_sha:
+        print("resolution stopped: PR head changed", file=sys.stderr)
+        return False
+    return True
+
+
 def post_and_resolve(
     notes: list[dict],
     retry: list[dict],
     *,
+    base_pr: str,
     head_owner: str,
     head_repo: str,
     head_sha: str,
@@ -381,6 +407,19 @@ def post_and_resolve(
         print(f"resolution-stamp degraded: {line}", file=sys.stderr)
 
     stamped_threads = []
+    resolved_threads = []
+    retried_threads = []
+
+    def resolve_if_current(tid: str) -> bool:
+        if not _head_matches(base_pr, head_sha):
+            return False
+        rrc, rerr = resolution.resolve_thread(tid)
+        if rrc == 0:
+            resolved_threads.append(tid)
+        else:
+            print(f"resolveReviewThread failed for thread {tid}: {rerr.strip()}", file=sys.stderr)
+        return True
+
     for note in postable:
         tid = note["thread_id"]
         if not note["comment_id"]:
@@ -389,27 +428,29 @@ def post_and_resolve(
             print(f"no comment id for thread {tid}; skipping stamp", file=sys.stderr)
             continue
         new_body = append_stamp(note["body"], note["stamp"])
-        if new_body is None:
-            stamped_threads.append(tid)
-            continue
-        urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)
-        if urc == 0:
-            stamped_threads.append(tid)
-        else:
-            print(f"comment stamp update failed for thread {tid}: {uerr.strip()}", file=sys.stderr)
-
-    resolved_threads = []
-    for tid in stamped_threads + [r["thread_id"] for r in retry]:
-        rrc, rerr = resolution.resolve_thread(tid)
-        if rrc == 0:
-            resolved_threads.append(tid)
-        else:
-            print(f"resolveReviewThread failed for thread {tid}: {rerr.strip()}", file=sys.stderr)
+        if new_body is not None:
+            if not _head_matches(base_pr, head_sha):
+                break
+            urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)
+            if urc != 0:
+                print(
+                    f"comment stamp update failed for thread {tid}: {uerr.strip()}", file=sys.stderr
+                )
+                continue
+        stamped_threads.append(tid)
+        if not resolve_if_current(tid):
+            break
+    else:
+        for item in retry:
+            tid = item["thread_id"]
+            if not resolve_if_current(tid):
+                break
+            retried_threads.append(tid)
 
     return {
         "stamped": stamped_threads,
         "resolved": resolved_threads,
-        "retried": [r["thread_id"] for r in retry],
+        "retried": retried_threads,
         "degraded": len(degraded),
     }
 
@@ -452,6 +493,7 @@ def _cmd_act(args: argparse.Namespace) -> int:
     result = post_and_resolve(
         notes,
         retry,
+        base_pr=f"repos/{args.base_owner}/{args.base_repo}/pulls/{args.pr_number}",
         head_owner=args.head_owner,
         head_repo=args.head_repo,
         head_sha=args.head_sha,
@@ -461,6 +503,7 @@ def _cmd_act(args: argparse.Namespace) -> int:
         f"({len(result['retried'])} retried), {result['degraded']} degraded",
         file=sys.stderr,
     )
+    print(len(result["resolved"]))
     return 0
 
 
@@ -516,7 +559,10 @@ def main() -> int:
     p_act.add_argument("--retry", type=Path, help="JSON array of {thread_id} to resolve only")
     p_act.add_argument("--head-owner", default="", help="head repo owner for the blob link")
     p_act.add_argument("--head-repo", default="", help="head repo name for the blob link")
-    p_act.add_argument("--head-sha", default="", help="PR HEAD sha the stamp's blob link points at")
+    p_act.add_argument("--head-sha", default="", help="expected PR head SHA and stamp link target")
+    p_act.add_argument("--base-owner", help="base PR repository owner")
+    p_act.add_argument("--base-repo", help="base PR repository name")
+    p_act.add_argument("--pr-number", type=int, help="PR number in the base repository")
     p_act.add_argument(
         "--dry-run", action="store_true", help="print the stamps and resolves, call no gh"
     )
@@ -527,6 +573,13 @@ def main() -> int:
     p_verdict.set_defaults(func=_cmd_parse_verdict)
 
     args = parser.parse_args()
+    if args.func is _cmd_act and not args.dry_run:
+        if not (args.base_owner and args.base_repo and args.pr_number and args.pr_number > 0):
+            p_act.error(
+                "live resolution requires --base-owner, --base-repo, and a positive --pr-number"
+            )
+        if not re.fullmatch(r"[0-9a-f]{40}", args.head_sha):
+            p_act.error("live resolution requires a full --head-sha")
     return args.func(args)
 
 

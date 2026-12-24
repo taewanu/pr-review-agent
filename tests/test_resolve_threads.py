@@ -11,6 +11,8 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESOLVE_PATH = REPO_ROOT / "daemon" / "resolve_threads.py"
 GITHUB_PR_LIB = REPO_ROOT / "daemon" / "lib-github-pr.sh"
@@ -648,28 +650,46 @@ def test_act_dry_run_outdated_thread_drops_anchor():
 
 # ---------- act stamps the Finding comment and resolves, through a gh stub ----------
 
+HEAD_SHA = "a" * 40
+HEAD_LOOKUP = "api repos/base-owner/base-repo/pulls/17 --jq .head.sha"
+
 
 def _run_act(
     notes: list[dict],
     retry: list[dict],
     *,
     fail_ops: list[str] | None = None,
+    live_heads: tuple[str | None, ...] = (),
 ):
     """Run `resolve_threads.py act` with a recording gh stub on PATH. Returns
-    (result, calls): calls is a list of argv strings in order. update_review_comment
-    and resolve_thread read only the returncode, so the stub needs no canned stdout;
-    it can be made to fail only for calls whose argv contains a given substring."""
+    (result, calls). Each item in live_heads supplies a head read; None fails it."""
     fail_ops = fail_ops or []
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
         (tmpd / "notes.json").write_text(json.dumps(notes))
         (tmpd / "retry.json").write_text(json.dumps(retry))
+        (tmpd / "heads").write_text(
+            "".join(f"{head if head is not None else 'FAIL'}\n" for head in live_heads)
+        )
         argv_log = tmpd / "argv.txt"
         stub = tmpd / "gh"
         lines = [
             "#!/usr/bin/env bash",
             f'printf "%s\\0" "$*" >> "{argv_log}"',
+            f'if [[ "$*" == "{HEAD_LOOKUP}" ]]; then',
+            f'  i="$(< "{tmpd / "reads"}")"; i=$((i+1))',
+            f'  printf "%s" "$i" > "{tmpd / "reads"}"',
+            f'  if [[ "$i" -le {len(live_heads)} ]]; then',
+            f'    head="$(sed -n "${{i}}p" "{tmpd / "heads"}")"',
+            '    [[ "$head" != FAIL ]] || exit 1',
+            '    printf "%s\\n" "$head"',
+            "  else",
+            f'    printf "%s\\n" "{HEAD_SHA}"',
+            "  fi",
+            "  exit 0",
+            "fi",
         ]
+        (tmpd / "reads").write_text("0")
         if fail_ops:
             clauses = " ".join(f'*"{op}"*) exit 1 ;;' for op in fail_ops)
             lines.append(f'case "$*" in {clauses} esac')
@@ -691,11 +711,87 @@ def _run_act(
             "--head-repo",
             "r",
             "--head-sha",
-            "abcdef1234567890",
+            HEAD_SHA,
+            "--base-owner",
+            "base-owner",
+            "--base-repo",
+            "base-repo",
+            "--pr-number",
+            "17",
         ]
         result = subprocess.run(argv, capture_output=True, text=True, env=env)
         calls = argv_log.read_text().split("\0")[:-1] if argv_log.exists() else []
         return result, calls
+
+
+@pytest.mark.parametrize(
+    ("live_heads", "expected_ops", "message", "resolved"),
+    [
+        (("b" * 40,), ["head"], "PR head changed", 0),
+        ((None,), ["head"], "could not read PR head", 0),
+        (("",), ["head"], "could not read PR head", 0),
+        ((HEAD_SHA, "b" * 40), ["head", "RC_a", "head"], "PR head changed", 0),
+        (
+            (HEAD_SHA, HEAD_SHA, "b" * 40),
+            ["head", "RC_a", "head", "PRRT_a", "head"],
+            "PR head changed",
+            1,
+        ),
+        (
+            (),
+            ["head", "RC_a", "head", "PRRT_a", "head", "RC_b", "head", "PRRT_b", "head", "PRRT_c"],
+            "2 stamped, 3 resolved",
+            3,
+        ),
+    ],
+)
+def test_act_checks_base_pr_head_before_each_mutation(live_heads, expected_ops, message, resolved):
+    notes = [
+        {
+            "thread_id": f"PRRT_{suffix}",
+            "comment_id": f"RC_{suffix}",
+            "finding_body": "Unbounded loop.",
+            "path": "a.py",
+            "line": 10,
+            "rationale": "loop now caps",
+        }
+        for suffix in ("a", "b")
+    ]
+    result, calls = _run_act(notes, [{"thread_id": "PRRT_c"}], live_heads=live_heads)
+    assert result.returncode == 0, result.stderr
+    assert message in result.stderr
+    assert int(result.stdout) == resolved
+    assert [
+        "head"
+        if call == HEAD_LOOKUP
+        else next(
+            (
+                part.split("=", 1)[1]
+                for part in call.split()
+                if part.startswith(("commentId=", "threadId="))
+            ),
+            call,
+        )
+        for call in calls
+    ] == expected_ops
+
+
+def test_act_mid_retry_head_change_stops_remaining_retries():
+    result, calls = _run_act(
+        [], [{"thread_id": "PRRT_a"}, {"thread_id": "PRRT_b"}], live_heads=(HEAD_SHA, "b" * 40)
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PR head changed" in result.stderr
+    assert "(1 retried)" in result.stderr
+    assert int(result.stdout) == 1
+    assert [calls[0], calls[-1]] == [HEAD_LOOKUP, HEAD_LOOKUP]
+    assert len(calls) == 3 and "threadId=PRRT_a" in calls[1]
+
+
+def test_act_with_no_work_does_not_query_head():
+    result, calls = _run_act([], [])
+    assert result.returncode == 0, result.stderr
+    assert calls == []
 
 
 def test_act_stamps_comment_then_resolves():

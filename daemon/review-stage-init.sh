@@ -548,10 +548,13 @@ resolution() {
   fi
 
   log_info "stamping ${notes_n} resolved finding(s), retrying ${retry_n} resolve(s)"
-  run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
+  if ! push_fixed="$(run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     python3 "$SCRIPT_DIR/resolve_threads.py" act \
     --notes "$notes_file" --retry "$retry_file" \
-    --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID" ||
+    --base-owner "$BASE_OWNER" --base-repo "$BASE_REPO" --pr-number "$PR_NUMBER" \
+    --head-owner "$HEAD_REPO_OWNER" --head-repo "$HEAD_REPO_NAME" --head-sha "$HEAD_OID")"; then
+    push_fixed=0
     log_info "resolution stamping failed (non-fatal)"
+  fi
   return 0
 }
