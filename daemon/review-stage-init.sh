@@ -130,6 +130,7 @@ elif [[ -n "$REPLAY_BASE" || -n "$REPLAY_SNAPSHOT" ]]; then
 fi
 
 BOUNDED_STATE=""
+BOUNDED_AUTO_DEFAULT=""
 PRA_BOUNDED_REVIEW="$(resolve_tunable PRA_BOUNDED_REVIEW "$SCRIPT_DIR/../.env")"
 if [[ -n "$WORKFLOW_MODE" ]]; then
   if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 || -n "$LAST_SHA" ||
@@ -245,6 +246,7 @@ fi
 if [[ -z "$PRA_BOUNDED_REVIEW" && "$DRY_RUN" == 0 && ("$REVIEW_HARNESS" == codex || "$REVIEW_HARNESS" == agy) ]]; then
   if bounded_review_supports_configured_roles "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL" 2>/dev/null; then
     PRA_BOUNDED_REVIEW=selective
+    BOUNDED_AUTO_DEFAULT=1
   else
     log_info "standard review: configured roles are incompatible with bounded review"
   fi

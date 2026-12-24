@@ -222,7 +222,7 @@ def main() -> int:
 
     from anchor_findings import LINE_NUM_SEP, numbered_diff
     from diff_paths import paths_in_diff
-    from review_guidance import read_guides
+    from review_guidance import GuidanceTooLarge, read_guides
     from review_tools import MAX_OUTPUT_BYTES, ReviewTools
 
     parser = argparse.ArgumentParser()
@@ -230,13 +230,14 @@ def main() -> int:
     parser.add_argument("--init", type=Path, metavar="DIFF")
     parser.add_argument("--numbered", type=Path)
     parser.add_argument("--head")
+    parser.add_argument("--allow-oversized", action="store_true")
     parser.add_argument("--plan-callers", action="store_true")
     parser.add_argument("--require-callers", action="append", default=[])
     args = parser.parse_args()
     try:
         if args.init:
-            if not args.numbered or args.numbered.stat().st_size > 16384:
-                raise ValueError("numbered diff exceeds 16 KiB")
+            if not args.numbered:
+                raise ValueError("numbered diff is required")
             tools = ReviewTools(args.init.parent, None, args.head, diff=args.init)
             mode = os.environ.get("PRA_BOUNDED_DIFF") or "inline"
             rendered = args.numbered.read_text()
@@ -253,7 +254,15 @@ def main() -> int:
                 ReviewTools._allowed_path(path)
                 for directory in Path(path).parents:
                     conventions.update(str(directory / name) for name in ("AGENTS.md", "CLAUDE.md"))
-            guides = read_guides(tools.repo, tools.head, conventions, limit=16384)
+            try:
+                if args.numbered.stat().st_size > 16384:
+                    raise GuidanceTooLarge("numbered diff exceeds 16 KiB")
+                guides = read_guides(tools.repo, tools.head, conventions, limit=16384)
+            except GuidanceTooLarge as exc:
+                if not args.allow_oversized:
+                    raise
+                print(exc)
+                return 3
             if guides:
                 args.state.with_suffix(".guides").write_text(json.dumps(guides, ensure_ascii=False))
             subprocess.run(

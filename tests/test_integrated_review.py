@@ -177,6 +177,11 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
         "default-moved",
         "default-late",
         "default-malformed",
+        "default-large-patch",
+        "default-large-guidance",
+        "default-large-restricted",
+        "explicit-large-patch",
+        "explicit-large-guidance",
         "pinned",
         "frozen",
         "frozen-drift",
@@ -187,10 +192,12 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
 )
 def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
     live_default = case.startswith("default-")
-    case = case.removeprefix("default-")
+    explicit = case.startswith("explicit-")
+    case = case.removeprefix("default-").removeprefix("explicit-")
+    oversized = case.startswith("large-")
     malformed = case == "malformed"
     duplicate = case.startswith("duplicate-") or case == "cap"
-    publish = case in {"live", "duplicate-live"}
+    publish = case in {"live", "duplicate-live"} or (oversized and not explicit)
     requirement = "Empty rate inputs must produce a defined result."
     historical = case == "pinned" or case.startswith("frozen")
     frozen = case.startswith("frozen")
@@ -243,9 +250,19 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
         quote = "return 1 / n"
         line = 2
     git("add", "main.py", "client.py")
+    if case in {"large-patch", "large-restricted"}:
+        (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n" + "# note\n" * 2500)
+        git("add", "main.py")
+    if case == "large-guidance":
+        (clone / "AGENTS.md").write_text("Convention\n" * 1600)
+        git("add", "AGENTS.md")
+    if case == "large-restricted":
+        (clone / ".env").write_text("SETTING=value\n")
+        git("add", "-f", ".env")
     commit("test: coverage-percent helper for resolution dogfood")
     pinned = git("rev-parse", "HEAD")
-    (tmp_path / "patch").write_text(git("show", "--format=", "HEAD", "--", "main.py") + "\n")
+    patch_paths = ["main.py", ".env"] if case == "large-restricted" else ["main.py"]
+    (tmp_path / "patch").write_text(git("show", "--format=", "HEAD", "--", *patch_paths) + "\n")
     if historical:
         assert (tmp_path / "patch").read_text() == archived.read_text()
         guarded = buggy.replace(quote, "return 0.0 if total == 0 else reviewed / total * 100")
@@ -479,8 +496,12 @@ run_agent_agy() {
 run_agent_codex() {
   local step="${PRA_UI_AGENT_NAME:-$4}"
   echo "$step $REVIEW_MODEL $REVIEW_EFFORT" >>"$HOME/calls"
-  test -n "$BOUNDED_STATE" || return 1
-  if [[ "$step" == code ]]; then
+  if [[ "$CASE" == large-* && -z "$BOUNDED_STATE" ]]; then
+    echo "$step" >>"$HOME/standard-calls"
+  elif [[ -z "$BOUNDED_STATE" ]]; then
+    return 1
+  fi
+  if [[ "$step" == code && -n "$BOUNDED_STATE" ]]; then
     PYTHONPATH="$SCRIPT_DIR" python3 - "$BOUNDED_STATE" "$SCRATCH" \
       "$HEAD_OID" "$DIFF_FILE" <<'PYTHON'
 import sys
@@ -514,7 +535,7 @@ PYTHON
             HEAD if case == "stale" else git("rev-parse", "HEAD"),
             "--keep-scratch",
         ]
-    if live_default:
+    if live_default or explicit:
         args = ["--keep-scratch"]
     result = subprocess.run(
         ["bash", daemon / "review-pr.sh", *args, "--app-id", "1", PR],
@@ -540,9 +561,10 @@ PYTHON
                     "RISK_CHECK_EFFORT": "low",
                     "CODE_FINDER_COUNCIL_MODELS": "codex:gpt-5.6-luna,codex:gpt-5.6-terra",
                 }
-                if live_default
+                if live_default or explicit
                 else {}
             ),
+            **({"PRA_BOUNDED_REVIEW": "selective"} if explicit else {}),
         },
         text=True,
         capture_output=True,
@@ -550,6 +572,23 @@ PYTHON
     )
     assert not (tmp_path / "error").exists(), result.stderr
     writes = tmp_path / "writes"
+    if oversized:
+        reason = {
+            "large-patch": "numbered diff exceeds 16 KiB",
+            "large-guidance": "repository conventions exceed the input limit",
+            "large-restricted": "secret artifact is not available",
+        }[case]
+        assert reason in result.stderr
+        if explicit or case == "large-restricted":
+            assert result.returncode == 1, result.stderr
+            assert not (tmp_path / "calls").exists()
+            assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
+        else:
+            assert result.returncode == 0, result.stderr
+            assert "standard review:" in result.stderr
+            assert "code" in (tmp_path / "standard-calls").read_text().splitlines()
+            assert writes.read_text().splitlines() == ["status", "check", "review", "edit", "done"]
+        return
     if case in {"stale", "moved", "late"}:
         assert result.returncode == 1 and "differs from the requested SHA" in result.stderr, (
             result.stderr
