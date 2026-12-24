@@ -204,13 +204,13 @@ offer_initial_review_setup() {
 }
 
 bounded_review_supports_configured_roles() {
-  local dotenv="$1" harness="$2" model="$3" council target step key spec
-  if [[ -n "$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$dotenv")" ]]; then
-    council="$(resolve_code_finder_council "$dotenv" 2 "$harness" "$model")" || return 1
-    while IFS= read -r target; do
-      [[ "$target" == codex:* || "$target" == agy:* ]] || return 1
-    done <<<"$council"
-  fi
+  local dotenv="$1" harness="$2" model="$3" council target step key spec fallback
+  local primaries=()
+  council="$(resolve_code_finder_council "$dotenv" 2 "$harness" "$model")" || return 1
+  while IFS= read -r target; do
+    [[ "$target" == codex:* || "$target" == agy:* ]] || return 1
+    primaries+=("${target%%:*}")
+  done <<<"$council"
   for step in risk-check intent security verifier-code verifier-intent verifier-security; do
     key="$(step_model_key "$step")" || return 1
     spec="$(resolve_tunable "$key" "$dotenv")"
@@ -221,7 +221,14 @@ bounded_review_supports_configured_roles() {
       *:agy:*) ;;
       *) return 1 ;;
     esac
+    primaries+=("${target%%:*}")
   done
+  while IFS= read -r fallback; do
+    [[ -n "$fallback" ]] || continue
+    for harness in "${primaries[@]}"; do
+      [[ "$harness" == "${fallback%%:*}" ]] || return 1
+    done
+  done <<<"$REVIEW_FALLBACK_TARGETS"
 }
 
 if [[ -n "$WORKFLOW_MODE" ]]; then
@@ -248,7 +255,7 @@ if [[ -z "$PRA_BOUNDED_REVIEW" && "$DRY_RUN" == 0 && ("$REVIEW_HARNESS" == codex
     PRA_BOUNDED_REVIEW=selective
     BOUNDED_AUTO_DEFAULT=1
   else
-    log_info "standard review: configured roles are incompatible with bounded review"
+    log_info "standard review: configured roles are incompatible with bounded review or its quota fallbacks"
   fi
 fi
 if [[ "$PRA_BOUNDED_REVIEW" == off ]]; then

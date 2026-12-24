@@ -33,7 +33,6 @@ require_commands() { :; }
 require_review_harness() { printf 'preflight: %s\n' "$*" >&2; }
 resolve_review_harness() { printf '%s' "${REVIEW_HARNESS:-missing}"; }
 resolve_review_model() { printf '%s' "${REVIEW_MODEL:-missing}"; }
-resolve_review_fallbacks() { :; }
 require_app_key() {
   printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$DRY_RUN" "$PRA_BOUNDED_REVIEW" "$REVIEW_HARNESS" \
     "$REVIEW_MODEL" "${REVIEW_EFFORT:-}" "${RISK_CHECK_MODEL:-}" "${CODE_FINDER_COUNCIL_MODELS:-}" \
@@ -128,6 +127,27 @@ def test_only_compatible_role_configurations_get_the_bounded_default(tmp_path, s
     assert result.stdout.split("|")[1] == expected
     assert f"preflight: codex{' --bounded' if expected else ''}\n" in result.stderr
     assert ("configured roles are incompatible" in result.stderr) == (not expected)
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"REVIEW_FALLBACK_MODELS": "agy:gemini-4-neon"}, ""),
+        ({"REVIEW_FALLBACK_MODELS": "codex:backup"}, "selective"),
+        (
+            {"REVIEW_FALLBACK_MODELS": "codex:backup", "INTENT_FINDER_MODEL": "agy:gemini-4-neon"},
+            "",
+        ),
+        (
+            {"REVIEW_FALLBACK_MODELS": "agy:gemini-4-neon", "PRA_BOUNDED_REVIEW": "selective"},
+            "selective",
+        ),
+    ],
+)
+def test_live_default_preserves_cross_harness_quota_fallbacks(tmp_path, settings, expected):
+    result = _preset(tmp_path, "", REVIEW_HARNESS="codex", REVIEW_MODEL="test-model", **settings)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[1] == expected
 
 
 @pytest.mark.parametrize(
