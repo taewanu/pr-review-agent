@@ -132,18 +132,18 @@ LEGACY_STAMP_HEAD = re.compile(
 )
 
 
-def _split_resolution_stamp(body: str) -> tuple[str, str | None]:
-    finding, sep, stamp = body.rstrip().rpartition("\n\n✅ _Resolved")
-    stamp, sentinel, tail = stamp.rpartition(f"\n\n{RESOLUTION_SENTINEL}")
-    if not (sep and sentinel and not tail and stamp.startswith(("_: ", " in_ "))):
-        return body, None
+def _split_resolution_stamp(body: str) -> tuple[str, str | None, str]:
+    front, sentinel, tail = body.rpartition(f"\n\n{RESOLUTION_SENTINEL}")
+    finding, sep, stamp = front.rpartition("\n\n✅ _Resolved")
+    if not (sentinel and sep and stamp.startswith(("_: ", " in_ "))):
+        return body, None, ""
 
     head_marker = stamp.rsplit("\n\n", 1)[-1]
     if head_marker.startswith(STAMP_HEAD_PREFIX):
         match = re.fullmatch(rf"{re.escape(STAMP_HEAD_PREFIX)}([0-9a-f]{{40}}) -->", head_marker)
     else:
         match = LEGACY_STAMP_HEAD.match(stamp)
-    return finding, match[1] if match else None
+    return finding, match[1] if match else None, tail
 
 
 def select_candidates(
@@ -188,7 +188,8 @@ def select_candidates(
             continue
         if t.get("root_author") != operator:
             continue
-        body, stamp_head = _split_resolution_stamp(t.get("root_body") or "")
+        comment_body = t.get("root_body") or ""
+        body, stamp_head, tail = _split_resolution_stamp(comment_body)
         if stamp_head and stamp_head == head_sha:
             continue
         path = t.get("path") or ""
@@ -208,8 +209,10 @@ def select_candidates(
             # when the thread is outdated, which head_link_range turns into no anchor.
             "head_line": t.get("head_line"),
             "head_start_line": t.get("head_start_line"),
-            "finding_body": body,
+            "finding_body": body + tail,
         }
+        if body != comment_body:
+            entry["comment_body"] = comment_body
         if line is not None and diff.touched(path, line, start_line):
             touched.append(entry)
         else:
@@ -247,7 +250,7 @@ def select_retry_threads(threads: list[dict], operator: str, head_sha: str) -> l
             continue
         if t.get("root_author") != operator:
             continue
-        _, stamp_head = _split_resolution_stamp(t.get("root_body") or "")
+        _, stamp_head, _ = _split_resolution_stamp(t.get("root_body") or "")
         if not stamp_head or stamp_head != head_sha:
             continue
         retry.append({"thread_id": t["thread_id"]})
@@ -362,7 +365,7 @@ def _vet_notes(
             {
                 "thread_id": tid,
                 "comment_id": n.get("comment_id"),
-                "body": n.get("finding_body") or "",
+                "body": n.get("comment_body") or n.get("finding_body") or "",
                 "stamp": stamp,
             }
         )
@@ -436,9 +439,9 @@ def post_and_resolve(
             # open rather than fire a doomed null-id mutation, same as a missing tid.
             print(f"no comment id for thread {tid}; skipping stamp", file=sys.stderr)
             continue
-        finding, stamp_head = _split_resolution_stamp(note["body"])
+        finding, stamp_head, tail = _split_resolution_stamp(note["body"])
         if stamp_head != head_sha:
-            new_body = "\n\n".join((finding, note["stamp"]))
+            new_body = f"{finding}\n\n{note['stamp']}{tail}"
             if not _head_matches(base_pr, head_sha):
                 break
             urc, uerr = resolution.update_review_comment(note["comment_id"], new_body)
@@ -567,7 +570,7 @@ def main() -> int:
         "--notes",
         type=Path,
         help="JSON array of {thread_id, comment_id, finding_body, path, line, "
-        "head_line, head_start_line, rationale}",
+        "head_line, head_start_line, rationale}; optional comment_body preserves an existing stamp",
     )
     p_act.add_argument("--retry", type=Path, help="JSON array of {thread_id} to resolve only")
     p_act.add_argument("--head-owner", default="", help="head repo owner for the blob link")

@@ -530,7 +530,7 @@ resolution() {
         fi
         log_info "fix detected ${loc} (${tid}): ${rationale}"
         jq -c --argjson i "$i" --arg rationale "$rationale" \
-          '.[$i] | {thread_id, comment_id, path, line, head_line, head_start_line, finding_body, rationale: $rationale}' \
+          '.[$i] + {rationale: $rationale}' \
           "$candidates_file" >>"$notes_jsonl"
       else
         log_info "left open ${loc} (${tid}): ${rationale}"

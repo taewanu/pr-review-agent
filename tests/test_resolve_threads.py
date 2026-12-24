@@ -968,6 +968,27 @@ def test_act_replaces_stale_stamp_after_rejudgment_even_without_a_link():
     assert any("resolveReviewThread" in c and "PRRT_a" in c for c in calls)
 
 
+def test_resolution_stamp_with_reply_footer_still_retries_on_matching_head():
+    body = _stamped_body(HEAD_SHA) + "\n\n<!-- pr-review-agent:reply:42 -->"
+    threads = [_thread(root_body=body, has_resolution_stamp=True)]
+    assert select_retry_threads(threads, "operator", HEAD_SHA) == [{"thread_id": "PRRT_1"}]
+    assert select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA) == []
+
+
+def test_act_replaces_stale_stamp_in_place_and_preserves_trailing_footer():
+    footer = "\n\n<!-- pr-review-agent:reply:42 -->\n\nOther trailing text.\n"
+    body = _stamped_body(OLD_SHA) + footer
+    threads = [_thread(root_body=body, has_resolution_stamp=True)]
+    [candidate] = select_candidates(threads, DIFF, "operator", head_sha=HEAD_SHA)
+    assert candidate["finding_body"] == "Unbounded loop." + footer
+    result, calls = _run_act([candidate | {"rationale": "loop now exits at the limit"}], [])
+    assert result.returncode == 0, result.stderr
+    update = next(call for call in calls if "UpdateComment" in call)
+    assert update.count(RESOLVED_SENTINEL) == 1
+    assert HEAD_SHA in update and OLD_SHA not in update
+    assert update.endswith(RESOLVED_SENTINEL + footer)
+
+
 def test_act_skips_when_comment_id_missing():
     # A degraded fetch can yield comment_id=None. The stamp is skipped rather than
     # firing a doomed null-id mutation, and the thread is left open (not resolved).
