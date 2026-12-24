@@ -9,6 +9,7 @@ MAX_FINDINGS="$(resolve_tunable MAX_FINDINGS "$SCRIPT_DIR/../.env")"
 [[ -n "$MAX_FINDINGS" ]] && export MAX_FINDINGS
 
 log_step "merging role findings"
+stage_timer_start merge
 # Keep duplicates together until the Verifier can compare them.
 merge_rc=0
 merge_args=("${LENS_RAW_FILES[@]}")
@@ -36,6 +37,7 @@ if ((${#LENS_RAW_FILES[@]} > 1)) && [[ "${SKIP_EDITOR:-0}" -ne 1 ]]; then
 fi
 merge_role_payloads "$merge_harness" "$AUTHOR_FILE" "$EXTRACT_ERR" \
   "${merge_args[@]}" || merge_rc=$?
+stage_timer_end merge
 if [[ "$review_rc" -eq "$TIMEOUT_EXIT" && "$MERGE_CATEGORY" != session-limit ]]; then
   log_failure review-timeout "$PR_URL" "$HEAD_OID" "review roles exceeded ${REVIEW_AGENT_TIMEOUT}s"
   exit 1
@@ -57,7 +59,9 @@ if [[ -n "${BOUNDED_STATE:-}" ]]; then
     reflection_args+=(--risky)
   fi
   if [[ "$PRA_BOUNDED_REVIEW" == selective ]]; then
+    stage_timer_start reflection
     plan="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
+    stage_timer_end reflection
     log_info "Selective verification $plan"
     if [[ "${WORKFLOW_MODE:-}" == test ]]; then
       printf '%s\n' "$plan" >"$SCRATCH/.pr-review-reflection.json"
@@ -77,6 +81,9 @@ if ((defer_cap)); then
 fi
 if [[ "${WORKFLOW_MODE:-}" == test ]]; then
   EDIT_ARGS+=(--diagnostics "$SCRATCH/.pr-review-consolidation.json")
+fi
+if declare -F stage_timer_start >/dev/null; then
+  stage_timer_start verify
 fi
 if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -gt 0 ]]; then
   if [[ -z "$INTENT_DIR" ]]; then
@@ -107,17 +114,10 @@ if [[ "${SKIP_EDITOR:-0}" -ne 1 && "$(jq '.comments | length' "$AUTHOR_FILE")" -
     batch_idx="${#batch_pids[@]}"
     batch_raw="$INTENT_DIR/.pr-review-edit-raw-${batch_idx}.txt"
     log_step "verifier (${batch_finder}): running"
-    (
-      slot="$(acquire_claude_slot editor)"
-      trap 'release_claude_slot "$slot"' EXIT
-      cd "$SCRATCH" || exit 1
-      rc=0
-      PRA_UI_AGENT_NAME="verifier-$batch_finder"
-      run_agent read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
-        editor review-agent-editor ||
-        rc=$?
-      exit "$rc"
-    ) &
+    PRA_UI_AGENT_NAME="verifier-$batch_finder" \
+      run_agent_in_slot "$SCRATCH" editor \
+      read-only "$EDITOR_AGENT_TIMEOUT" "$batch_prompt" "$batch_raw" \
+      editor review-agent-editor &
     batch_finders+=("$batch_finder")
     batch_raw_files+=("$batch_raw")
     batch_pids+=("$!")
@@ -169,9 +169,15 @@ fi
 
 log_step "applying edits"
 if ! python3 "$SCRIPT_DIR/apply_edits.py" "${EDIT_ARGS[@]}" >"$FINDINGS_FILE" 2>"$EDIT_ERR"; then
+  if declare -F stage_timer_end >/dev/null; then
+    stage_timer_end verify
+  fi
   cat "$EDIT_ERR" >&2
   log_failure "$(extract_category "$EDIT_ERR")" "$PR_URL" "$HEAD_OID" "apply_edits.py exited non-zero"
   exit 1
+fi
+if declare -F stage_timer_end >/dev/null; then
+  stage_timer_end verify
 fi
 if [[ -n "${BOUNDED_STATE:-}" && "${PRA_BOUNDED_REVIEW:-}" == shadow ]]; then
   comparison="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
@@ -184,6 +190,7 @@ fi
 log_degradation_warnings "$EDIT_ERR"
 
 log_step "anchoring findings"
+stage_timer_start anchor
 python3 "$SCRIPT_DIR/anchor_findings.py" split \
   "$FINDINGS_FILE" "$DIFF_FILE" \
   --checkout "$SCRATCH" \
@@ -191,7 +198,8 @@ python3 "$SCRIPT_DIR/anchor_findings.py" split \
   --file-level "$FILE_LEVEL_FILE" \
   --unanchored "$UNANCHORED_FILE" \
   >"$ANCHOR_OUT"
-DROPPED_COMBO="$(grep -m1 '^dropped_forbidden_combo=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
+stage_timer_end anchor
+DROPPED_COMBO="$(extract_kv_field dropped_forbidden_combo "$ANCHOR_OUT")"
 DROPPED_COMBO="${DROPPED_COMBO:-0}"
 
 jq -r '.summary' "$FINDINGS_FILE" >"$SUMMARY_FILE"
@@ -203,7 +211,7 @@ new_findings_total=$((anchored_count + file_level_count + unanchored_count))
 threaded_count=$((anchored_count + file_level_count))
 advisory_count=$unanchored_count
 if [[ "$file_level_count" -gt 0 ]]; then
-  quote_miss="$(grep -m1 '^file_level_quote_miss=' "$ANCHOR_OUT" | cut -d= -f2 || true)"
+  quote_miss="$(extract_kv_field file_level_quote_miss "$ANCHOR_OUT")"
   quote_miss="${quote_miss:-0}"
   log_info "file-level: ${file_level_count} finding(s), ${quote_miss} from a quote that matched no diff line"
 fi

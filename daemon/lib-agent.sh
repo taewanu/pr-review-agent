@@ -133,14 +133,16 @@ CLAUDE_MIN_VERSION=2.1.281
 
 _checked_harnesses=" "
 require_review_harness() {
-  if [[ -n "${BOUNDED_STATE:-}" && "$1" != codex ]]; then
-    if [[ "$1" != agy || "${2:-}" != --bounded-risk-check || ! "${3:-}" =~ ^gemini- ]]; then
+  local key="$1" codex_args=()
+  if [[ -n "${BOUNDED_STATE:-}" || "${2:-}" == --bounded ]]; then
+    if [[ ("$1" != codex && "$1" != agy) ||
+      ("$1" == agy && "${2:-}" == --bounded-risk-check && ! "${3:-}" =~ ^gemini-) ]]; then
       log_err "Bounded review cannot use $1"
       return 1
     fi
+    key="$1:bounded"
+    codex_args=(--bounded)
   fi
-  local key="$1"
-  [[ "${2:-}" != --bounded ]] || key="$1:bounded"
   [[ "${2:-}" != --bounded-risk-check ]] || key="$1:bounded-risk-check"
   [[ "$_checked_harnesses" != *" $key "* ]] || return 0
   case "$1" in
@@ -148,7 +150,7 @@ require_review_harness() {
       require_claude_version || return 1
       check_claude_sandbox || return 1
       ;;
-    codex) require_real_codex "${@:2}" || return 1 ;;
+    codex) require_real_codex ${codex_args[@]+"${codex_args[@]}"} || return 1 ;;
     agy) require_commands agy || return 1 ;;
   esac
   _checked_harnesses+="$key "
@@ -306,10 +308,12 @@ run_agent() (
   fi
   rm -rf -- "$4.quota" "$4.codex-quota"
   while IFS=: read -r harness model; do
-    if [[ -n "${BOUNDED_STATE:-}" && "$harness" != codex ]]; then
-      if [[ "${PRA_BOUNDED_RISK_CHECK:-0}" != 1 || "$step" != risk-check ||
-        "$harness" != agy || ! "$model" =~ ^gemini- || "${6:-}" != review-agent-risk-check ||
-        "$harness:$model" != "$primary" ]]; then
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
+      if [[ ("$harness" != codex && "$harness" != agy) ||
+        "$harness" != "${primary%%:*}" ||
+        ("$harness" == agy && "$step" == risk-check &&
+        ("${PRA_BOUNDED_RISK_CHECK:-0}" != 1 || ! "$model" =~ ^gemini- ||
+        "${6:-}" != review-agent-risk-check || "$harness:$model" != "$primary")) ]]; then
         log_err "Bounded review incomplete. Cannot run $step with $harness."
         return 1
       fi
@@ -342,6 +346,23 @@ run_agent() (
       ui_event agent-start --name "$step" --raw "$4" --model "$model" --harness "$harness" ${note[@]+"${note[@]}"}
       REVIEW_HARNESS="$harness" REVIEW_MODEL="$model" REVIEW_EFFORT="$effort" \
         "run_agent_$harness" "$2" "$3" "$4" "$5" "${6:-}" "$gh_denies" || rc=$?
+      if [[ -f "$4.usage.json" && ! -L "$4.usage.json" ]]; then
+        local attach_args=(--usage "$4.usage.json" --role "$step" --harness "$harness" --model "$model" --prompt "$3")
+        [[ -z "${6:-}" || ! -f "$4.system.md" ]] || attach_args+=(--instructions "$4.system.md")
+        if [[ -n "${BOUNDED_STATE:-}" && "$step" != risk-check ]]; then
+          local mcp_patch_mode=per-file
+          case "$step" in
+            code | code-*) mcp_patch_mode="${BOUNDED_CODE_DIFF:-inline}" ;;
+          esac
+          attach_args+=(--mcp-patch-mode "$mcp_patch_mode")
+          if [[ -s "${BOUNDED_STATE%.*}.callers" ]]; then
+            case "$step" in
+              code | code-* | verifier-code) attach_args+=(--mcp-callers) ;;
+            esac
+          fi
+        fi
+        python3 "$here/cost_attribution.py" attach-inputs "${attach_args[@]}" 2>/dev/null || true
+      fi
       record_usage_observation "$4.usage.json" "$harness" "$model" "$step"
       if [[ "$prior" =~ ^[0-9]+$ ]]; then
         local current=0
@@ -501,23 +522,33 @@ fill_xcrun_cache() {
   cp "${shared%/}/xcrun_db" "$1" 2>/dev/null || true
 }
 
-# Codex exposes shared temp roots to commands, so refuse clones there.
-run_agent_codex() {
-  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
-  local here workdir arg argv=() pid rc=0 format_rc=0
-  # Clear outputs so clone-planted paths cannot redirect or spoof them.
+# Clear outputs so clone-planted paths cannot redirect or spoof them.
+_prepare_agent_outputs() {
+  local raw="$1"
   rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
   if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
     log_err "run_agent: cannot write ${raw}"
     return 1
   fi
-  workdir="$(pwd -P)"
+}
+
+_reject_shared_temp_workdir() {
+  local harness="$1" workdir="$2"
   case "$workdir/" in
     /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "run_agent: refusing to run codex in ${workdir}: its sandbox denies the system temp directories to every command, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
+      log_err "run_agent: refusing to run ${harness} in ${workdir}: its sandbox denies the system temp directories to every command, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
       return 1
       ;;
   esac
+}
+
+# Codex exposes shared temp roots to commands, so refuse clones there.
+run_agent_codex() {
+  local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5" gh_denies="$6"
+  local here workdir arg argv=() pid rc=0 format_rc=0
+  _prepare_agent_outputs "$raw" || return 1
+  workdir="$(pwd -P)"
+  _reject_shared_temp_workdir codex "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     agent_system_prompt "$agent" "$raw.system.md" || return 1
   fi
@@ -579,44 +610,53 @@ strip_agy_customizations() {
 # A private HOME exposes only the login keychain, not the operator's settings or hooks.
 run_agent_agy() {
   local secs="$1" prompt="$2" raw="$3" phase="$4" agent="$5"
-  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS" bounded_risk=0
-  local agy_audit=()
-  rm -rf -- "$raw" "$raw.events" "$raw.stderr" "$raw.tokens" "$raw.cost" "$raw.usage.json"
-  if ! { : >"$raw" && : >"$raw.events"; } 2>/dev/null; then
-    log_err "run_agent: cannot write ${raw}"
-    return 1
-  fi
+  local here workdir system=/dev/null run pid rc=0 format_rc=0 traps settings="$AGY_SETTINGS"
+  local role="${PRA_UI_AGENT_NAME:-$phase}" patch_mode=per-file agy_audit=()
+  here="$(dirname "${BASH_SOURCE[0]}")"
+  _prepare_agent_outputs "$raw" || return 1
   if [[ "$(uname -s)" != Darwin ]]; then
     log_err "run_agent: the agy harness is tested on macOS only, where its login lives in the keychain"
     return 1
   fi
   workdir="$(pwd -P)"
-  case "$workdir/" in
-    /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/*)
-      log_err "run_agent: refusing to run agy in ${workdir}: its sandbox is set to deny the system temp directories, the clone included; set TMPDIR to a private directory so the per-PR clone lands outside them"
-      return 1
-      ;;
-  esac
+  _reject_shared_temp_workdir agy "$workdir" || return 1
   if [[ -n "$agent" ]]; then
     system="$raw.system.md"
     agent_system_prompt "$agent" "$system" || return 1
   fi
-  if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    if [[ "$phase" != risk-check || "$agent" != review-agent-risk-check || ! "$REVIEW_MODEL" =~ ^gemini- ]]; then
+  if [[ -n "${BOUNDED_STATE:-}" && "$role" == risk-check ]]; then
+    if [[ "$agent" != review-agent-risk-check || ! "$REVIEW_MODEL" =~ ^gemini- ]]; then
       log_err "Bounded review cannot use agy for $phase"
       return 1
     fi
-    bounded_risk=1
     agy_audit=(--bounded-risk-check)
     settings="$(jq -c '.permissions.deny += ["run_command(*)", "read_file(*)", "view_file(*)", "list_directory(*)", "search_files(*)", "mcp(*)"] | .permissions.deny |= unique' <<<"$settings")" || return 1
+  elif [[ -n "${BOUNDED_STATE:-}" ]]; then
+    case "$role" in
+      code | code-*) patch_mode="${BOUNDED_CODE_DIFF:-inline}" ;;
+    esac
+    if [[ -n "$agent" ]]; then
+      bounded_instructions "$role" "$patch_mode" >>"$system" || return 1
+    fi
   fi
   if [[ "$agent" == review-agent-code || "$agent" == review-agent-security || "$agent" == review-agent-editor || "$agent" == review-agent-risk-check ]]; then
     settings="$(jq -c '.permissions.deny += ["run_command(*)"]' <<<"$settings")" || return 1
   fi
   if [[ "$agent" == review-agent-editor ]]; then
-    settings="$(jq -c '.permissions.deny += ["read_file(*)"]' <<<"$settings")" || return 1
+    settings="$(jq -c '.permissions.deny += ["command(*)", "unsandboxed(*)", "read_file(*)", "view_file(*)", "list_directory(*)", "search_files(*)"]' <<<"$settings")" || return 1
   fi
   run="$(make_temp_dir pr-review-agy)" || return 1
+  if [[ -n "${BOUNDED_STATE:-}" && "$role" != risk-check ]]; then
+    if [[ "$agent" == review-agent-editor ]]; then
+      agy_audit=(--bounded-no-tools)
+    elif ! settings="$(python3 "$here/agy_exec.py" bounded-settings "$run/home" "$settings" \
+      "$BOUNDED_STATE" "$SCRATCH" "$DIFF_FILE" "$HEAD_OID" "$role" "$patch_mode")"; then
+      rm -rf "$run"
+      return 1
+    else
+      agy_audit=(--mcp-home "$run/home")
+    fi
+  fi
   if ! { mkdir -p "$run/home/Library" "$run/tmp" &&
     ln -s "$HOME/Library/Keychains" "$run/home/Library/Keychains" &&
     jq -cn --rawfile system "$system" --rawfile prompt "$prompt" '
@@ -629,7 +669,7 @@ run_agent_agy() {
   trap 'rm -rf "$run"; exit 130' INT
   trap 'rm -rf "$run"; exit 143' TERM
   if ! {
-    if ((bounded_risk)); then
+    if [[ -n "${BOUNDED_STATE:-}" ]]; then
       mkdir "$run/workspace"
     else
       cp -RP "$workdir" "$run/workspace" && strip_agy_customizations "$run/workspace"
@@ -641,9 +681,8 @@ run_agent_agy() {
     eval "$traps"
     return 1
   fi
-  here="$(dirname "${BASH_SOURCE[0]}")"
   local argv=(agy --print= --model "$REVIEW_MODEL")
-  ((bounded_risk == 0)) || argv+=(--no-server)
+  [[ -z "${BOUNDED_STATE:-}" ]] || argv+=(--no-server)
   if [[ -n "$REVIEW_EFFORT" ]]; then
     argv+=(--effort "$REVIEW_EFFORT")
   fi
@@ -666,15 +705,37 @@ run_agent_agy() {
   return "$rc"
 }
 
-run_finder() (
-  local secs="$1" slot rc=0
-  shift
-  cd "${PRA_ROLE_WORKDIR:-.}" || exit 1
-  slot="$(acquire_claude_slot "$1 role")" || exit 1
-  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" run_agent read-only "$secs" "$2" "$3" "$1" "$4" || rc=$?
-  release_claude_slot "$slot"
+# Run in a subshell (via `&` or `( ... )`) so `cd`, traps, and `_PRA_SLOT_*`
+# stay scoped to the worker and remain visible to the EXIT trap on teardown.
+run_agent_in_slot() {
+  local workdir="$1" slot_label="$2" rc=0 slot_path
+  shift 2
+  [[ -d "$workdir" ]] || exit 1
+  _PRA_SLOT_HANDLE=""
+  _PRA_SLOT_CHILD=""
+  trap '[[ -z "${_PRA_SLOT_CHILD:-}" ]] || kill -TERM "$_PRA_SLOT_CHILD" 2>/dev/null || true; release_claude_slot "${_PRA_SLOT_HANDLE:-}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  _PRA_SLOT_HANDLE="$(acquire_claude_slot "$slot_label")" || exit 1
+  slot_path="${_PRA_SLOT_HANDLE#*:}"
+  if [[ "$slot_path" != /* ]]; then
+    _PRA_SLOT_HANDLE="${_PRA_SLOT_HANDLE%%:*}:$(pwd -P)/${slot_path}"
+  fi
+  cd "$workdir" || exit 1
+  run_agent "$@" &
+  _PRA_SLOT_CHILD=$!
+  wait "$_PRA_SLOT_CHILD" || rc=$?
+  _PRA_SLOT_CHILD=""
   exit "$rc"
-)
+}
+
+run_finder() {
+  local secs="$1"
+  shift
+  REVIEW_HARNESS="$5" REVIEW_MODEL="$6" \
+    run_agent_in_slot "${PRA_ROLE_WORKDIR:-.}" "$1 role" \
+    read-only "$secs" "$2" "$3" "$1" "$4"
+}
 
 # Wait for all roles before scratch cleanup, even after one fails.
 run_role_agents() {
@@ -716,7 +777,7 @@ run_role_agents() {
     elif [[ -n "${REVIEW_FALLBACK_TARGETS:-}" ]]; then
       i="$quota_index"
       rc=0
-      retry_council=1 run_finder "$secs" "${args[@]:i*6:6}" || rc=$?
+      (retry_council=1 run_finder "$secs" "${args[@]:i*6:6}") || rc=$?
       results[i]="$rc"
       if ((rc == 0)); then
         rm -f -- "${quota_raws[@]}"

@@ -1,5 +1,19 @@
 # shellcheck shell=bash
 
+parse_pr_url() {
+  local pr_url="$1"
+  if [[ ! "$pr_url" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
+    log_err "invalid PR URL: $pr_url"
+    return 1
+  fi
+  # shellcheck disable=SC2034
+  PRA_PR_OWNER="${BASH_REMATCH[1]}"
+  # shellcheck disable=SC2034
+  PRA_PR_REPO="${BASH_REMATCH[2]}"
+  # shellcheck disable=SC2034
+  PRA_PR_NUMBER="${BASH_REMATCH[3]}"
+}
+
 git_with_app_token() {
   run_with_app_token "$PRA_APP_ID" "$PRA_INSTALLATION_ID" \
     python3 "$SCRIPT_DIR/app_git.py" "$@"

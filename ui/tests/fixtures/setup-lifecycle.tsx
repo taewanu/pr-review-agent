@@ -52,7 +52,35 @@ saveConfig('claude', 'initial');
 writeFileSync(join(root, 'bin/setup-model.sh'), '#!/usr/bin/env bash\nexit 0\n');
 await mount();
 assert.equal(drafts().length, 0, 'opening setup must not save an unedited snapshot');
+await act(async () => current.update('model', 'edited'));
+const legacyPath = join(stateDir, drafts()[0]);
 await unmount();
+
+saveConfig('claude', 'edited');
+await mount();
+assert.equal(drafts().length, 0, 'opening setup clears a patch already applied to .env');
+await unmount();
+saveConfig('claude', 'initial');
+await mount();
+assert.equal(current.settings.model, 'initial', 'an applied draft cannot shadow later settings');
+await unmount();
+
+const legacyDraft = JSON.stringify({
+  harness: 'claude',
+  model: 'legacy-model',
+  effort: 'low',
+  council: '',
+});
+writeFileSync(legacyPath, legacyDraft);
+await mount();
+assert.equal(current.settings.model, 'initial', 'legacy snapshots cannot override saved settings');
+assert.equal(
+  readFileSync(legacyPath, 'utf8'),
+  legacyDraft,
+  'opening setup preserves legacy drafts',
+);
+await unmount();
+clearDraft();
 
 const setupBack = {
   summary: 'home',
@@ -83,18 +111,28 @@ const backHints = {
   parallel: 'Esc returns to Parallel reviews',
   cancel: 'Esc cancels the operation',
 };
-for (const { screen, editingStep, busy, back } of [
+for (const { screen, pickerTarget, busy, back } of [
   ...Object.entries(setupBack).map(([screen, back]) => ({
     screen: screen as typeof current.screen,
-    editingStep: 'risk-check',
+    pickerTarget: { kind: 'step' as const, id: 'risk-check' },
     busy: screen === 'saving',
     back,
   })),
-  { screen: 'picker', editingStep: 'council-add', busy: false, back: 'council' },
-  { screen: 'stepModel', editingStep: 'council-0', busy: false, back: 'picker' },
-  { screen: 'models', editingStep: '', busy: false, back: 'summary' },
-  { screen: 'summary', editingStep: '', busy: true, back: 'cancel' },
-  { screen: 'picker', editingStep: 'risk-check', busy: true, back: 'cancel' },
+  { screen: 'picker', pickerTarget: { kind: 'add-council-member' }, busy: false, back: 'council' },
+  {
+    screen: 'stepModel',
+    pickerTarget: { kind: 'replace-council-member', index: 0 },
+    busy: false,
+    back: 'picker',
+  },
+  { screen: 'models', pickerTarget: undefined, busy: false, back: 'summary' },
+  { screen: 'summary', pickerTarget: undefined, busy: true, back: 'cancel' },
+  {
+    screen: 'picker',
+    pickerTarget: { kind: 'step', id: 'risk-check' },
+    busy: true,
+    back: 'cancel',
+  },
 ] as const) {
   let destination = '';
   let view!: ReturnType<typeof render>;
@@ -104,7 +142,7 @@ for (const { screen, editingStep, busy, back } of [
         setup={{
           ...current,
           screen,
-          editingStep,
+          pickerTarget,
           busy,
           cancel: () => (destination = 'cancel'),
           setScreen: (target) =>
@@ -156,6 +194,31 @@ assert.doesNotMatch(
   'saving an unchanged parallel limit must not pass --max-parallel',
 );
 await unmount();
+
+saveConfig('claude', 'older', 'claude:old-council');
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8') + 'RISK_CHECK_MODEL=claude:old-risk\n',
+);
+await mount();
+await act(async () => current.update('model', 'claude-only'));
+await act(async () => current.selectEffort('low'));
+await act(async () => current.pickStep('risk-check'));
+await act(async () => current.chooseModel(''));
+await unmount();
+saveConfig('codex', 'newer', 'codex:new-council');
+writeFileSync(
+  join(root, '.env'),
+  readFileSync(join(root, '.env'), 'utf8') + 'RISK_CHECK_MODEL=codex:new-risk\n',
+);
+await mount();
+assert.equal(current.settings.harness, 'codex');
+assert.equal(current.settings.model, 'newer', 'a draft model cannot cross CLIs');
+assert.equal(current.settings.council, 'codex:new-council');
+assert.equal(current.settings.effort, 'high', 'a draft effort cannot cross CLIs');
+assert.equal(current.settings.steps?.['risk-check'], '', 'an explicit clear must resume');
+await unmount();
+clearDraft();
 
 // An invalid saved MAX_PARALLEL cannot silently bypass save validation on model-only edits.
 saveConfig('claude', 'base');
@@ -445,6 +508,29 @@ assert.match(app.lastFrame() ?? '', /claude:rendered/);
 assert.match(app.lastFrame() ?? '', /Esc cancels the operation/);
 await act(async () => app.stdin.write('\x1b'));
 await unmount();
+
+saveConfig('claude', 'before-error');
+await mount();
+await act(async () => current.update('model', 'draft-after-error'));
+const originalTmpdir = process.env.TMPDIR;
+try {
+  process.env.TMPDIR = join(root, '.env');
+  await act(async () => current.save(false));
+  assert.equal(current.screen, 'summary');
+  assert.equal(current.busy, false);
+  assert.equal(current.busyOperation, undefined);
+  assert.match(current.notice, /ENOTDIR/);
+  assert.equal(current.settings.model, 'draft-after-error');
+  assert.match(readFileSync(join(root, '.env'), 'utf8'), /REVIEW_MODEL=before-error/);
+} finally {
+  if (originalTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmpdir;
+}
+await unmount();
+await mount();
+assert.equal(current.settings.model, 'draft-after-error');
+await unmount();
+clearDraft();
 
 // Interactive Code Finder council editor: add, reorder, replace, trim unused, and clear.
 saveConfig('agy', 'gemini-4-neon');

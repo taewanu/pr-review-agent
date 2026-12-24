@@ -269,6 +269,54 @@ test('bounded history keeps active reviews and clears old per-run metrics', () =
   assert.equal(state.reviews.at(-1)?.agents.length, 0);
 });
 
+test('parallel review completions and shutdown bound history without evicting active or saved rows', () => {
+  const saved = event({
+    review: 'saved/repo#1',
+    event: 'dry-run-results',
+    name: 'skipped',
+    message: '/saved/one',
+  });
+  const reviews = Array.from({ length: 16 }, (_, i) =>
+    event({ review: `parallel/repo#${i + 1}`, event: 'review-start' }),
+  );
+  const active = [...reviews, saved].reduce(reduceEvent, emptyState());
+  const almostDone = reviews
+    .slice(1)
+    .reduce(
+      (state, review) => reduceEvent(state, { ...review, event: 'review-end', code: 0 }),
+      active,
+    );
+  assert.equal(almostDone.reviews.filter((review) => review.status === 'done').length, 9);
+  assert.equal(
+    almostDone.reviews.find((review) => review.label === reviews[0].review)?.status,
+    'running',
+  );
+  const done = reduceEvent(almostDone, { ...reviews[0], event: 'review-end', code: 1 });
+  assert.deepEqual(
+    done.reviews.filter((review) => review.status !== 'skipped').map((review) => review.label),
+    reviews.slice(-9).map((review) => review.review),
+  );
+  const interrupted = interruptReviews(active, 9);
+  assert.equal(interrupted.reviews.filter((review) => review.status === 'interrupted').length, 9);
+  for (const state of [almostDone, done, interrupted])
+    assert.equal(state.reviews.find((review) => review.label === saved.review)?.status, 'skipped');
+  assert.deepEqual(interruptReviews(emptyState(), 9), emptyState());
+});
+
+test('a slow review finishing after nine newer attempts stays in completed history', () => {
+  const slow = 'slow/repo#1';
+  let state = reduceEvent(emptyState(), event({ review: slow, event: 'review-start' }));
+  for (let i = 0; i < 9; i++) {
+    const review = `fast/repo#${i + 1}`;
+    state = reduceEvent(state, event({ review, event: 'review-start', time: 2 + i }));
+    state = reduceEvent(state, event({ review, event: 'review-end', time: 3 + i, code: 0 }));
+  }
+  state = reduceEvent(state, event({ review: slow, event: 'review-end', time: 12, code: 1 }));
+  assert.equal(state.reviews.length, 9);
+  assert.equal(state.reviews.find((review) => review.label === slow)?.status, 'failed');
+  assert.ok(!state.reviews.some((review) => review.label === 'fast/repo#1'));
+});
+
 test('demo finishes through the real state reducer and terminal controls are stripped', () => {
   const state = demoEvents(1).reduce(reduceEvent, emptyState());
   assert.equal(state.reviews[0].status, 'done');

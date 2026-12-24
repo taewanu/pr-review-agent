@@ -369,6 +369,14 @@ def test_the_skip_leaves_the_code_role(tmp_path):
     assert output[-3:] == ["roles=code", "payloads=.pr-review-raw.txt", "verdict=prose-only"]
 
 
+def test_boilerplate_pr_body_logs_no_actionable_requirement(tmp_path):
+    output = _run_routing(tmp_path, "## Summary\nTBD\n\nCloses #\n", 0, path="main.py")
+    assert (
+        "intent role skipped: no actionable requirement in description or linked issues" in output
+    )
+    assert output[-3:] == ["roles=code", "payloads=.pr-review-raw.txt", "verdict=behaviour"]
+
+
 @pytest.mark.parametrize(
     ("path", "extra_path", "kind", "risky", "count"),
     [

@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154
 
+stage_timer_start publish
 if [[ -n "${WORKFLOW_HEAD:-}" ]]; then
   current_meta="$(derive_pr_metadata "$PR_URL")" || exit 1
   check_workflow_head "$(jq -r '.headRefOid' <<<"$current_meta")"
@@ -146,6 +147,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   CHECK_RUN_CONCLUDED=1
 fi
 
+stage_timer_end publish
 ui_event phase-end --name publish --code 0
 log_total_review_cost
 log_step "done"

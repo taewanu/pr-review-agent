@@ -1,20 +1,11 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153
 
-[[ -n "$APP_ID" ]] || APP_ID="$(resolve_tunable GITHUB_APP_ID "$SCRIPT_DIR/../.env")"
-if [[ -z "$APP_ID" ]]; then
-  log_err "no GITHUB_APP_ID (pass --app-id or set it in .env) — cannot authenticate as the App (ADR 0036)"
-  exit 1
-fi
-if ! app_auth_init "$BASE_OWNER" "$BASE_REPO" "$APP_ID"; then
-  log_err "App not installed on ${BASE_OWNER}/${BASE_REPO}, or the installation probe failed"
-  exit 1
-fi
-app_auth_warm || {
-  log_err "could not mint an App token for ${BASE_OWNER}/${BASE_REPO}"
-  exit 1
-}
+app_auth_bootstrap "$BASE_OWNER" "$BASE_REPO" "$APP_ID" "$SCRIPT_DIR/../.env" || exit 1
+APP_ID="$PRA_APP_ID"
+stage_timer_end preflight
 ui_event phase-end --name preflight --code 0
+stage_timer_start metadata
 ui_event phase-start --name metadata --message "Reading PR metadata and checking the review lock"
 
 REPLAY_MODE=""
@@ -82,8 +73,10 @@ if [[ $DRY_RUN -eq 0 ]] &&
   exit 0
 fi
 
+stage_timer_end metadata
 ui_event phase-end --name metadata --code 0
 SCRATCH="$(make_clone_dir pr-review-agent)"
+stage_timer_start checkout
 if [[ $KEEP_SCRATCH -eq 1 ]]; then
   log_info "per-PR clone (kept): $SCRATCH"
 else
@@ -92,6 +85,9 @@ fi
 
 checkout_pr_head "$SCRATCH" "${BASE_OWNER}/${BASE_REPO}" "$PR_NUMBER" "$HEAD_OID" "$REPLAY_MODE"
 clear_reserved_names "$SCRATCH"
+stage_timer_end checkout
+flush_stage_timings "$SCRATCH/.pr-review-timings.jsonl"
+stage_timer_start diff
 ui_event phase-start --name diff --message "Fetching the PR diff"
 
 # Use reserved basenames so prompts work even with spaces in TMPDIR.
@@ -202,4 +198,5 @@ if [[ -z "$AT_SHA" && $diff_scoped -eq 0 ]]; then
     exit 1
   fi
 fi
+stage_timer_end diff
 ui_event phase-end --name diff --code 0

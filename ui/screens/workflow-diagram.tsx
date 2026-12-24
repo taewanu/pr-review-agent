@@ -1,5 +1,6 @@
 import { Text } from 'ink';
 import type { ReactNode } from 'react';
+import stringWidth from 'string-width';
 import type { Review } from '../domain/review.js';
 import type { WorkflowStep } from '../domain/workflow.js';
 import {
@@ -43,7 +44,7 @@ export function diagramRows(
   route?: Review['route'],
   publishDetail?: string,
 ): ReactNode[] {
-  return buildWorkflowDiagram(steps, columns, now, route, publishDetail).map((row) => (
+  return buildWorkflowDiagram(steps, columns, now, stringWidth, route, publishDetail).map((row) => (
     <Text key={row.key} wrap="truncate-end">
       {row.segments.map(renderSegment)}
     </Text>

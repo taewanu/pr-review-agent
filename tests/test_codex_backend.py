@@ -484,7 +484,22 @@ def test_formatter_writes_structured_usage(base):
         text=True,
         check=True,
     )
-    assert json.loads(usage.read_text()) == {
+    data = json.loads(usage.read_text())
+    assert isinstance(data.pop("elapsed_ms"), int)
+    turns = data.pop("turns")
+    assert len(turns) == 1
+    assert isinstance(turns[0].pop("elapsed_ms"), int)
+    assert turns == [
+        {
+            "turn": 1,
+            "tool_calls": 3,
+            "input_tokens": 100,
+            "output_tokens": 7,
+            "cache_read_input_tokens": 40,
+            "cache_write_input_tokens": 5,
+        }
+    ]
+    assert data == {
         "tool_calls": 3,
         "tools": {"shell": 2, "other": 1, "repeat": 1},
         "usage": [

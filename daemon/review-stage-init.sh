@@ -164,17 +164,16 @@ fi
 
 PR_URL="$1"
 
-if [[ ! "$PR_URL" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-  log_err "invalid PR URL: $PR_URL"
-  exit 1
-fi
-BASE_OWNER="${BASH_REMATCH[1]}"
-BASE_REPO="${BASH_REMATCH[2]}"
-PR_NUMBER="${BASH_REMATCH[3]}"
+parse_pr_url "$PR_URL" || exit 1
+BASE_OWNER="$PRA_PR_OWNER"
+BASE_REPO="$PRA_PR_REPO"
+PR_NUMBER="$PRA_PR_NUMBER"
 _LOG_UI_REVIEW="$BASE_OWNER/$BASE_REPO#$PR_NUMBER"
 _LOG_UI_RUN="$$"
 ui_event review-start --message "$PR_URL"
 trap 'ui_event review-end --code "$?"' EXIT
+REVIEW_START_MS="$(_now_ms)"
+stage_timer_start preflight
 ui_event phase-start --name preflight --message "Checking review CLI and GitHub App access"
 
 ask_to_setup_review_model() {
@@ -228,8 +227,8 @@ else
   REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
   REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
 fi
-if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex ]]; then
-  log_err "Bounded review supports only Codex"
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex && "$REVIEW_HARNESS" != agy ]]; then
+  log_err "Bounded review supports only Codex and agy"
   exit 1
 fi
 log_info "harness: ${REVIEW_HARNESS}"
@@ -274,6 +273,32 @@ log_total_review_cost() {
   done < <(find "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} -maxdepth 1 -name ".pr-review-*.cost" -type f)
   if [[ -n "$total_cost" ]]; then
     log_info "total review cost: \$${total_cost}"
+  fi
+  if [[ -n "${REVIEW_START_MS:-}" ]]; then
+    local now_ms total_wall_ms
+    now_ms="$(_now_ms)"
+    total_wall_ms=$((now_ms - REVIEW_START_MS))
+    ((total_wall_ms >= 0)) || total_wall_ms=0
+    stage_timer_record review_total "$total_wall_ms"
+    REVIEW_START_MS=""
+  fi
+  local attribution_summary="" timing_ledger_args=()
+  if [[ -n "${PR_URL:-}" ]]; then
+    mkdir -p "$(_state_dir)" 2>/dev/null || true
+    timing_ledger_args=(
+      --timing-ledger "$(_state_dir)/timing-observations.jsonl"
+      --pr "$PR_URL"
+      --sha "${HEAD_OID:-}"
+    )
+    [[ "${DRY_RUN:-0}" -ne 1 ]] || timing_ledger_args+=(--dry-run)
+  fi
+  if attribution_summary="$(python3 "$SCRIPT_DIR/cost_attribution.py" summarize \
+    ${TIMINGS_FILE:+--timings "$TIMINGS_FILE"} \
+    "${timing_ledger_args[@]}" \
+    --json-out "$SCRATCH/.pr-review-cost-attribution.json" \
+    --summary-line "$SCRATCH" ${CODE_DIR:+"$CODE_DIR"} ${INTENT_DIR:+"$INTENT_DIR"} 2>/dev/null)" &&
+    [[ -n "$attribution_summary" && (-n "${WORKFLOW_MODE:-}" || "${DRY_RUN:-0}" -eq 1) ]]; then
+    log_info "$attribution_summary"
   fi
   # Exclude dry-run attempts so eval repetitions don't skew production routing metrics.
   if [[ -n "${ROUTE_VERDICT:-}" && $DRY_RUN -eq 0 ]]; then
@@ -351,16 +376,14 @@ on_exit() {
 
 # Parse the `file_level_failed=<n>` count; a missing count means none failed.
 extract_file_level_failed() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^file_level_failed=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field file_level_failed "$1")"
   [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n" || printf '0'
 }
 
 extract_truncated_count() {
-  local stderr_path="$1"
   local n
-  n="$(grep -m1 '^truncated_count=' "$stderr_path" 2>/dev/null | cut -d= -f2 || true)"
+  n="$(extract_kv_field truncated_count "$1")"
   [[ -n "$n" ]] && printf '%s' "$n" || printf '0'
 }
 
@@ -418,16 +441,9 @@ resolution() {
         printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
       } >"$judge_prompt"
       rc=0
-      (
-        slot="$(acquire_claude_slot judge-fix)"
-        cd "$SCRATCH"
-        inner_rc=0
-        run_agent read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
-          judge-fix review-agent-fix-check ||
-          inner_rc=$?
-        release_claude_slot "$slot"
-        exit "$inner_rc"
-      ) || rc=$?
+      (run_agent_in_slot "$SCRATCH" judge-fix \
+        read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
+        judge-fix review-agent-fix-check) || rc=$?
       if ((rc != 0)); then stop_on_review_account_failure "$judge_raw" || break; fi
       if [[ "$rc" -ne 0 || ! -s "$judge_raw" ]]; then
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"

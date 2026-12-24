@@ -5,6 +5,55 @@ _LOG_PR_NUM=""
 
 _LOG_QUIET=0
 
+_STAGE_NAME=""
+_STAGE_START_MS=""
+_STAGE_TIMING_LINES=()
+TIMINGS_FILE=""
+
+_now_ms() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    local s="${EPOCHREALTIME%.*}" us="${EPOCHREALTIME#*.}"
+    printf '%s%s\n' "$s" "${us:0:3}"
+  else
+    python3 -c 'import time; print(int(time.time() * 1000))'
+  fi
+}
+
+stage_timer_record() {
+  local stage="$1" elapsed_ms="$2" line
+  [[ "$elapsed_ms" =~ ^[0-9]+$ ]] || return 0
+  line="$(printf '{"stage":"%s","elapsed_ms":%s}' "$stage" "$elapsed_ms")"
+  _STAGE_TIMING_LINES+=("$line")
+  if [[ -n "${TIMINGS_FILE:-}" ]]; then
+    flush_stage_timings "$TIMINGS_FILE"
+  fi
+}
+
+stage_timer_start() {
+  _STAGE_NAME="$1"
+  _STAGE_START_MS="$(_now_ms)"
+}
+
+stage_timer_end() {
+  local stage="${1:-$_STAGE_NAME}" now elapsed
+  [[ -n "$stage" && -n "${_STAGE_START_MS:-}" ]] || return 0
+  now="$(_now_ms)"
+  elapsed=$((now - _STAGE_START_MS))
+  ((elapsed >= 0)) || elapsed=0
+  _STAGE_NAME=""
+  _STAGE_START_MS=""
+  stage_timer_record "$stage" "$elapsed"
+}
+
+flush_stage_timings() {
+  local target="$1"
+  TIMINGS_FILE="$target"
+  ((${#_STAGE_TIMING_LINES[@]} > 0)) || return 0
+  if printf '%s\n' "${_STAGE_TIMING_LINES[@]}" >>"$target" 2>/dev/null; then
+    _STAGE_TIMING_LINES=()
+  fi
+}
+
 ui_event() {
   [[ -n "${PRA_UI_EVENTS:-}" ]] || return 0
   python3 "$(dirname "${BASH_SOURCE[0]}")/ui_events.py" "$@" \

@@ -56,6 +56,7 @@ FAIL_EDIT_EMPTY=edit-empty
 FAIL_EDIT_AGENT=edit-agent
 PR_URL=https://example.test/pr/1
 HEAD_OID=deadbeef
+source "{REPO_ROOT / "daemon" / "lib-agent.sh"}"
 resolve_tunable() {{ :; }}
 log_step() {{ printf 'step:%s\\n' "$*"; }}
 log_failure() {{ printf 'failure:%s:%s\\n' "$1" "$4" >&2; }}

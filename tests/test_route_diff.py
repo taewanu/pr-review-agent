@@ -183,6 +183,25 @@ def test_ledger_records_an_unreported_cost_as_unknown_not_zero(tmp_path):
     assert record["cost_usd"] is None
 
 
+def test_ledger_encodes_special_characters_and_non_numeric_cost_safely(tmp_path):
+    lib = REPO_ROOT / "daemon" / "lib.sh"
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"set -euo pipefail; export PR_REVIEW_STATE_DIR={tmp_path}; source {lib}; "
+            "record_route_observation 'https://example/pull/\"1\"' abc123 behaviour not-a-number",
+        ],
+        check=True,
+    )
+    [record] = [
+        json.loads(line)
+        for line in (tmp_path / "route-observations.jsonl").read_text().splitlines()
+    ]
+    assert record["pr"] == 'https://example/pull/"1"'
+    assert record["cost_usd"] is None
+
+
 def test_ledger_write_is_best_effort(tmp_path):
     # An absent state dir must not fail a review that otherwise succeeded.
     lib = REPO_ROOT / "daemon" / "lib.sh"
@@ -298,6 +317,7 @@ def test_only_risk_requests_a_second_code_finder(paths, kind):
         "model_risky": False,
         "code_finder_models": 1,
         "run_intent_finder": False,
+        "intent_reason": "no_description_or_linked_issue",
         "run_security_finder": False,
     }
     if paths:
@@ -593,16 +613,71 @@ def test_route_cli_scans_the_checkout_with_config_from_env_or_cli(
 
 
 @pytest.mark.parametrize(
-    ("body", "issues", "expected"),
+    ("body", "issues", "expected", "reason"),
     [
-        ("", 0, False),
-        ("  <!-- Describe changes\n here -->\n  ", 0, False),
-        ("<!-- Overview -->\nDocument the result.", 0, True),
-        ("", 1, True),
+        ("", 0, False, "no_description_or_linked_issue"),
+        ("  <!-- Describe changes\n here -->\n  ", 0, False, "no_description_or_linked_issue"),
+        ("<!-- Overview -->\nDocument the result.", 0, True, "actionable_description"),
+        ("", 1, True, "linked_issue"),
+        ("Document the result.", 1, True, "description_and_linked_issue"),
+        ("## Summary\nTBD\n## Test plan\n- [ ]\n", 0, False, "no_actionable_requirement"),
+        ("Fixes #123\nRelated to #431\n", 0, False, "no_actionable_requirement"),
+        (
+            "## Checklist\n- [x] Tests added\n- [x] Lint passes\n",
+            0,
+            False,
+            "no_actionable_requirement",
+        ),
+        (
+            "Co-authored-by: Alice <a@example.com>\nhttps://example.com/pr/1\n",
+            0,
+            False,
+            "no_actionable_requirement",
+        ),
+        ("minor cleanup", 0, False, "no_actionable_requirement"),
+        ("Fixes #123 by guarding total == 0.", 0, True, "actionable_description"),
+        ("# Guard total == 0 in coverage_percent", 0, True, "actionable_description"),
     ],
 )
-def test_route_intent_depends_on_description_or_linked_issue(body, issues, expected):
-    assert route_diff.route_pr("", body, issues)["run_intent_finder"] is expected
+def test_route_intent_depends_on_description_or_linked_issue(body, issues, expected, reason):
+    route = route_diff.route_pr("", body, issues)
+    assert route["run_intent_finder"] is expected
+    assert route["intent_reason"] == reason
+
+
+def test_unfilled_pr_template_skips_intent_finder():
+    template = (REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    route = route_diff.route_pr(_diff("daemon/coverage.py"), template, 0)
+    assert route["run_intent_finder"] is False
+    assert route["intent_reason"] == "no_actionable_requirement"
+
+
+def test_frozen_empty_linked_issue_skips_intent_while_preserving_risk_override():
+    route = route_diff.route_pr(
+        _diff("src/auth/token.py"),
+        "minor cleanup",
+        1,
+        linked_issues=[{"number": 42, "title": "", "body": "TBD"}],
+    )
+    assert route["run_intent_finder"] is False
+    assert route["intent_reason"] == "no_actionable_requirement"
+    assert route["risky"] is True
+    assert route["code_finder_models"] == 2
+    assert route["run_security_finder"] is True
+
+
+def test_bare_issue_ref_check_is_linear_on_repeated_urls():
+    adversarial = "https://example.com/a," * 100 + " trailing"
+    assert route_diff.classify_intent_input(adversarial, 0) == (True, "actionable_description")
+    assert route_diff.classify_intent_input("https://example.com/a," * 100, 0) == (
+        False,
+        "no_actionable_requirement",
+    )
+
+
+def test_actionable_requirement_under_checklist_runs_intent():
+    body = "## Checklist\n- [x] Return 404 when the user is missing\n"
+    assert route_diff.classify_intent_input(body, 0) == (True, "actionable_description")
 
 
 def test_route_cli_reads_metadata(tmp_path):
