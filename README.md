@@ -51,6 +51,21 @@ Finders are selected.
 
 ![How a review runs](docs/images/review-workflow.svg)
 
+**Where we save tokens**
+
+- **Local routing first.** Path rules and Semgrep don't call a model. Use the
+  Risk Check model only when the diff qualifies, and run only the Finders
+  needed for the PR.
+- **[Context Map (Tree-sitter + Serena)](docs/running.md#optional-code-locations).**
+  When enabled, a local Tree-sitter index points to possible callers, tests,
+  and callees. The optional sandboxed Serena lookup (SolidLSP) adds Python and
+  TypeScript call sites. If Serena can't run, the review uses local analysis.
+- **Bounded Exploration.** A shared file-read limit covers Finders and
+  Verifiers, including source text returned by searches and other tools.
+- **Selective Verification.** A quick pre-check filters certain draft
+  findings before the Verifier runs. The separate 60/100 minimum score applies
+  by default. If no draft findings survive, skip the Verifier call entirely.
+
 | Rule | What it saves |
 | --- | --- |
 | **64 KiB Risk Check limit** | If an eligible numbered diff exceeds the limit, skip Risk Check and run the Security Finder directly. |
@@ -58,9 +73,8 @@ Finders are selected.
 | **Minimum score: 60/100 by default** | Drop draft findings below the minimum. Skip verification if no draft findings remain. |
 | **Shared file-read limit and quick pre-check filter** | Compatible live Codex and Antigravity CLI reviews use both by default. Ordinary dry runs use neither by default and save results locally without posting. |
 
-The shared file-read limit also covers source text from searches and other
-tools. The quick pre-check filter only drops a low-severity Code finding when
-it contradicts a uniquely quoted, newly added JavaScript or TypeScript Boolean
+The quick pre-check filter only drops a low-severity Code finding when it
+contradicts a uniquely quoted, newly added JavaScript or TypeScript Boolean
 constant and explicitly says that line settles the claim. The filter doesn't
 apply to risky PRs or when the Security Finder runs. See
 [Bounded Exploration and Selective Verification](docs/running.md#bounded-exploration-and-selective-verification)
