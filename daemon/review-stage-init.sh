@@ -227,8 +227,8 @@ else
   REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
   REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
 fi
-if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex ]]; then
-  log_err "Bounded review supports only Codex"
+if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex && "$REVIEW_HARNESS" != agy ]]; then
+  log_err "Bounded review supports only Codex and agy"
   exit 1
 fi
 log_info "harness: ${REVIEW_HARNESS}"

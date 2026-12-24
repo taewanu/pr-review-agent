@@ -177,14 +177,11 @@ REVIEW_TOOLS = {
 }
 
 
-def bounded_options(
-    state: str, repo: str, diff: str, head: str, role: str, patch_mode: str = "per-file"
+def bounded_mcp_command(
+    state: str, repo: str, diff: str, head: str, role: str, patch_mode: str
 ) -> list[str]:
-    flags = ["--disable", "shell_tool", "--disable", "shell_snapshot", "--no-subagents"]
-    if role == "risk-check":
-        return flags
-    python = os.environ.get("PRA_MCP_PYTHON", sys.executable)
-    args = [
+    return [
+        os.environ.get("PRA_MCP_PYTHON", sys.executable),
         "-I",
         str(Path(__file__).resolve().with_name("review_mcp.py")),
         "--state",
@@ -200,10 +197,24 @@ def bounded_options(
         "--role",
         role,
     ]
-    encoded = ",".join(map(_toml_string, args))
+
+
+def bounded_tools(state: str, repo: str, role: str, patch_mode: str) -> list[str]:
     tools = list(REVIEW_TOOLS[patch_mode])
     if caller_path(Path(state), Path(repo), role):
         tools.append("caller_locations")
+    return tools
+
+
+def bounded_options(
+    state: str, repo: str, diff: str, head: str, role: str, patch_mode: str = "per-file"
+) -> list[str]:
+    flags = ["--disable", "shell_tool", "--disable", "shell_snapshot", "--no-subagents"]
+    if role == "risk-check":
+        return flags
+    python, *args = bounded_mcp_command(state, repo, diff, head, role, patch_mode)
+    encoded = ",".join(map(_toml_string, args))
+    tools = bounded_tools(state, repo, role, patch_mode)
     config = (
         f"mcp_servers.review={{command={_toml_string(python)},args=[{encoded}],"
         f"required=true,enabled_tools={json.dumps(tools)}}}"
