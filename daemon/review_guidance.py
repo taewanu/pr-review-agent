@@ -11,6 +11,10 @@ from pathlib import Path, PurePosixPath
 from diff_paths import paths_in_diff
 
 
+class GuidanceTooLarge(ValueError):
+    pass
+
+
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE, check=check)
 
@@ -60,7 +64,7 @@ def read_guides(
             if limit is not None:
                 limit -= int(size)
                 if limit < 0:
-                    raise ValueError("repository conventions exceed the input limit")
+                    raise GuidanceTooLarge("repository conventions exceed the input limit")
             guides[name] = _git(repo, "cat-file", "blob", oid.decode("ascii")).stdout.decode(
                 "utf-8", "replace"
             )

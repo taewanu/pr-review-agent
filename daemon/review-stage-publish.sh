@@ -23,7 +23,7 @@ else
 fi
 
 review_url=""
-if [[ "${WORKFLOW_MODE:-}" == test ]]; then
+if [[ "${WORKFLOW_MODE:-}" == test && -n "${BOUNDED_STATE:-}" ]]; then
   python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" >"$SCRATCH/.pr-review-budget.json"
 fi
 if [[ "$new_findings_total" -gt 0 || -n "${WORKFLOW_MODE:-}" ]]; then

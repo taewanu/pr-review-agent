@@ -1074,6 +1074,10 @@ def _stub_codex(stubs: Path) -> None:
     _stub(stubs, "codex")
     (stubs / "codex").write_text(
         '#!/bin/sh\nif [ "$1" = sandbox ]; then exec /bin/cat system.md; fi\n'
+        'case "$*" in\n'
+        "  *' features list') printf '%s false\\n' shell_tool shell_snapshot multi_agent"
+        " multi_agent_v2; exit 0 ;;\n"
+        "esac\n"
         f"echo '{codex_exec.NO_PROMPT}' >&2\nexit 1\n"
     )
 

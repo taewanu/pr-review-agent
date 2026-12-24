@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,8 +32,8 @@ INCOMPLETE_WARNINGS = {
 }
 
 
-def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) -> MCPServer:
-    server = MCPServer("bounded-pr-review")
+def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) -> FastMCP:
+    server = FastMCP("bounded-pr-review")
 
     def call(tool: str, **args: Any) -> str:
         result = review_budget.run(state, tools, role, tool, **args)

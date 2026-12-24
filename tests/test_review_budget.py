@@ -61,6 +61,20 @@ def test_concurrent_roles_share_call_limit(tmp_path):
     assert sum(result["text"] != "" for result in results) == 3
 
 
+def test_only_complete_head_file_reads_count_as_role_evidence(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    budget.create(path, 4, 100)
+    tools = Tools()
+    budget.run(path, tools, "code", "file_read")
+    budget.run(path, tools, "judge-fix", "code_search")
+    assert budget.status(path)["roles"]["judge-fix"]["file_reads"] == 0
+    budget.run(path, tools, "judge-fix", "file_read")
+    budget.run(path, tools, "judge-fix", "file_read", query="partial")
+    state = budget.status(path)
+    assert state["roles"]["judge-fix"]["file_reads"] == 1
+    assert state["incomplete"]
+
+
 def test_concurrent_output_never_exceeds_byte_limit(tmp_path):
     path = tmp_path / "budget.sqlite"
     budget.create(path, 8, 7)

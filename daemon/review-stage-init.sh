@@ -10,7 +10,7 @@ REPLAY_SNAPSHOT=""
 APP_ID=""
 WORKFLOW_MODE=""
 WORKFLOW_HEAD=""
-full_sha='^[0-9a-f]{40}$'
+FULL_SHA='^[0-9a-f]{40}$'
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --workflow-test | --workflow-live)
@@ -24,7 +24,7 @@ while [[ $# -gt 0 ]]; do
         DRY_RUN=1
         KEEP_SCRATCH=1
       else
-        if [[ ! "${1:-}" =~ $full_sha ]]; then
+        if [[ ! "${1:-}" =~ $FULL_SHA ]]; then
           log_err "--workflow-live requires the current full PR head SHA"
           exit 1
         fi
@@ -51,7 +51,7 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       # GitHub's SHA fetch needs a full object ID.
-      if [[ ! "$2" =~ $full_sha ]]; then
+      if [[ ! "$2" =~ $FULL_SHA ]]; then
         log_err "--at-sha needs a full 40-character sha, got '$2'"
         exit 1
       fi
@@ -61,7 +61,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --base-sha)
-      if [[ ! "${2:-}" =~ $full_sha ]]; then
+      if [[ ! "${2:-}" =~ $FULL_SHA ]]; then
         log_err "--base-sha requires the full historical diff base SHA"
         exit 1
       fi
@@ -130,6 +130,8 @@ elif [[ -n "$REPLAY_BASE" || -n "$REPLAY_SNAPSHOT" ]]; then
 fi
 
 BOUNDED_STATE=""
+BOUNDED_AUTO_DEFAULT=""
+PRA_BOUNDED_REVIEW="$(resolve_tunable PRA_BOUNDED_REVIEW "$SCRIPT_DIR/../.env")"
 if [[ -n "$WORKFLOW_MODE" ]]; then
   if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 || -n "$LAST_SHA" ||
     ("$WORKFLOW_MODE" == live && "$DRY_RUN" == 1) ||
@@ -143,23 +145,17 @@ if [[ -n "$WORKFLOW_MODE" ]]; then
     log_err "PRA_CONTEXT_MAP requires serena or select for the workflow"
     exit 1
   fi
-  serena_python="${HOME:-}/.local/share/pr-review-agent/serena/venv/bin/python"
-  unset PRA_MCP_PYTHON
-  if [[ -x "$serena_python" ]]; then
-    export PRA_MCP_PYTHON="$serena_python"
-  fi
 fi
-if [[ -n "${PRA_BOUNDED_DIFF:-}" && (-z "${PRA_BOUNDED_REVIEW:-}" ||
-  ! "$PRA_BOUNDED_DIFF" =~ ^(inline|lookup)$) ]]; then
-  log_err "PRA_BOUNDED_DIFF requires inline or lookup and bounded review"
-  exit 1
-fi
-if [[ -n "${PRA_BOUNDED_REVIEW:-}" ]]; then
-  if [[ ("$DRY_RUN" != 1 && "$WORKFLOW_MODE" != live) || "${SKIP_EDITOR:-0}" != 0 ||
-    ! "$PRA_BOUNDED_REVIEW" =~ ^(shadow|selective)$ ]]; then
-    log_err "PRA_BOUNDED_REVIEW requires shadow or selective, verification enabled and either --dry-run or --workflow-live"
+case "$PRA_BOUNDED_REVIEW" in
+  "" | off | shadow | selective) ;;
+  *)
+    log_err "PRA_BOUNDED_REVIEW requires off, shadow or selective"
     exit 1
-  fi
+    ;;
+esac
+if [[ "$PRA_BOUNDED_REVIEW" == shadow && "$DRY_RUN" != 1 && "$WORKFLOW_MODE" != live ]]; then
+  log_err "PRA_BOUNDED_REVIEW requires --dry-run or --workflow-live in shadow mode"
+  exit 1
 fi
 
 PR_URL="$1"
@@ -207,6 +203,34 @@ offer_initial_review_setup() {
   run_review_model_setup
 }
 
+bounded_review_supports_configured_roles() {
+  local dotenv="$1" harness="$2" model="$3" council target step key spec fallback
+  local primaries=()
+  council="$(resolve_code_finder_council "$dotenv" 2 "$harness" "$model")" || return 1
+  while IFS= read -r target; do
+    [[ "$target" == codex:* || "$target" == agy:* ]] || return 1
+    primaries+=("${target%%:*}")
+  done <<<"$council"
+  for step in risk-check intent security verifier-code verifier-intent verifier-security; do
+    key="$(step_model_key "$step")" || return 1
+    spec="$(resolve_tunable "$key" "$dotenv")"
+    target="$(parse_step_target "$step" "$spec" "$harness" "$model")" || return 1
+    case "$step:$target" in
+      risk-check:agy:gemini-* | *:codex:*) ;;
+      risk-check:* | *:claude:*) return 1 ;;
+      *:agy:*) ;;
+      *) return 1 ;;
+    esac
+    primaries+=("${target%%:*}")
+  done
+  while IFS= read -r fallback; do
+    [[ -n "$fallback" ]] || continue
+    for harness in "${primaries[@]}"; do
+      [[ "$harness" == "${fallback%%:*}" ]] || return 1
+    done
+  done <<<"$REVIEW_FALLBACK_TARGETS"
+}
+
 if [[ -n "$WORKFLOW_MODE" ]]; then
   REVIEW_HARNESS=codex
   REVIEW_MODEL=gpt-5.6-luna
@@ -220,16 +244,43 @@ if [[ -n "$WORKFLOW_MODE" ]]; then
   for step in risk-check code code-2 intent security verifier-code verifier-intent verifier-security; do
     printf -v "$(step_effort_key "$step")" '%s' "$REVIEW_EFFORT"
   done
-  log_info "workflow $WORKFLOW_MODE: $PRA_CONTEXT_MAP, $PRA_BOUNDED_REVIEW, risk check $RISK_CHECK_MODEL, Codex $REVIEW_EFFORT"
 else
   offer_initial_review_setup
   REVIEW_HARNESS="$(resolve_review_harness "$SCRIPT_DIR/../.env")"
   REVIEW_MODEL="$(resolve_review_model "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS")"
   REVIEW_FALLBACK_TARGETS="$(resolve_review_fallbacks "$SCRIPT_DIR/../.env")" || exit 1
 fi
-if [[ -n "${PRA_BOUNDED_REVIEW:-}" && "$REVIEW_HARNESS" != codex && "$REVIEW_HARNESS" != agy ]]; then
-  log_err "Bounded review supports only Codex and agy"
+if [[ -z "$PRA_BOUNDED_REVIEW" && "$DRY_RUN" == 0 && ("$REVIEW_HARNESS" == codex || "$REVIEW_HARNESS" == agy) ]]; then
+  if bounded_review_supports_configured_roles "$SCRIPT_DIR/../.env" "$REVIEW_HARNESS" "$REVIEW_MODEL" 2>/dev/null; then
+    PRA_BOUNDED_REVIEW=selective
+    BOUNDED_AUTO_DEFAULT=1
+  else
+    log_info "standard review: configured roles are incompatible with bounded review or its quota fallbacks"
+  fi
+fi
+if [[ "$PRA_BOUNDED_REVIEW" == off ]]; then
+  PRA_BOUNDED_REVIEW=""
+fi
+if [[ -n "${PRA_BOUNDED_DIFF:-}" && (-z "$PRA_BOUNDED_REVIEW" ||
+  ! "$PRA_BOUNDED_DIFF" =~ ^(inline|lookup)$) ]]; then
+  log_err "PRA_BOUNDED_DIFF requires inline or lookup and bounded review"
   exit 1
+fi
+if [[ -n "$PRA_BOUNDED_REVIEW" ]]; then
+  if [[ "${SKIP_EDITOR:-0}" != 0 ]]; then
+    log_err "PRA_BOUNDED_REVIEW requires verification enabled; set PRA_BOUNDED_REVIEW=off to opt out"
+    exit 1
+  fi
+  if [[ "$REVIEW_HARNESS" != codex && "$REVIEW_HARNESS" != agy ]]; then
+    log_err "Bounded review supports only Codex and agy"
+    exit 1
+  fi
+fi
+if [[ "$DRY_RUN" == 0 || -n "$WORKFLOW_MODE" ]]; then
+  unset PRA_MCP_PYTHON
+fi
+if [[ -n "$WORKFLOW_MODE" ]]; then
+  log_info "workflow $WORKFLOW_MODE: $PRA_CONTEXT_MAP, ${PRA_BOUNDED_REVIEW:-off}, risk check $RISK_CHECK_MODEL, Codex $REVIEW_EFFORT"
 fi
 log_info "harness: ${REVIEW_HARNESS}"
 
@@ -425,7 +476,7 @@ resolution() {
   if [[ "$n" -gt 0 ]]; then
     log_info "judging ${n} candidate thread(s) for commit-driven resolution"
     local fix_check_timeout="${FIX_CHECK_AGENT_TIMEOUT:-180}"
-    local i tid loc verdict fixed rationale rc judge_prompt
+    local i tid loc verdict fixed rationale rc judge_prompt budget_report reads_before reads_after
     for ((i = 0; i < n; i++)); do
       tid="$(jq -r ".[$i].thread_id" "$candidates_file")"
       loc="$(jq -r ".[$i] | .path + (if .line == null then \"\" else \":\" + (.line | tostring) end)" \
@@ -438,8 +489,20 @@ resolution() {
       {
         printf 'Judge this Finding per your instructions and emit the verdict JSON.\n'
         printf 'The PR under review: %s\n' "$PR_URL"
-        printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
+        if [[ -n "${BOUNDED_STATE:-}" ]]; then
+          printf 'The Finding JSON is inline below. Use only the supplied review tools to read source at HEAD.\n'
+          cat "$finding_file"
+        else
+          printf 'The Finding to judge is at: %s\n' "$(basename "$finding_file")"
+        fi
       } >"$judge_prompt"
+      if [[ -n "${BOUNDED_STATE:-}" ]]; then
+        if ! budget_report="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE")"; then
+          log_info "fix-check tool budget incomplete for ${loc} (${tid}); leaving open"
+          break
+        fi
+        reads_before="$(jq -er '.roles["judge-fix"].file_reads // 0' <<<"$budget_report")"
+      fi
       rc=0
       (run_agent_in_slot "$SCRATCH" judge-fix \
         read-only "$fix_check_timeout" "$judge_prompt" "$judge_raw" \
@@ -449,11 +512,22 @@ resolution() {
         log_info "fix-check failed for ${loc} (${tid}), rc=${rc}; leaving open"
         continue
       fi
+      if [[ -n "${BOUNDED_STATE:-}" ]]; then
+        if ! budget_report="$(python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE")"; then
+          log_info "fix-check tool budget incomplete for ${loc} (${tid}); leaving open"
+          break
+        fi
+        reads_after="$(jq -er '.roles["judge-fix"].file_reads // 0' <<<"$budget_report")"
+      fi
 
       verdict="$(python3 "$SCRIPT_DIR/resolve_threads.py" parse-verdict "$judge_raw")"
       fixed="$(jq -r '.fixed' <<<"$verdict")"
       rationale="$(jq -r '.rationale' <<<"$verdict")"
       if [[ "$fixed" == "true" ]]; then
+        if [[ -n "${BOUNDED_STATE:-}" ]] && ((reads_after <= reads_before)); then
+          log_info "fix-check reported fixed without reading HEAD source for ${loc} (${tid}); leaving open"
+          continue
+        fi
         log_info "fix detected ${loc} (${tid}): ${rationale}"
         jq -c --argjson i "$i" --arg rationale "$rationale" \
           '.[$i] | {thread_id, comment_id, path, line, head_line, head_start_line, finding_body, rationale: $rationale}' \

@@ -23,6 +23,7 @@ For the other keys, a shell variable overrides `.env`.
 | `CONFIDENCE_THRESHOLD` | `60` | minimum finding confidence, 0 to 100 |
 | `MAX_FINDINGS` | `10` | findings per review |
 | `REVIEW_HARNESS` | `claude` | default agent CLI, `claude`, [`codex`](running.md#codex), or [`agy`](running.md#antigravity-cli) |
+| `PRA_BOUNDED_REVIEW` | `selective` for live Codex and agy reviews with compatible roles, and for workflow presets; `off` otherwise | [Bounded exploration and selective verification](running.md#bounded-exploration-and-selective-verification). Set `off` to restore the standard workflow. Use `shadow` with `--dry-run` or `--workflow-live` to compare against full verification. |
 | `REVIEW_MODEL` | built in under `claude`; `bash bin/setup-model.sh --check` prints it | default model; required with `codex` and `agy` |
 | `REVIEW_FALLBACK_MODELS` | unset | Ordered list of `codex:model` or `agy:gemini-model` targets for [quota fallback](running.md#quota-fallback). Separate entries with commas. |
 | `CODE_FINDER_COUNCIL_MODELS` | unset: one Code Finder on `REVIEW_MODEL` | Ordered, comma-separated Code Finder models as `model` (inherits `REVIEW_HARNESS`) or `harness:model`; the router uses up to the first one or two. |

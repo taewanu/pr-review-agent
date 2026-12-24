@@ -22,6 +22,7 @@ from pathlib import Path
 
 from agent_isolation import github_cli_paths
 from caller_locations import caller_path, caller_role
+from review_mcp_runtime import review_mcp_command
 from stream_format import (
     ToolUsage,
     clone_roots,
@@ -189,9 +190,7 @@ def bounded_mcp_command(
     state: str, repo: str, diff: str, head: str, role: str, patch_mode: str
 ) -> list[str]:
     return [
-        os.environ.get("PRA_MCP_PYTHON", sys.executable),
-        "-I",
-        str(Path(__file__).resolve().with_name("review_mcp.py")),
+        *review_mcp_command(),
         "--state",
         state,
         "--repo",

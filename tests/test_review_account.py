@@ -123,33 +123,53 @@ run_agent read-only 1 prompt "$3" code
         assert not account.exists()
 
 
-def test_fix_check_account_failure_stamps_already_verified_fixes(tmp_path):
+@pytest.mark.parametrize("mode", ["standard", "bounded", "bounded-no-read", "bounded-exhausted"])
+def test_fix_check_failure_stamps_already_verified_fixes(tmp_path, mode):
     init = (DAEMON / "review-stage-init.sh").read_text()
     resolution = init[init.index("resolution()") :]
     shell = (
         r"""
 set -euo pipefail
-SCRIPT_DIR=$1 SCRATCH=$2
+SCRIPT_DIR=$1 SCRATCH=$2 mode=$3
 source "$SCRIPT_DIR/lib.sh"
 BASE_OWNER=owner BASE_REPO=repo PR_NUMBER=1 PR_URL=url
 PRA_BOT_LOGIN_GQL=bot PRA_APP_ID=1 PRA_INSTALLATION_ID=2
 HEAD_REPO_OWNER=owner HEAD_REPO_NAME=repo HEAD_OID=sha
 STATUS_DONE=1 diff_scoped=0 DIFF_FILE=diff
+if [[ "$mode" != standard ]]; then BOUNDED_STATE="$SCRATCH/budget"; fi
 fetch_open_review_threads() { echo '[]'; }
 acquire_claude_slot() { :; }
 release_claude_slot() { :; }
 run_with_app_token() { shift 2; "$@"; }
 run_agent() {
+  cp "$3" "$SCRATCH/prompt-${4##*-}"
   case "$4" in
-    *-0.txt) echo verdict >"$4" ;;
-    *-1.txt) echo 'Codex CLI could not authenticate.' >"$4.account"; return 1 ;;
+    *-0.txt)
+      if [[ "$mode" == bounded || "$mode" == bounded-exhausted ]]; then
+        touch "$SCRATCH/read"
+      fi
+      echo verdict >"$4" ;;
+    *-1.txt) if [[ "$mode" == bounded-exhausted ]]; then
+        touch "$SCRATCH/exhausted"; echo verdict >"$4"
+      else
+        echo 'Codex CLI could not authenticate.' >"$4.account"; return 1
+      fi ;;
     *) touch "$SCRATCH/unexpected-fix-check"; return 1 ;;
   esac
 }
 python3() {
+  if [[ "$1" == */review_budget.py ]]; then
+    [[ ! -e "$SCRATCH/exhausted" ]] || return 1
+    local reads=0
+    [[ ! -e "$SCRATCH/read" ]] || reads=1
+    printf '{"roles":{"judge-fix":{"file_reads":%s}}}\n' "$reads"
+    return 0
+  fi
   case "$2" in
     select-retry) echo '[]' ;;
-    select) echo '[{"thread_id":"first"},{"thread_id":"second"},{"thread_id":"third"}]' ;;
+    select)
+      printf '%s\n' '[{"thread_id":"first","finding_body":"Guard the divisor."},' \
+        '{"thread_id":"second"},{"thread_id":"third"}]' ;;
     parse-verdict) echo '{"fixed":true,"rationale":"Verified"}' ;;
     act) cp "$4" "$SCRATCH/published.json" ;;
   esac
@@ -159,15 +179,27 @@ python3() {
         + "\nresolution\n"
     )
     result = subprocess.run(
-        ["bash", "-c", shell, "_", str(DAEMON), str(tmp_path)],
+        ["bash", "-c", shell, "_", str(DAEMON), str(tmp_path), mode],
         capture_output=True,
         text=True,
         timeout=5,
     )
     assert result.returncode == 0, result.stderr
-    assert "Codex CLI could not authenticate." in result.stderr
-    published = json.loads((tmp_path / "published.json").read_text())
-    assert [finding["thread_id"] for finding in published] == ["first"]
+    prompt = (tmp_path / "prompt-0.txt").read_text()
+    if mode == "standard":
+        assert ".pr-review-finding-0.json" in prompt
+    else:
+        assert "Guard the divisor." in prompt
+    if mode == "bounded-exhausted":
+        assert "fix-check tool budget incomplete" in result.stderr
+    else:
+        assert "Codex CLI could not authenticate." in result.stderr
+    if mode == "bounded-no-read":
+        assert "without reading HEAD source" in result.stderr
+        assert not (tmp_path / "published.json").exists()
+    else:
+        published = json.loads((tmp_path / "published.json").read_text())
+        assert [finding["thread_id"] for finding in published] == ["first"]
     assert not (tmp_path / "unexpected-fix-check").exists()
 
 
