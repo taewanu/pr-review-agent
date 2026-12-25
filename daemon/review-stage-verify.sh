@@ -59,18 +59,16 @@ if [[ -n "${BOUNDED_STATE:-}" ]]; then
     reflection_args+=(--risky)
   fi
   if [[ "$PRA_BOUNDED_REVIEW" == selective ]]; then
+    selected_author_file="$CODE_DIR/.pr-review-selected.json"
     stage_timer_start reflection
-    plan="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}")"
+    plan="$(python3 "$SCRIPT_DIR/review_reflection.py" "${reflection_args[@]}" \
+      --selected-out "$selected_author_file")"
     stage_timer_end reflection
     log_info "Selective verification $plan"
     if [[ "${WORKFLOW_MODE:-}" == test ]]; then
       printf '%s\n' "$plan" >"$SCRATCH/.pr-review-reflection.json"
     fi
-    jq --argjson plan "$plan" '
-      if ($plan.contradicted_indices | length) > 0 then .summary = "" else . end |
-      .comments |= [. as $all | $plan.verify_indices[] as $i | $all[$i]]' \
-      "$AUTHOR_FILE" >"$CODE_DIR/.pr-review-selected.json"
-    AUTHOR_FILE="$CODE_DIR/.pr-review-selected.json"
+    AUTHOR_FILE="$selected_author_file"
   fi
 fi
 

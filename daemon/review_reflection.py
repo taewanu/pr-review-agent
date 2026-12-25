@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report diff-proven candidate contradictions without changing review output."""
+"""Report diff-proven candidate contradictions and select verifier input."""
 
 from __future__ import annotations
 
@@ -85,17 +85,27 @@ def reflect(
     }
 
 
+def select_verifier_payload(author: dict, report: dict) -> dict:
+    return {
+        **author,
+        "summary": "" if report["contradicted_indices"] else author.get("summary", ""),
+        "comments": [author["comments"][index] for index in report["verify_indices"]],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--author", required=True, type=Path)
     parser.add_argument("--diff", required=True, type=Path)
     parser.add_argument("--risky", action="store_true")
     parser.add_argument("--edits", action="append", default=[], type=Path)
+    parser.add_argument("--selected-out", type=Path, help="write the selected verifier payload")
     args = parser.parse_args()
     edits = [apply_edits._parse_edits(path.read_text()) for path in args.edits]
-    report = reflect(
-        json.loads(args.author.read_text()), args.diff.read_text(), risky=args.risky, edits=edits
-    )
+    author = json.loads(args.author.read_text())
+    report = reflect(author, args.diff.read_text(), risky=args.risky, edits=edits)
+    if args.selected_out is not None:
+        args.selected_out.write_text(json.dumps(select_verifier_payload(author, report)) + "\n")
     print(json.dumps(report))
     return 0
 

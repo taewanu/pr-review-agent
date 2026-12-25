@@ -229,12 +229,7 @@ def evaluate_verification_case(case: dict[str, Any]) -> dict[str, Any]:
     contradicted_indices = list(selective_plan["contradicted_indices"])
     index_map = {old_idx: new_idx for new_idx, old_idx in enumerate(verify_indices)}
 
-    selected_comments = [author["comments"][idx] for idx in verify_indices]
-    selected_author = {
-        **author,
-        "summary": "" if contradicted_indices else author.get("summary", ""),
-        "comments": selected_comments,
-    }
+    selected_author = review_reflection.select_verifier_payload(author, selective_plan)
 
     selective_payloads: list[apply_edits.EditorPayload] = []
     selective_tokens = 0
@@ -257,7 +252,7 @@ def evaluate_verification_case(case: dict[str, Any]) -> dict[str, Any]:
         selective_uncached += u
         selective_ms += ms
 
-    if selected_comments:
+    if selected_author["comments"]:
         with contextlib.redirect_stderr(io.StringIO()):
             selective_result = apply_edits.apply_edits(
                 selected_author,

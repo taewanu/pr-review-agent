@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "daemon"))
 import apply_edits  # noqa: E402
 import review_reflection  # noqa: E402
@@ -121,3 +123,86 @@ def test_cli_accepts_repeated_edits(tmp_path):
         text=True,
     )
     assert json.loads(completed.stdout)["kept_by_verifier"] == [0]
+
+
+def test_select_verifier_payload_preserves_order_and_does_not_mutate_author():
+    first, last = candidate(line=3), candidate(line=5)
+    author = {"summary": "Draft", "comments": [first, candidate(), last], "metadata": "keep"}
+    original = json.loads(json.dumps(author))
+    report = review_reflection.reflect(author, changed_diff())
+
+    assert review_reflection.select_verifier_payload(author, report) == {
+        **original,
+        "summary": "",
+        "comments": [first, last],
+    }
+    assert author == original
+
+
+def test_select_verifier_payload_handles_empty_draft():
+    author = {"comments": []}
+    report = review_reflection.reflect(author, changed_diff())
+    assert review_reflection.select_verifier_payload(author, report) == {
+        "summary": "",
+        "comments": [],
+    }
+
+
+@pytest.mark.parametrize("risky", [False, True])
+def test_cli_writes_selected_payload_and_keeps_report_on_stdout(tmp_path, risky):
+    author = {"summary": "Draft", "comments": [candidate()]}
+    author_path = tmp_path / "author.json"
+    diff_path = tmp_path / "review.diff"
+    selected_path = tmp_path / "selected.json"
+    author_path.write_text(json.dumps(author))
+    diff_path.write_text(changed_diff())
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--author",
+            str(author_path),
+            "--diff",
+            str(diff_path),
+            "--selected-out",
+            str(selected_path),
+            *(["--risky"] if risky else []),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    report = json.loads(completed.stdout)
+    assert report.pop("elapsed_ms") >= 0
+    assert report == {
+        "verify_indices": [0] if risky else [],
+        "contradicted_indices": [] if risky else [0],
+        "kept_by_verifier": [],
+    }
+    assert json.loads(selected_path.read_text()) == (
+        author if risky else {"summary": "", "comments": []}
+    )
+
+
+def test_cli_fails_if_selected_payload_cannot_be_written(tmp_path):
+    author_path = tmp_path / "author.json"
+    diff_path = tmp_path / "review.diff"
+    author_path.write_text(json.dumps({"comments": []}))
+    diff_path.write_text(changed_diff())
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--author",
+            str(author_path),
+            "--diff",
+            str(diff_path),
+            "--selected-out",
+            str(tmp_path / "missing" / "selected.json"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode != 0
+    assert completed.stdout == ""
+    assert "selected.json" in completed.stderr
