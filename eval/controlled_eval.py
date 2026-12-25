@@ -200,14 +200,14 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
             usage[role] = observed.usage
             comments.extend(finding(labels[key], role.split("-")[0]) for key in observed.findings)
     author = {"summary": "", "comments": comments}
-    verified = set(range(len(comments)))
+    selected = author
+    changed_roles = set()
     if selective:
         plan = review_reflection.reflect(
             author, case.diff, risky=route["risky"] or active["security"]
         )
-        verified = set(plan["verify_indices"])
-    selected = {"summary": "", "comments": [c for i, c in enumerate(comments) if i in verified]}
-    changed_roles = {c["finder"] for i, c in enumerate(comments) if i not in verified}
+        selected = review_reflection.select_verifier_payload(author, plan)
+        changed_roles = {comments[i]["finder"] for i in plan["contradicted_indices"]}
     batches = []
     finder_ms = max(u.elapsed_ms for u in usage.values())
     verifier_ms = 0
@@ -260,7 +260,8 @@ def replay(case: Case, run: Observation, route: dict, diff: Diff, variant: str) 
         **score(labels, final),
         "roles": {role: normalize_usage(role, raw) for role, raw in usage.items()},
         "wall_time_ms": run.overhead_ms + finder_ms + verifier_ms,
-        "risk_overrides_preserved": "security" in usage and len(verified) == len(comments),
+        "risk_overrides_preserved": "security" in usage
+        and len(selected["comments"]) == len(comments),
     }
 
 
