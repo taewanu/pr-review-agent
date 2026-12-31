@@ -231,7 +231,7 @@ def main() -> int:
 
     from anchor_findings import LINE_NUM_SEP, numbered_diff
     from diff_paths import paths_in_diff
-    from review_guidance import GuidanceTooLarge, read_guides
+    from review_guidance import read_guides
     from review_tools import MAX_OUTPUT_BYTES, ReviewTools
 
     parser = argparse.ArgumentParser()
@@ -239,7 +239,6 @@ def main() -> int:
     parser.add_argument("--init", type=Path, metavar="DIFF")
     parser.add_argument("--numbered", type=Path)
     parser.add_argument("--head")
-    parser.add_argument("--allow-oversized", action="store_true")
     parser.add_argument("--plan-callers", action="store_true")
     parser.add_argument("--require-callers", action="append", default=[])
     args = parser.parse_args()
@@ -263,15 +262,7 @@ def main() -> int:
                 ReviewTools._allowed_path(path)
                 for directory in Path(path).parents:
                     conventions.update(str(directory / name) for name in ("AGENTS.md", "CLAUDE.md"))
-            try:
-                if args.numbered.stat().st_size > 16384:
-                    raise GuidanceTooLarge("numbered diff exceeds 16 KiB")
-                guides = read_guides(tools.repo, tools.head, conventions, limit=16384)
-            except GuidanceTooLarge as exc:
-                if not args.allow_oversized:
-                    raise
-                print(exc)
-                return 3
+            guides = read_guides(tools.repo, tools.head, conventions, limit=16384)
             if guides:
                 args.state.with_suffix(".guides").write_text(json.dumps(guides, ensure_ascii=False))
             subprocess.run(
@@ -282,12 +273,15 @@ def main() -> int:
             )
             calls = int(os.environ.get("PRA_REVIEW_MAX_CALLS", "8"))
             size = int(os.environ.get("PRA_REVIEW_MAX_BYTES", "16384"))
-            if mode == "lookup" and (
-                calls < 1 or args.numbered.stat().st_size > min(MAX_OUTPUT_BYTES, size)
-            ):
+            patch_bytes = args.numbered.stat().st_size
+            if mode == "lookup" and (calls < 1 or patch_bytes > min(MAX_OUTPUT_BYTES, size)):
                 raise ValueError("the numbered patch must fit in one lookup")
             create(args.state, calls, size)
-            print(json.dumps(dict(patch_mode=mode, max_calls=calls, max_bytes=size)))
+            print(
+                json.dumps(
+                    dict(patch_mode=mode, patch_bytes=patch_bytes, max_calls=calls, max_bytes=size)
+                )
+            )
             return 0
         report = require_callers(
             args.state,

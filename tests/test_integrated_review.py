@@ -199,6 +199,8 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
         "default-malformed",
         "default-large-patch",
         "default-large-guidance",
+        "default-large-exhausted",
+        "default-over-risk-limit-patch",
         "default-large-restricted",
         "explicit-large-patch",
         "explicit-large-guidance",
@@ -214,10 +216,10 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
     live_default = case.startswith("default-")
     explicit = case.startswith("explicit-")
     case = case.removeprefix("default-").removeprefix("explicit-")
-    oversized = case.startswith("large-")
+    large_patch = case in {"large-patch", "over-risk-limit-patch", "large-exhausted"}
     malformed = case == "malformed"
     duplicate = case.startswith("duplicate-") or case == "cap"
-    publish = case in {"live", "duplicate-live"} or (oversized and not explicit)
+    publish = case in {"live", "duplicate-live"} or large_patch
     requirement = "Empty rate inputs must produce a defined result."
     historical = case == "pinned" or case.startswith("frozen")
     frozen = case.startswith("frozen")
@@ -270,8 +272,11 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
         quote = "return 1 / n"
         line = 2
     git("add", "main.py", "client.py")
-    if case in {"large-patch", "large-restricted"}:
-        (clone / "main.py").write_text("def rate(n):\n    return 1 / n\n" + "# note\n" * 2500)
+    if large_patch or case == "large-restricted":
+        lines = 9000 if case == "over-risk-limit-patch" else 2500
+        (clone / "main.py").write_text(
+            "def rate(n):\n    return 1 / n\n" + "# note\n" * lines + "last_change = True\n"
+        )
         git("add", "main.py")
     if case == "large-guidance":
         (clone / "AGENTS.md").write_text("Convention\n" * 1600)
@@ -516,12 +521,8 @@ run_agent_agy() {
 run_agent_codex() {
   local step="${PRA_UI_AGENT_NAME:-$4}"
   echo "$step $REVIEW_MODEL $REVIEW_EFFORT" >>"$HOME/calls"
-  if [[ "$CASE" == large-* && -z "$BOUNDED_STATE" ]]; then
-    echo "$step" >>"$HOME/standard-calls"
-  elif [[ -z "$BOUNDED_STATE" ]]; then
-    return 1
-  fi
-  if [[ "$step" == code && -n "$BOUNDED_STATE" ]]; then
+  [[ -n "$BOUNDED_STATE" ]] || return 1
+  if [[ "$step" == code ]]; then
     PYTHONPATH="$SCRIPT_DIR" python3 - "$BOUNDED_STATE" "$SCRATCH" \
       "$HEAD_OID" "$DIFF_FILE" <<'PYTHON'
 import sys
@@ -534,7 +535,8 @@ tools = ReviewTools(Path(repo), None, head, diff=Path(diff))
 run(Path(state), tools, "code", "file_read", path="client.py", start=1, end=2)
 PYTHON
   fi
-  if [[ "$CASE" == pinned || "$CASE" == frozen* || "$CASE" == duplicate-* || "$CASE" == cap ||
+  if [[ "$CASE" == *-patch || "$CASE" == pinned || "$CASE" == frozen* ||
+        "$CASE" == duplicate-* || "$CASE" == cap ||
         ("$CASE" == dry && ("$step" == code* || "$step" == verifier-code)) ]]; then
     cp "$2" "$HOME/prompt-$step"
   fi
@@ -585,6 +587,7 @@ PYTHON
                 else {}
             ),
             **({"PRA_BOUNDED_REVIEW": "selective"} if explicit else {}),
+            **({"PRA_REVIEW_MAX_BYTES": "1"} if case == "large-exhausted" else {}),
         },
         text=True,
         capture_output=True,
@@ -592,23 +595,34 @@ PYTHON
     )
     assert not (tmp_path / "error").exists(), result.stderr
     writes = tmp_path / "writes"
-    if oversized:
+    if large_patch or case in {"large-restricted", "large-guidance"}:
+        assert "standard review:" not in result.stderr
+    if case in {"large-restricted", "large-guidance", "large-exhausted"}:
         reason = {
-            "large-patch": "numbered diff exceeds 16 KiB",
             "large-guidance": "repository conventions exceed the input limit",
             "large-restricted": "secret artifact is not available",
+            "large-exhausted": "byte_limit",
         }[case]
         assert reason in result.stderr
-        if explicit or case == "large-restricted":
-            assert result.returncode == 1, result.stderr
+        assert result.returncode == 1, result.stderr
+        if case != "large-exhausted":
             assert not (tmp_path / "calls").exists()
-            assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
-        else:
-            assert result.returncode == 0, result.stderr
-            assert "standard review:" in result.stderr
-            assert "code" in (tmp_path / "standard-calls").read_text().splitlines()
-            assert writes.read_text().splitlines() == ["status", "check", "review", "edit", "done"]
+        assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
+    if large_patch:
+        assert "Selective verification" in result.stderr
+
+        def report(prefix):
+            data = result.stderr.split(prefix, 1)[1]
+            return json.JSONDecoder().raw_decode(data)[0]
+
+        limits = report("Bounded review ")
+        assert limits["patch_bytes"] > 16 * 1024
+        assert limits["max_calls"] == 8 and limits["max_bytes"] == 16 * 1024
+        usage = report("Review tool usage ")
+        assert usage["calls"] == 1 and 0 < usage["text_bytes"] <= limits["max_bytes"]
+        for role in ("code", "intent", "security", "verifier-code"):
+            assert "last_change = True" in (tmp_path / f"prompt-{role}").read_text()
     if case in {"stale", "moved", "late"}:
         assert result.returncode == 1 and "differs from the requested SHA" in result.stderr, (
             result.stderr
@@ -673,6 +687,9 @@ PYTHON
     }
     if duplicate:
         expected_calls.add("verifier-intent gpt-5.6-luna low")
+    if case == "over-risk-limit-patch":
+        assert "model_risky=oversized" in result.stderr
+        expected_calls -= {"risk-check gemini-4-neon low", "code-2 gpt-5.6-terra low"}
     if case == "cap":
         expected_calls -= {"code-2 gpt-5.6-terra low", "security gpt-5.6-luna low"}
     assert set((tmp_path / "calls").read_text().splitlines()) == expected_calls
