@@ -310,7 +310,7 @@ PRA_BOUNDED_REVIEW=shadow bash daemon/review-pr.sh --dry-run "$PR_URL"
 
 Risk Check receives the diff without source tools. Finders and Verifiers run in empty directories with shell access disabled. They share `PRA_REVIEW_MAX_CALLS` (8) and `PRA_REVIEW_MAX_BYTES` (16,384 UTF-8 bytes) across file reads, path lookup, literal search, patch lookups and caller pages. Retries count against the same limits. The limits cover returned source text. Prompts, model output, cached input and protocol overhead still consume tokens. Compare the tool report with [per-role usage](#checking-usage).
 
-The bounded preflight checks the Codex arguments with an empty prompt and confirms that the CLI reports the shell and subagent features disabled. Standard reviews still require the sandboxed command probe. A bounded run rejects unexpected tool events and fails on incomplete evidence.
+The bounded preflight checks the Codex arguments with an empty prompt and confirms that the CLI reports the shell and subagent features disabled. Standard reviews still require the sandboxed command probe. A bounded run rejects unexpected tool events and stops when required evidence is missing.
 
 For `agy`, skip the Codex preflight command and select `REVIEW_HARNESS=agy` with a supported `REVIEW_MODEL`. A bounded agy run opens an empty workspace and loads only the review MCP server from its private HOME. The operator's MCP configuration is unchanged. Risk Check still has no tools and requires a Gemini model on agy; set `RISK_CHECK_MODEL=agy:<gemini-model>` if your primary model is not Gemini.
 
@@ -320,11 +320,15 @@ Set `PRA_BOUNDED_DIFF=lookup` in a bounded review to compare patch delivery. Bot
 
 The Code Finder and its Verifier can establish a local defect with a valid input and an incorrect result. Claims about product impact require a traced caller. A bounded Intent decision must also quote a claim from the supplied PR text. A changed line alone cannot establish what the author promised.
 
-When matching lines exceed 8 KiB, search returns just the file and line locations. Use `file_read` for the relevant ranges. An incomplete search or a clipped list of locations still fails the run.
+When matching lines exceed 8 KiB, search returns just the file and line locations. Use `file_read` for the relevant ranges. If a search cannot return a complete result, the reviewer receives no fragment and must restrict its claims to evidence already available.
 
 The initial numbered diff is separate from the shared tool budget. The `Bounded review` log shows its size as `patch_bytes`. Inline delivery preserves the numbered patch even above 16 KiB, so large patches can still consume substantial input tokens. Patch size never disables bounded exploration or selective verification. Above 64 KiB, the existing Risk Check size guard routes the change to Security without a model risk assessment.
 
-If applicable head conventions exceed 16 KiB, setup stops before calling a model. A rejected, truncated or over-budget read makes the run incomplete even if a peer succeeds. The review exits with an error before producing a verdict or a successful dry run. On incremental live reviews, a bounded fix check leaves the thread open unless the check completes a HEAD file read without making the tool budget incomplete.
+If applicable head conventions exceed 16 KiB, setup stops before calling a model. Invalid requests, source errors and missing required patch or caller pages still stop the review. A fix check needs a complete HEAD file read before it can close a thread.
+
+Optional file reads, path lookups, searches and supplemental file diffs stop at the shared limits. Code Finders still need the full patch, including any requested geometry omitted from the inline diff. If a result is partial or would exceed the remaining bytes, the tool withholds it. The attempt counts toward the call limit. Other roles can use the remaining capacity. Finders and Verifiers finish with the evidence they have and must omit unsupported claims.
+
+The status comment names roles whose exploration was limited. Verified findings still post. Open threads still block merging, and a failed thread lookup still blocks the check. With no open threads, a limited review concludes neutral. Polling records the reviewed commit so a limit alone does not trigger a retry.
 
 - `shadow` keeps all verification batches. The log compares proposed exclusions with findings the Verifier kept or merged. Agreement alone cannot establish correctness.
 - `selective` applies those exclusions. Only a low-severity Code finding whose entire bold sentence claims the opposite of a uniquely quoted, newly added JavaScript or TypeScript Boolean constant can qualify. The finding must explicitly confirm that the changed line settles the claim. Risky changes, Security and Intent findings, uncertain claims and unmatched quotes retain independent verification. A model call is saved only when a whole batch becomes empty.

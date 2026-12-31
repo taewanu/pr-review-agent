@@ -597,19 +597,26 @@ PYTHON
     writes = tmp_path / "writes"
     if large_patch or case in {"large-restricted", "large-guidance"}:
         assert "standard review:" not in result.stderr
-    if case in {"large-restricted", "large-guidance", "large-exhausted"}:
+    if case in {"large-restricted", "large-guidance"}:
         reason = {
             "large-guidance": "repository conventions exceed the input limit",
             "large-restricted": "secret artifact is not available",
-            "large-exhausted": "byte_limit",
         }[case]
         assert reason in result.stderr
         assert result.returncode == 1, result.stderr
-        if case != "large-exhausted":
-            assert not (tmp_path / "calls").exists()
+        assert not (tmp_path / "calls").exists()
         assert writes.read_text().splitlines() == ["status", "check", "neutral", "edit"]
         return
-    if large_patch:
+    if case == "large-exhausted":
+        assert result.returncode == 0, result.stderr
+        assert "byte_limit" in result.stderr
+        assert "verifier-code" in (tmp_path / "calls").read_text()
+        assert "Limited source exploration" in (tmp_path / "status-body").read_text()
+        assert (
+            "Limited source exploration"
+            in json.loads((tmp_path / "posted.json").read_text())["body"]
+        )
+    elif large_patch:
         assert "Selective verification" in result.stderr
 
         def report(prefix):

@@ -56,7 +56,8 @@ def test_concurrent_roles_share_call_limit(tmp_path):
         )
     state = budget.status(path)
     assert state["calls"] == 3
-    assert state["incomplete"] and state["reason"] == "call_limit"
+    assert not state["incomplete"]
+    assert sum(role.get("limited") == "call_limit" for role in state["roles"].values()) == 5
     assert sum(role["calls"] for role in state["roles"].values()) == 3
     assert sum(result["text"] != "" for result in results) == 3
 
@@ -89,7 +90,9 @@ def test_concurrent_output_never_exceeds_byte_limit(tmp_path):
         )
     assert sum(len(result["text"].encode()) for result in results) == 6
     assert budget.status(path)["text_bytes"] == 6
-    assert budget.status(path)["reason"] == "byte_limit"
+    state = budget.status(path)
+    assert not state["incomplete"]
+    assert sum(role.get("limited") == "byte_limit" for role in state["roles"].values()) == 3
 
 
 def test_retries_and_other_roles_consume_the_same_budget(tmp_path):
@@ -118,16 +121,37 @@ def test_failures_persist_incomplete(tmp_path, response, reason):
     assert budget.status(path)["reason"] == reason
 
 
-def test_tool_truncation_persists_across_later_calls(tmp_path):
+@pytest.mark.parametrize(
+    ("query", "reason"), [("partial", "truncated"), ("too large", "byte_limit")]
+)
+def test_optional_read_withholds_fragments_and_preserves_verifier_capacity(tmp_path, query, reason):
     path = tmp_path / "budget.sqlite"
-    budget.create(path, 2, 100)
-    result = budget.run(path, Tools(), "finder", "file_find", query="partial")
-    assert result["truncated"]
-    assert budget.status(path)["reason"] == "truncated"
-    later = budget.run(path, Tools(), "editor", "file_find", query="other")
-    assert later["text"] == "" and later["incomplete"]
-    assert budget.status(path)["reason"] == "truncated"
-    assert budget.status(path)["calls"] == 1
+    budget.create(path, 2, 7)
+    result = budget.run(path, Tools(), "security", "file_read", query=query)
+    assert result == {"text": "", "limited": True, "reason": reason}
+    later = budget.run(path, Tools(), "verifier-code", "file_read", query="context")
+    assert later["text"] == "context"
+    state = budget.status(path)
+    assert not state["incomplete"] and state["calls"] == 2 and state["text_bytes"] == 7
+    assert state["roles"]["security"]["limited"] == reason
+    assert state["roles"]["security"]["file_reads"] == 0
+
+
+@pytest.mark.parametrize("role", ["security", "intent", "verifier-code"])
+def test_supplemental_file_diff_can_be_unavailable_after_inline_evidence(tmp_path, role):
+    path = tmp_path / "budget.sqlite"
+    budget.create(path, 0, 100)
+    assert budget.run(path, Tools(), role, "file_read_diff")["limited"]
+    assert not budget.status(path)["incomplete"]
+
+
+@pytest.mark.parametrize("tool", ["review_patch", "file_read_diff", "caller_locations"])
+def test_limited_optional_lookup_does_not_mask_missing_required_input(tmp_path, tool):
+    path = tmp_path / "budget.sqlite"
+    budget.create(path, 0, 100)
+    assert budget.run(path, Tools(), "intent", "file_find")["limited"]
+    assert budget.run(path, Tools(), "code", tool)["incomplete"]
+    assert budget.status(path)["reason"] == "call_limit"
 
 
 def test_successful_caller_pages_are_distinct_per_code_role(tmp_path):

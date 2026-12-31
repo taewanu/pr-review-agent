@@ -466,7 +466,7 @@ run_agent() {
 from pathlib import Path
 state = Path(sys.argv[1])
 review_budget.run(state, None, sys.argv[2], "file_read", path="target")' "$BOUNDED_STATE" "$5"
-      cp intent "$4"
+      if [[ "$5" == editor ]]; then cp editor "$4"; else cp intent "$4"; fi
       ;;
     code:council)
       cp "$3" "$SCRATCH/finder-input"
@@ -832,16 +832,22 @@ def test_review_runs_one_finder_if_router_asks_for_two_without_a_council(tmp_pat
 
 @pytest.mark.parametrize("scenario", ["bounded-council", "bounded-risky"])
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_incomplete_tool_use_blocks_review_even_with_successful_processes(
-    tmp_path, scenario, dry_run
-):
+def test_optional_limit_preserves_verification_without_a_clean_verdict(tmp_path, scenario, dry_run):
     result = _run_review(tmp_path, "codex", scenario, dry_run=dry_run)
-    assert result.returncode != 0
-    assert "Bounded review incomplete" in result.stderr and "call_limit" in result.stderr
-    assert not (tmp_path / ".pr-review-findings.json").exists()
-    assert "dryrun_count=" not in result.stdout
-    if not dry_run:
-        assert json.loads((tmp_path / "check.json").read_text())["conclusion"] == "neutral"
+    assert result.returncode == 0, result.stderr
+    assert "call_limit" in result.stderr
+    assert (tmp_path / ".pr-review-findings.json").exists()
+    if dry_run:
+        assert "dryrun_count=0" in result.stdout
+        findings = json.loads((tmp_path / ".pr-review-findings.json").read_text())
+        assert "Limited source exploration" in findings["summary"]
+    else:
+        check = json.loads((tmp_path / "check.json").read_text())
+        assert check["conclusion"] == "neutral"
+        body = (tmp_path / "status.txt").read_text()
+        assert "Limited source exploration" in body
+        assert "**No findings**" not in body
+        assert "pr-review-agent:sha:deadbeef" in body
 
 
 @pytest.mark.parametrize("mode", ["shadow", "selective"])

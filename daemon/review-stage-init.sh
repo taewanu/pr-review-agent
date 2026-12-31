@@ -130,6 +130,7 @@ elif [[ -n "$REPLAY_BASE" || -n "$REPLAY_SNAPSHOT" ]]; then
 fi
 
 BOUNDED_STATE=""
+LIMITED_ROLES=""
 PRA_BOUNDED_REVIEW="$(resolve_tunable PRA_BOUNDED_REVIEW "$SCRIPT_DIR/../.env")"
 if [[ -n "$WORKFLOW_MODE" ]]; then
   if [[ "${PR_REVIEW_FROM_POLL:-0}" == 1 || -n "$LAST_SHA" ||

@@ -48,7 +48,8 @@ def create(path: Path, max_calls: int, max_bytes: int) -> None:
                 role TEXT PRIMARY KEY,
                 calls INTEGER NOT NULL DEFAULT 0,
                 text_bytes INTEGER NOT NULL DEFAULT 0,
-                file_reads INTEGER NOT NULL DEFAULT 0
+                file_reads INTEGER NOT NULL DEFAULT 0,
+                limited TEXT
             );
             CREATE TABLE caller_pages (
                 role TEXT NOT NULL,
@@ -77,8 +78,23 @@ def _mark(connection: sqlite3.Connection, reason: str) -> None:
     )
 
 
-def _clip(text: str, size: int) -> str:
-    return text.encode()[:size].decode("utf-8", "ignore")
+def _limit(connection: sqlite3.Connection, role: str, tool: str, reason: str) -> dict:
+    """Withhold partial evidence and leave the remaining budget available to peers."""
+    optional = tool in {"file_find", "file_read", "code_search"} or (
+        tool == "file_read_diff"
+        and (role in {"intent", "security"} or role.startswith("verifier-"))
+    )
+    if role == "judge-fix" or not optional:
+        _mark(connection, reason)
+        connection.commit()
+        return _failure(reason)
+    connection.execute(
+        """INSERT INTO roles(role, limited) VALUES (?, ?)
+           ON CONFLICT(role) DO UPDATE SET limited = COALESCE(limited, excluded.limited)""",
+        (role, reason),
+    )
+    connection.commit()
+    return {"text": "", "limited": True, "reason": reason}
 
 
 def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) -> dict:
@@ -97,13 +113,9 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
             connection.commit()
             return _failure(row["reason"])
         if row["calls"] >= row["max_calls"]:
-            _mark(connection, "call_limit")
-            connection.commit()
-            return _failure("call_limit")
+            return _limit(connection, role, tool, "call_limit")
         if row["text_bytes"] >= row["max_bytes"]:
-            _mark(connection, "byte_limit")
-            connection.commit()
-            return _failure("byte_limit")
+            return _limit(connection, role, tool, "byte_limit")
         connection.execute("UPDATE state SET calls = calls + 1 WHERE singleton = 1")
         connection.execute(
             """INSERT INTO roles(role, calls) VALUES (?, 1)
@@ -130,20 +142,18 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
         remaining = max(0, row["max_bytes"] - row["text_bytes"])
-        text = _clip(result["text"], remaining)
-        used = len(text.encode())
+        used = len(result["text"].encode())
+        if used > remaining:
+            return _limit(connection, role, tool, "byte_limit")
+        if result.get("truncated") or result.get("incomplete"):
+            return _limit(connection, role, tool, "truncated")
         connection.execute(
             "UPDATE state SET text_bytes = text_bytes + ? WHERE singleton = 1", (used,)
         )
         connection.execute(
             "UPDATE roles SET text_bytes = text_bytes + ? WHERE role = ?", (used, role)
         )
-        clipped = text != result["text"]
-        if clipped:
-            _mark(connection, "byte_limit")
-        elif result.get("truncated") or result.get("incomplete"):
-            _mark(connection, "truncated")
-        elif tool == "file_read":
+        if tool == "file_read":
             connection.execute(
                 "UPDATE roles SET file_reads = file_reads + 1 WHERE role = ?", (role,)
             )
@@ -153,10 +163,6 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
                 (role, result["page"]),
             )
         connection.commit()
-        result = dict(result)
-        result["text"] = text
-        if clipped:
-            result.update(truncated=True, incomplete=True, reason="byte_limit")
         return result
     finally:
         connection.close()
@@ -174,6 +180,7 @@ def status(path: Path) -> dict:
                 "calls": item["calls"],
                 "text_bytes": item["text_bytes"],
                 "file_reads": item["file_reads"],
+                **({"limited": item["limited"]} if item["limited"] else {}),
             }
             for item in connection.execute("SELECT * FROM roles ORDER BY role")
         }

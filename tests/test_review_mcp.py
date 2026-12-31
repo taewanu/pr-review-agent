@@ -157,7 +157,7 @@ def test_real_stdio_exposes_only_bounded_text_tools(review) -> None:
     asyncio.run(run())
 
 
-def test_budget_failure_returns_fixed_incomplete_warning(review) -> None:
+def test_optional_call_limit_requests_a_final_payload(review) -> None:
     repo, patch, head, state = review
     state = state.with_name("exhausted.sqlite")
     review_budget.create(state, max_calls=0, max_bytes=4096)
@@ -169,9 +169,8 @@ def test_budget_failure_returns_fixed_incomplete_warning(review) -> None:
         ):
             await session.initialize()
             result = await session.call_tool("file_read", {"path": "sample.txt"})
-            assert result.content[0].text == (
-                "Review incomplete: the shared call budget is exhausted.\n"
-            )
+            assert "Finish the required JSON" in result.content[0].text
+            assert not review_budget.status(state)["incomplete"]
             assert str(repo) not in result.content[0].text
 
     asyncio.run(run())
@@ -267,7 +266,7 @@ def test_real_stdio_pages_caller_locations_through_the_shared_budget(review) -> 
     asyncio.run(run())
 
 
-def test_byte_limit_warning_starts_on_its_own_line(review):
+def test_byte_limit_omits_partial_source_from_the_tool_response(review):
     repo, patch, head, state = review
     state = state.with_name("clipped.sqlite")
     review_budget.create(state, max_calls=1, max_bytes=4)
@@ -279,7 +278,9 @@ def test_byte_limit_warning_starts_on_its_own_line(review):
         ):
             await session.initialize()
             result = await session.call_tool("file_read", {"path": "sample.txt"})
-            assert result.content[0].text.startswith("1: o\nReview incomplete")
+            assert result.content[0].text.startswith("Optional lookup unavailable.")
+            assert "1: o" not in result.content[0].text
+            assert review_budget.status(state)["text_bytes"] == 0
 
     asyncio.run(run())
 
