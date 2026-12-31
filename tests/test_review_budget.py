@@ -239,6 +239,30 @@ def test_concurrent_reads_protect_each_finder_patch_and_caller_page(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("limit", ["calls", "bytes"])
+@pytest.mark.parametrize("diff_first", [True, False])
+def test_required_file_diff_precedes_a_possible_verifier(tmp_path, limit, diff_first):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n[]\n")
+    tools = PagedTools(["[]", "[]"])
+    size = sum(len(budget.page_text(tools.pages, n).encode()) for n in (1, 2))
+    capacity = 3 * size if limit == "calls" else 2 * size + 1
+    budget.create(path, 4 if limit == "calls" else 8, capacity)
+    budget.require_callers(path, ["code"], budget.status(path), plan=True)
+    assert budget.run(path, tools, "intent", "file_read")["limited"]
+    if not diff_first:
+        for n in (1, 2):
+            assert budget.run(path, tools, "code", "caller_locations", page=n)["page"] == n
+    diff = budget.run(path, tools, "code", "file_read_diff", query="x" * size)
+    assert diff["text"] == "x" * size
+    if diff_first:
+        for n in (1, 2):
+            assert budget.run(path, tools, "code", "caller_locations", page=n)["page"] == n
+    state = budget.require_callers(path, ["code"], budget.status(path))
+    assert not state["incomplete"] and state["text_bytes"] == 2 * size
+    assert state["calls"] == (3 if limit == "calls" else 4)
+
+
 def test_inflight_page_keeps_its_bytes_until_delivery(tmp_path):
     path = tmp_path / "budget.sqlite"
     path.with_suffix(".callers").write_text("[]\n")

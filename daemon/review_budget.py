@@ -111,6 +111,33 @@ def _limit(
     return {"text": "", "limited": True, "reason": reason}
 
 
+def _available(
+    connection: sqlite3.Connection, role: str, tool: str, *, calls: int, size: int
+) -> tuple[int, int]:
+    """A required file diff can displace a possible verifier, never a Finder's required pages."""
+    remaining_calls, remaining_bytes = connection.execute(
+        """SELECT max_calls - calls, max_bytes - text_bytes FROM state WHERE singleton = 1"""
+    ).fetchone()
+    reserved_calls, reserved_bytes = connection.execute(
+        """SELECT count(*) FILTER (WHERE started = 0), coalesce(sum(size), 0)
+           FROM reserved_reads"""
+    ).fetchone()
+    free_calls = remaining_calls - reserved_calls
+    free_bytes = remaining_bytes - reserved_bytes
+    if (
+        tool == "file_read_diff"
+        and caller_role(role)
+        and role != "verifier-code"
+        and (free_calls < calls or free_bytes < size)
+    ):
+        released = connection.execute(
+            "DELETE FROM reserved_reads WHERE role = 'verifier-code' AND started = 0 RETURNING size"
+        ).fetchall()
+        free_calls += len(released)
+        free_bytes += sum(row["size"] for row in released)
+    return free_calls, free_bytes
+
+
 def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) -> dict:
     """Run one operation while atomically accounting for shared limits."""
     connection = _connect(path)
@@ -141,13 +168,10 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
                 "UPDATE reserved_reads SET started = 1 WHERE rowid = ?", (slot["rowid"],)
             )
         else:
-            calls, size = connection.execute(
-                """SELECT count(*) FILTER (WHERE started = 0), coalesce(sum(size), 0)
-                   FROM reserved_reads"""
-            ).fetchone()
-            if row["calls"] + calls >= row["max_calls"]:
+            calls, size = _available(connection, role, tool, calls=1, size=1)
+            if calls < 1:
                 return _limit(connection, role, tool, "call_limit", repeat=repeat)
-            if row["text_bytes"] + size >= row["max_bytes"]:
+            if size < 1:
                 return _limit(connection, role, tool, "byte_limit", repeat=repeat)
         connection.execute("UPDATE state SET calls = calls + 1 WHERE singleton = 1")
         connection.execute(
@@ -178,11 +202,8 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
             connection.execute(
                 "UPDATE reserved_reads SET size = 0 WHERE rowid = ?", (slot["rowid"],)
             )
-        remaining = connection.execute(
-            """SELECT max_bytes - text_bytes - (SELECT coalesce(sum(size), 0) FROM reserved_reads)
-               FROM state WHERE singleton = 1"""
-        ).fetchone()[0]
         used = len(result["text"].encode())
+        _, remaining = _available(connection, role, tool, calls=0, size=used)
         if used > remaining:
             return _limit(connection, role, tool, "byte_limit", repeat=repeat)
         if result.get("truncated") or result.get("incomplete"):
