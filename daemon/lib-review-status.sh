@@ -67,6 +67,10 @@ status_scope_link() {
 
 render_status_headline() {
   local slug="$1" state="$2" sha_link="$3" head_sha="${4:-}" idx=0
+  if [[ "$state" == limited ]]; then
+    printf '⚠️ Reviewed %s with limited source exploration' "$sha_link"
+    return 0
+  fi
   if [[ "$state" == "threads_unavailable" ]]; then
     printf '⚠️ Reviewed %s, but could not verify open review threads' "$sha_link"
     return 0
@@ -223,6 +227,7 @@ try_complete_check_run() {
 conclude_review_check() {
   local title
   case "$4" in
+    limited) title="Reviewed with limited source exploration" ;;
     pass) title="No findings open on this commit" ;;
     block) title="Findings open on this commit" ;;
     threads_unavailable) title="Could not verify open review threads" ;;
@@ -240,7 +245,9 @@ count_open_findings() {
 
 # Authors can't unblock a finding without a thread; severity does not gate merging.
 review_state_for_open_threads() {
-  if [[ "${1:-}" == "0" ]]; then
+  if [[ "${1:-}" == "0" && -n "${2:-}" ]]; then
+    printf 'limited'
+  elif [[ "${1:-}" == "0" ]]; then
     printf 'pass'
   elif [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]; then
     printf 'block'
@@ -298,7 +305,11 @@ _refresh_review_verdict() {
     rm -f "$threads_file"
     return 1
   fi
-  state="$(review_state_for_open_threads "$open_findings")"
+  local limited=""
+  if grep -Fxq '<!-- pr-review-agent:limited -->' <<<"${old_body//$'\r'/}"; then
+    limited=1
+  fi
+  state="$(review_state_for_open_threads "$open_findings" "$limited")"
   body_file="$(mktemp -t pr-review-verdict.XXXXXX)"
   printf '%s' "$old_body" >"$body_file"
   new_body="$(python3 "$(dirname "${BASH_SOURCE[0]}")/findings_index.py" \

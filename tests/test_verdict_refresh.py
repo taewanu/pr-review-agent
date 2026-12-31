@@ -337,6 +337,19 @@ def test_resolving_the_last_open_thread_turns_both_surfaces_to_pass(tmp_path):
     assert f"check-runs/{RUN_ID}" in fx.calls()
 
 
+@pytest.mark.parametrize(("resolved", "conclusion"), [(True, "neutral"), (False, "failure")])
+def test_refresh_preserves_limits_and_blocks_open_threads(tmp_path, resolved, conclusion):
+    body = _status_body([_thread(1, False)], REVIEWED, tmp_path)
+    body = body.replace("_Scope:", "<!-- pr-review-agent:limited -->\n\n_Scope:")
+    fx = _fixture(
+        tmp_path, at_review=[], now=[_thread(1, resolved)], shown_conclusion="success", body=body
+    )
+    assert _refresh(fx).returncode == 0
+    assert fx.check_patch()["conclusion"] == conclusion
+    if resolved:
+        assert "limited" in fx.comment_patch().splitlines()[0]
+
+
 def test_the_refresh_keeps_what_describes_the_review_itself(tmp_path):
     # Scope, the per-push delta, the outside-the-diff pointer, the trail, and the
     # sentinel record the review, not the threads, so a refresh must not lose them.

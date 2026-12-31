@@ -790,6 +790,10 @@ check_review_budget() {
     exit 1
   fi
   log_info "Review tool usage $report"
+  LIMITED_ROLES="$(jq -r '[.roles | to_entries[] | select(.value.limited) | .key] | sort | join(", ")' <<<"$report")"
+  if [[ -n "$LIMITED_ROLES" ]]; then
+    log_info "Limited source exploration for $LIMITED_ROLES"
+  fi
 }
 
 diff_fits_prompt() {
@@ -869,7 +873,7 @@ context_fits_prompt() {
 
 print_context_hint() {
   if [[ -n "${BOUNDED_STATE:-}" ]]; then
-    printf '\nUse only the supplied tools. All roles share a small budget. Avoid duplicate lookups and fetching code already shown. If a tool reports incomplete, stop and report the gap.\n'
+    printf '\nUse only the supplied tools. All roles share a small budget. Start with the supplied evidence. Read only short ranges needed to decide a specific claim. If an optional lookup is unavailable, finish the required JSON using complete evidence only. Drop unsupported claims.\n'
   elif [[ -n "${CONTEXT_HINT:-}" ]] && context_map_enabled; then
     printf '\n%s\n' "$CONTEXT_HINT"
   fi

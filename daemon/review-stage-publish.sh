@@ -23,6 +23,14 @@ else
 fi
 
 review_url=""
+coverage_note=""
+if [[ -n "${LIMITED_ROLES:-}" ]]; then
+  coverage_note="Limited source exploration for $LIMITED_ROLES. Some optional lookups could not be completed."
+  if [[ $DRY_RUN -eq 1 ]]; then
+    jq --arg note "$coverage_note" '.summary += ("\n\n" + $note)' "$FINDINGS_FILE" >"$CODE_DIR/limited.json"
+    mv "$CODE_DIR/limited.json" "$FINDINGS_FILE"
+  fi
+fi
 if [[ "${WORKFLOW_MODE:-}" == test && -n "${BOUNDED_STATE:-}" ]]; then
   python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" >"$SCRATCH/.pr-review-budget.json"
 fi
@@ -33,13 +41,19 @@ if [[ "$new_findings_total" -gt 0 || -n "${WORKFLOW_MODE:-}" ]]; then
   fi
 fi
 if [[ "$new_findings_total" -gt 0 ]]; then
+  post_summary="$SUMMARY_FILE"
+  if [[ -n "$coverage_note" ]]; then
+    post_summary="$CODE_DIR/post-summary.txt"
+    cat "$SUMMARY_FILE" >"$post_summary"
+    printf '\n%s\n' "$coverage_note" >>"$post_summary"
+  fi
   post_args=(
     --owner "$BASE_OWNER"
     --repo "$BASE_REPO"
     --number "$PR_NUMBER"
     --head-sha "$HEAD_OID"
     --head-repo-url "$HEAD_REPO_URL"
-    --summary-file "$SUMMARY_FILE"
+    --summary-file "$post_summary"
     --payload-file "$PAYLOAD_FILE"
     --anchored "$ANCHORED_FILE"
     --file-level "$FILE_LEVEL_FILE"
@@ -125,7 +139,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   index_block=""
   if fetch_open_review_threads "$BASE_OWNER" "$BASE_REPO" "$PR_NUMBER" >"$index_threads_file" &&
     open_findings="$(count_open_findings "$index_threads_file" "$PRA_BOT_LOGIN_GQL")"; then
-    review_state="$(review_state_for_open_threads "$open_findings")"
+    review_state="$(review_state_for_open_threads "$open_findings" "${LIMITED_ROLES:-}")"
     index_block="$(python3 "$SCRIPT_DIR/findings_index.py" \
       --threads "$index_threads_file" --operator "$PRA_BOT_LOGIN_GQL" \
       --advisory "$advisory_count" --review-url "$review_url" \
@@ -134,6 +148,12 @@ if [[ $DRY_RUN -eq 0 ]]; then
   else
     log_info "could not verify open review threads (non-fatal)"
     review_state=threads_unavailable
+  fi
+  if [[ -n "$coverage_note" ]]; then
+    if [[ "$index_block" == '**No findings**'* ]]; then
+      index_block="${index_block#'**No findings**'}"
+    fi
+    index_block="> $coverage_note"$'\n<!-- pr-review-agent:limited -->\n\n'"$index_block"
   fi
   status_trail_block="$(printf '%s' "$STATUS_TRAIL_PRIOR" |
     python3 "$SCRIPT_DIR/status_trail.py" \

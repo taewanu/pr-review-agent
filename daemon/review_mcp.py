@@ -39,6 +39,11 @@ def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) ->
         result = review_budget.run(state, tools, role, tool, **args)
         if not isinstance(result, dict) or not isinstance(result.get("text"), str):
             raise RuntimeError("review budget returned an invalid result")
+        if result.get("limited"):
+            return (
+                "Optional lookup unavailable. Stop optional tool calls. Finish the required JSON "
+                "using only complete evidence. Omit or drop claims you cannot verify.\n"
+            )
         if result.get("incomplete") or result.get("truncated"):
             warning = INCOMPLETE_WARNINGS.get(
                 result.get("reason"), "Review incomplete: the bounded result is partial."
@@ -51,7 +56,7 @@ def build_server(state: Path, tools: ReviewTools, role: str, patch_mode: str) ->
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)
     def file_read(path: str, start: int = 1, end: int | None = None) -> str:
-        """Read a short line range at HEAD. Set start and end. Truncation fails the review."""
+        """Read a short line range at HEAD. Set start and end. Partial results are withheld."""
         return call("file_read", path=path, start=start, end=end)
 
     @server.tool(annotations=ANNOTATIONS, structured_output=False)
