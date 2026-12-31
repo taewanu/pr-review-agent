@@ -239,6 +239,14 @@ def test_real_stdio_pages_caller_locations_through_the_shared_budget(review) -> 
             ):
                 await session.initialize()
                 assert "caller_locations" in {t.name for t in (await session.list_tools()).tools}
+                if role == "code":
+                    for _ in range(4):
+                        read = await session.call_tool("file_read", {"path": "sample.txt"})
+                        assert "changed" in read.content[0].text
+                    blocked = await session.call_tool("file_read", {"path": "sample.txt"})
+                    assert blocked.content[0].text.startswith("Optional lookup unavailable.")
+                    report = review_budget.status(state)
+                    assert report["calls"] == 4 and not report["incomplete"]
                 delivered = []
                 for page in (1, 2):
                     result = await session.call_tool("caller_locations", {"page": page})

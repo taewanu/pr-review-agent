@@ -3,6 +3,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -157,7 +158,7 @@ def test_limited_optional_lookup_does_not_mask_missing_required_input(tmp_path, 
 def test_successful_caller_pages_are_distinct_per_code_role(tmp_path):
     path = tmp_path / "budget.sqlite"
     path.with_suffix(".callers").write_text("[]\n[]\n", encoding="ascii")
-    budget.create(path, 6, 1000)
+    budget.create(path, 8, 1000)
     assert not budget.require_callers(path, ["code", "code-2"], budget.status(path), plan=True)[
         "incomplete"
     ]
@@ -169,6 +170,126 @@ def test_successful_caller_pages_are_distinct_per_code_role(tmp_path):
     report = budget.require_callers(path, ["code", "code-2"], budget.status(path))
     assert report["missing_callers"] == 2
     assert report["reason"] == "unread_callers"
+
+
+class PagedTools(Tools):
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+
+    def run(self, name, **args):
+        if name == "caller_locations":
+            page = args.get("page", 1)
+            return {"page": page, "text": budget.page_text(self.pages, page)}
+        return super().run(name, **args)
+
+
+@pytest.mark.parametrize("limit", ["calls", "bytes"])
+def test_finders_leave_enough_capacity_for_required_verifier_pages(tmp_path, limit):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n")
+    tools = PagedTools(["[]"])
+    size = len(budget.page_text(tools.pages, 1).encode())
+    budget.create(path, 8, 16384 if limit == "calls" else 2 * size + 3)
+    assert not budget.require_callers(path, ["code"], budget.status(path), plan=True)["incomplete"]
+    assert budget.run(path, tools, "code", "caller_locations")["page"] == 1
+    for _ in range(6 if limit == "calls" else 1):
+        assert budget.run(path, tools, "security", "file_read", query="abc")["text"] == "abc"
+    assert budget.run(path, tools, "security", "file_read")["limited"]
+    assert not budget.require_callers(path, ["code"], budget.status(path))["incomplete"]
+    verifier = ["verifier-code"]
+    assert not budget.require_callers(path, verifier, budget.status(path), plan=True)["incomplete"]
+    assert budget.run(path, tools, "verifier-intent", "file_read")["limited"]
+    assert budget.run(path, tools, "verifier-code", "caller_locations")["page"] == 1
+    state = budget.require_callers(path, verifier, budget.status(path))
+    assert not state["incomplete"]
+    assert state["calls"] == (8 if limit == "calls" else 3)
+    assert state["text_bytes"] == 2 * size + (18 if limit == "calls" else 3)
+
+
+def test_concurrent_reads_protect_each_finder_patch_and_caller_page(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n[1]\n")
+    tools = PagedTools(["[]", "[1]"])
+    patch = tmp_path / "diff"
+    patch.write_text("Δ")
+    roles = ["code", "code-2"]
+    size = sum(len(budget.page_text(tools.pages, n).encode()) for n in (1, 2))
+    budget.create(path, 9, 3 * size + 2 * patch.stat().st_size + 3)
+    report = budget.require_callers(path, roles, budget.status(path), plan=True, numbered=patch)
+    assert not report["incomplete"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        reads = [
+            pool.submit(budget.run, path, tools, "intent", "file_read", query="abc")
+            for _ in range(6)
+        ]
+        pages = [
+            pool.submit(budget.run, path, tools, role, "caller_locations", page=n)
+            for role in roles
+            for n in (2, 1)
+        ]
+        patches = [
+            pool.submit(budget.run, path, tools, role, "review_patch", query="Δ") for role in roles
+        ]
+    assert sum(bool(r.result()["text"]) for r in reads) == 1
+    assert all(r.result()["text"] for r in pages + patches)
+    assert not budget.require_callers(path, roles, budget.status(path))["incomplete"]
+    assert not budget.require_callers(path, ["verifier-code"], budget.status(path), plan=True)[
+        "incomplete"
+    ]
+
+
+def test_inflight_page_keeps_its_bytes_until_delivery(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n")
+    started = threading.Event()
+    finish = threading.Event()
+
+    class SlowPage(PagedTools):
+        def run(self, name, **args):
+            started.set()
+            assert finish.wait(5)
+            return super().run(name, **args)
+
+    tools = SlowPage(["[]"])
+    size = len(budget.page_text(tools.pages, 1).encode())
+    budget.create(path, 8, size + 1)
+    roles = ["verifier-code"]
+    budget.require_callers(path, roles, budget.status(path), plan=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        page = pool.submit(budget.run, path, tools, "verifier-code", "caller_locations")
+        try:
+            assert started.wait(5)
+            other = budget.run(path, Tools(), "verifier-intent", "file_read", query="Δ")
+            assert other["limited"] and other["reason"] == "byte_limit"
+        finally:
+            finish.set()
+        assert page.result()["page"] == 1
+    assert budget.status(path)["text_bytes"] == size
+
+
+def test_repeated_page_cannot_take_the_next_pages_slot(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n[]\n")
+    budget.create(path, 4, 1024)
+    tools = PagedTools(["[]", "[]"])
+    budget.require_callers(path, ["code"], budget.status(path), plan=True)
+    assert budget.run(path, tools, "code", "caller_locations")["page"] == 1
+    assert budget.run(path, tools, "code", "caller_locations", page=1)["limited"]
+    assert budget.run(path, tools, "code", "caller_locations", page=2)["page"] == 2
+    state = budget.require_callers(path, ["code"], budget.status(path))
+    assert state["calls"] == 2 and not state["incomplete"]
+
+
+def test_release_unused_verifier_capacity_after_finders(tmp_path):
+    path = tmp_path / "budget.sqlite"
+    path.with_suffix(".callers").write_text("[]\n")
+    budget.create(path, 2, 1024)
+    tools = PagedTools(["[]"])
+    budget.require_callers(path, ["code"], budget.status(path), plan=True)
+    budget.run(path, tools, "code", "caller_locations")
+    assert not budget.require_callers(path, ["code"], budget.status(path))["incomplete"]
+    assert budget.run(path, tools, "verifier-intent", "file_read")["text"] == "ok"
 
 
 def test_caller_check_requires_sidecar_and_preserves_failure(tmp_path):

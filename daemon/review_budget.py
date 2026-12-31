@@ -51,6 +51,14 @@ def create(path: Path, max_calls: int, max_bytes: int) -> None:
                 file_reads INTEGER NOT NULL DEFAULT 0,
                 limited TEXT
             );
+            CREATE TABLE reserved_reads (
+                role TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                started INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (role, tool, page)
+            );
             CREATE TABLE caller_pages (
                 role TEXT NOT NULL,
                 page INTEGER NOT NULL,
@@ -78,11 +86,17 @@ def _mark(connection: sqlite3.Connection, reason: str) -> None:
     )
 
 
-def _limit(connection: sqlite3.Connection, role: str, tool: str, reason: str) -> dict:
+def _limit(
+    connection: sqlite3.Connection, role: str, tool: str, reason: str, *, repeat: bool
+) -> dict:
     """Withhold partial evidence and leave the remaining budget available to peers."""
-    optional = tool in {"file_find", "file_read", "code_search"} or (
-        tool == "file_read_diff"
-        and (role in {"intent", "security"} or role.startswith("verifier-"))
+    optional = (
+        repeat
+        or tool in {"file_find", "file_read", "code_search"}
+        or (
+            tool == "file_read_diff"
+            and (role in {"intent", "security"} or role.startswith("verifier-"))
+        )
     )
     if role == "judge-fix" or not optional:
         _mark(connection, reason)
@@ -112,10 +126,29 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
         if row["incomplete"]:
             connection.commit()
             return _failure(row["reason"])
-        if row["calls"] >= row["max_calls"]:
-            return _limit(connection, role, tool, "call_limit")
-        if row["text_bytes"] >= row["max_bytes"]:
-            return _limit(connection, role, tool, "byte_limit")
+        slot = None
+        if tool in {"caller_locations", "review_patch"}:
+            page = args.get("page", 1) if tool == "caller_locations" else 0
+            if type(page) is int and 0 <= page <= 2**63 - 1:
+                slot = connection.execute(
+                    """SELECT rowid, started FROM reserved_reads
+                       WHERE role = ? AND tool = ? AND page = ?""",
+                    (role, tool, page),
+                ).fetchone()
+        repeat = slot is not None and bool(slot["started"])
+        if slot is not None and not repeat:
+            connection.execute(
+                "UPDATE reserved_reads SET started = 1 WHERE rowid = ?", (slot["rowid"],)
+            )
+        else:
+            calls, size = connection.execute(
+                """SELECT count(*) FILTER (WHERE started = 0), coalesce(sum(size), 0)
+                   FROM reserved_reads"""
+            ).fetchone()
+            if row["calls"] + calls >= row["max_calls"]:
+                return _limit(connection, role, tool, "call_limit", repeat=repeat)
+            if row["text_bytes"] + size >= row["max_bytes"]:
+                return _limit(connection, role, tool, "byte_limit", repeat=repeat)
         connection.execute("UPDATE state SET calls = calls + 1 WHERE singleton = 1")
         connection.execute(
             """INSERT INTO roles(role, calls) VALUES (?, 1)
@@ -140,13 +173,20 @@ def run(path: Path, tools: ReviewTools, role: str, tool: str, /, **args: Any) ->
             return _failure("source_unavailable")
 
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
-        remaining = max(0, row["max_bytes"] - row["text_bytes"])
+        # Keep the byte reservation until the response is ready, including during concurrent reads.
+        if slot is not None and not repeat:
+            connection.execute(
+                "UPDATE reserved_reads SET size = 0 WHERE rowid = ?", (slot["rowid"],)
+            )
+        remaining = connection.execute(
+            """SELECT max_bytes - text_bytes - (SELECT coalesce(sum(size), 0) FROM reserved_reads)
+               FROM state WHERE singleton = 1"""
+        ).fetchone()[0]
         used = len(result["text"].encode())
         if used > remaining:
-            return _limit(connection, role, tool, "byte_limit")
+            return _limit(connection, role, tool, "byte_limit", repeat=repeat)
         if result.get("truncated") or result.get("incomplete"):
-            return _limit(connection, role, tool, "truncated")
+            return _limit(connection, role, tool, "truncated", repeat=repeat)
         connection.execute(
             "UPDATE state SET text_bytes = text_bytes + ? WHERE singleton = 1", (used,)
         )
@@ -200,29 +240,57 @@ def require_callers(
 ) -> dict:
     if not roles or report["incomplete"]:
         return report
+    roles = list(dict.fromkeys(roles))
     pages = read_pages(path.with_suffix(".callers"))
     connection = _connect(path)
     try:
+        connection.execute("BEGIN IMMEDIATE")
         if plan:
-            limits = connection.execute("SELECT * FROM state WHERE singleton = 1").fetchone()
-            size = sum(len(page_text(pages, n)) for n in range(1, len(pages) + 1))
-            patch_reads = sum(role != "verifier-code" for role in roles) if numbered else 0
-            calls = len(roles) * len(pages) + patch_reads
-            required_bytes = len(roles) * size + (
-                patch_reads * numbered.stat().st_size if numbered else 0
-            )
-            if (
-                calls > limits["max_calls"] - limits["calls"]
-                or required_bytes > limits["max_bytes"] - limits["text_bytes"]
-            ):
+            calls, size = connection.execute(
+                "SELECT max_calls - calls, max_bytes - text_bytes FROM state WHERE singleton = 1"
+            ).fetchone()
+            page_sizes = [len(page_text(pages, n).encode()) for n in range(1, len(pages) + 1)]
+            required = [
+                (role, "caller_locations", n, length)
+                for role in roles
+                for n, length in enumerate(page_sizes, 1)
+            ]
+            if numbered:
+                patch_bytes = numbered.stat().st_size
+                required.extend(
+                    (role, "review_patch", 0, patch_bytes)
+                    for role in roles
+                    if role != "verifier-code"
+                )
+            required_bytes = sum(read[3] for read in required)
+            if len(required) > calls or required_bytes > size:
                 return dict(report, incomplete=True, reason="caller_pages_exceed_budget")
+            # Protect a full set for the Code Verifier if the remaining budget allows it.
+            if (
+                "verifier-code" not in roles
+                and len(required) + len(pages) <= calls
+                and required_bytes + sum(page_sizes) <= size
+            ):
+                required.extend(
+                    ("verifier-code", "caller_locations", n, length)
+                    for n, length in enumerate(page_sizes, 1)
+                )
+            connection.execute("DELETE FROM reserved_reads")
+            connection.executemany(
+                "INSERT INTO reserved_reads(role, tool, page, size) VALUES (?, ?, ?, ?)", required
+            )
+            connection.commit()
             return report
         missing = 0
-        for role in dict.fromkeys(roles):
+        for role in roles:
             read = connection.execute(
                 "SELECT COUNT(*) FROM caller_pages WHERE role = ?", (role,)
             ).fetchone()[0]
             missing += len(pages) - read
+        if not missing:
+            # The next stage plans its actual batches before starting any tools.
+            connection.execute("DELETE FROM reserved_reads")
+            connection.commit()
     finally:
         connection.close()
     if missing:
