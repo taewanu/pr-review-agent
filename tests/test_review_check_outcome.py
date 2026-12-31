@@ -276,6 +276,15 @@ def _run_review(
                 }
             )
         )
+    if scenario == "bounded-risky":
+        (tmp_path / "editor").write_text(
+            _fenced(
+                {
+                    "summary": "The flag defaults to false.",
+                    "decisions": [{"index": 0, "action": "drop"}],
+                }
+            )
+        )
     if scenario.startswith("bounded"):
         diff = (
             "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n"
@@ -845,7 +854,9 @@ def test_optional_limit_preserves_verification_without_a_clean_verdict(tmp_path,
         check = json.loads((tmp_path / "check.json").read_text())
         assert check["conclusion"] == "neutral"
         body = (tmp_path / "status.txt").read_text()
-        assert "Limited source exploration" in body
+        assert body.count("Limited source exploration") == 1
+        if scenario == "bounded-risky":
+            assert "> The flag defaults to false." in body
         assert "**No findings**" not in body
         assert "pr-review-agent:sha:deadbeef" in body
 

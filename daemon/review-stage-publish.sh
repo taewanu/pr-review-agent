@@ -30,7 +30,6 @@ if [[ -n "${LIMITED_ROLES:-}" ]]; then
     jq --arg note "$coverage_note" '.summary += ("\n\n" + $note)' "$FINDINGS_FILE" >"$CODE_DIR/limited.json"
     mv "$CODE_DIR/limited.json" "$FINDINGS_FILE"
   fi
-  printf '\n%s\n' "$coverage_note" >>"$SUMMARY_FILE"
 fi
 if [[ "${WORKFLOW_MODE:-}" == test && -n "${BOUNDED_STATE:-}" ]]; then
   python3 "$SCRIPT_DIR/review_budget.py" "$BOUNDED_STATE" >"$SCRATCH/.pr-review-budget.json"
@@ -42,13 +41,19 @@ if [[ "$new_findings_total" -gt 0 || -n "${WORKFLOW_MODE:-}" ]]; then
   fi
 fi
 if [[ "$new_findings_total" -gt 0 ]]; then
+  post_summary="$SUMMARY_FILE"
+  if [[ -n "$coverage_note" ]]; then
+    post_summary="$CODE_DIR/post-summary.txt"
+    cat "$SUMMARY_FILE" >"$post_summary"
+    printf '\n%s\n' "$coverage_note" >>"$post_summary"
+  fi
   post_args=(
     --owner "$BASE_OWNER"
     --repo "$BASE_REPO"
     --number "$PR_NUMBER"
     --head-sha "$HEAD_OID"
     --head-repo-url "$HEAD_REPO_URL"
-    --summary-file "$SUMMARY_FILE"
+    --summary-file "$post_summary"
     --payload-file "$PAYLOAD_FILE"
     --anchored "$ANCHORED_FILE"
     --file-level "$FILE_LEVEL_FILE"
@@ -146,7 +151,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   fi
   if [[ -n "$coverage_note" ]]; then
     if [[ "$index_block" == '**No findings**'* ]]; then
-      index_block=""
+      index_block="${index_block#'**No findings**'}"
     fi
     index_block="> $coverage_note"$'\n<!-- pr-review-agent:limited -->\n\n'"$index_block"
   fi
