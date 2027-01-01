@@ -141,6 +141,37 @@ resolve_review_fallbacks() {
   printf '%s\n' "$targets"
 }
 
+workflow_codex_catalog() {
+  run_with_timeout 20 bash "$SCRIPT_DIR/../bin/setup-model.sh" --list-models --harness codex
+}
+
+select_workflow_models() {
+  local catalog model levels luna="" terra=""
+  if ! catalog="$(workflow_codex_catalog)"; then
+    log_err "Cannot check Codex models. Run bash bin/setup-model.sh --list-models --harness codex."
+    return 1
+  fi
+  while IFS=$'\t' read -r model levels; do
+    [[ ",$levels," == *,low,* && "$model" =~ ^gpt-[0-9]+([.][0-9]+)*-(luna|terra)$ ]] || continue
+    case "$model" in
+      gpt-5.6-luna) luna="$model" ;;
+      *-luna) luna="${luna:-$model}" ;;
+      *-terra) terra="${terra:-$model}" ;;
+    esac
+  done <<<"$catalog"
+  if [[ -z "$luna" ]]; then
+    log_err "Workflow requires a Codex Luna model with low effort. Check the account or run with your configured models without a workflow flag."
+    return 1
+  fi
+  REVIEW_MODEL="$luna"
+  CODE_FINDER_COUNCIL_MODELS="codex:$luna"
+  if [[ -n "$terra" ]]; then
+    CODE_FINDER_COUNCIL_MODELS+=",codex:$terra"
+  else
+    log_info "No Codex Terra model supports low effort on this account. Using one Code Finder."
+  fi
+}
+
 resolve_code_finder_council() {
   local count="$2" harness="$3" model="$4" configured parsed
   configured="$(resolve_tunable CODE_FINDER_COUNCIL_MODELS "$1")"

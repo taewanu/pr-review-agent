@@ -283,9 +283,12 @@ for role_i in "${!LENS_LABELS[@]}"; do
     code_member_count="$member"
     phase=code
     member_raw="$role_raw"
+    member_index="$role_i"
     if ((member > 1)); then
       phase="code-$member"
       member_raw="${role_raw%/*}/.pr-review-raw-$phase.txt"
+      member_index="$role_count"
+      role_count=$((role_count + 1))
       LENS_RAW_FILES+=("$member_raw")
     fi
     if [[ "$member_harness" != "$REVIEW_HARNESS" ]]; then
@@ -293,13 +296,12 @@ for role_i in "${!LENS_LABELS[@]}"; do
     fi
     [[ "$member_harness" == claude ]] || merge_harness="$member_harness"
     if ((${CALLER_PAGE_COUNT:-0} > 0)); then
-      caller_checks+=(--require-callers "$phase")
+      caller_checks[member_index]="--require-callers=$phase"
     fi
     log_info "Code Finder ($phase): $member_harness:$member_model"
     role_args+=("$phase" "$role_prompt" "$member_raw" review-agent-code "$member_harness" "$member_model")
   done <<<"$code_council"
 done
-role_count="${#LENS_RAW_FILES[@]}"
 if [[ -n "${BOUNDED_STATE:-}" && "$CALLER_PAGE_COUNT" -gt 0 ]]; then
   if [[ "${BOUNDED_CODE_DIFF:-inline}" == lookup ]]; then
     check_review_budget --plan-callers --numbered "$NUMBERED_FILE" "${caller_checks[@]}"
@@ -312,6 +314,13 @@ review_rc=0
 stage_timer_start find
 PRA_ROLE_WORKDIR="$SCRATCH" run_role_agents "$REVIEW_AGENT_TIMEOUT" "${role_args[@]}" || review_rc=$?
 stage_timer_end find
+for rejected in ${REJECTED_CODE_RAWS[@]+"${REJECTED_CODE_RAWS[@]}"}; do
+  for role_i in "${!LENS_RAW_FILES[@]}"; do
+    if [[ "${LENS_RAW_FILES[$role_i]}" == "$rejected" ]]; then
+      unset 'LENS_RAW_FILES[role_i]' 'caller_checks[role_i]'
+    fi
+  done
+done
 if ((review_rc != 0)); then
   stop_on_review_account_failure "${LENS_RAW_FILES[@]}"
   stop_on_review_quota_failure "${LENS_RAW_FILES[@]}"
@@ -331,9 +340,7 @@ if [[ -n "$INTENT_DIR" ]]; then
     [[ ! -f "$artifact" ]] || mv "$artifact" "$SCRATCH/"
   done
 fi
-role_i=0
-while [[ "$role_i" -lt "$role_count" ]]; do
+for role_raw in "${LENS_RAW_FILES[@]}"; do
   # A failed agent may leave no payload; the merge tolerates an empty file, not a missing path.
-  [[ -e "${LENS_RAW_FILES[$role_i]}" ]] || : >"${LENS_RAW_FILES[$role_i]}"
-  role_i=$((role_i + 1))
+  [[ -e "$role_raw" ]] || : >"$role_raw"
 done
