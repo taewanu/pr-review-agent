@@ -84,6 +84,27 @@ def test_no_fence_raises_no_fence():
     assert exc_info.value.category == "no-fence"
 
 
+def test_strict_finder_accepts_a_standalone_object():
+    raw = '  {"summary":"Checked.","comments":[]}\n'
+    assert extract_json.parse_payload(raw, strict_findings=True).comments == []
+    with pytest.raises(ExtractError):
+        extract_json.parse_payload(raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        'Draft: {"summary":"Checked.","comments":[]}',
+        '{"summary":"Checked.","comments":[]} {}',
+        '{"summary":"Checked."}',
+        '{"summary":"Checked.","comments":[{}]}',
+    ],
+)
+def test_strict_finder_rejects_ambiguous_or_incomplete_objects(raw):
+    with pytest.raises(ExtractError):
+        extract_json.parse_payload(raw, strict_findings=True)
+
+
 def test_multiple_fences_picks_last():
     raw = textwrap.dedent(
         """\
