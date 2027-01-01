@@ -429,6 +429,13 @@ def test_out_of_range_index_is_a_coverage_error():
     assert exc.value.category == "edit-coverage"
 
 
+def test_verifier_standalone_object_still_requires_decisions():
+    assert apply_edits._parse_edits('{"summary":"Checked.","decisions":[]}').decisions == []
+    with pytest.raises(ApplyError) as exc:
+        apply_edits._parse_edits('{"summary":"Checked."}')
+    assert exc.value.category == "edit-schema-invalid"
+
+
 def test_no_fence_is_edit_no_fence():
     with pytest.raises(ApplyError) as exc:
         apply_edits._parse_edits("just prose, no fence")

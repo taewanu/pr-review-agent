@@ -113,7 +113,7 @@ class EditorPayload(BaseModel):
 def _parse_edits(raw: str) -> EditorPayload:
     if not raw.strip():
         raise ApplyError("edit-empty", "editor output is empty or whitespace-only")
-    body = last_json_fence_body(raw)
+    body = last_json_fence_body(raw, allow_bare_object=True)
     if body is None:
         raise ApplyError("edit-no-fence", "no ```json fence found in editor output")
     try:

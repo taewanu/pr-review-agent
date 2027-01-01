@@ -73,7 +73,7 @@ def parse_payload(
     path; `merge_findings.py` calls it per lens and gates the union."""
     if not raw.strip():
         raise ExtractError("empty-stdout", "input is empty or whitespace-only")
-    body = last_json_fence_body(raw)
+    body = last_json_fence_body(raw, allow_bare_object=strict_findings)
     if body is None:
         raise ExtractError("no-fence", "no ```json fence found in input")
     try:
