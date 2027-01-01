@@ -233,10 +233,9 @@ bounded_review_supports_configured_roles() {
 
 if [[ -n "$WORKFLOW_MODE" ]]; then
   REVIEW_HARNESS=codex
-  REVIEW_MODEL=gpt-5.6-luna
+  select_workflow_models || exit 1
   REVIEW_EFFORT=low
   REVIEW_FALLBACK_TARGETS=""
-  CODE_FINDER_COUNCIL_MODELS="codex:$REVIEW_MODEL,codex:gpt-5.6-terra"
   for step in intent security verifier-code verifier-intent verifier-security; do
     printf -v "$(step_model_key "$step")" '%s' "codex:$REVIEW_MODEL"
   done

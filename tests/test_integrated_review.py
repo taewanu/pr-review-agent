@@ -30,6 +30,11 @@ set -euo pipefail
 SCRIPT_DIR="$1"
 source "$SCRIPT_DIR/lib.sh"
 require_commands() { :; }
+workflow_codex_catalog() {
+  [[ "${CATALOG:-}" != unavailable ]] || return 1
+  if [[ -n "${CATALOG+x}" ]]; then printf '%s\n' "$CATALOG"
+  else printf 'gpt-5.6-luna\tlow,high\ngpt-5.6-terra\tlow\n'; fi
+}
 require_review_harness() { printf 'preflight: %s\n' "$*" >&2; }
 resolve_review_harness() { printf '%s' "${REVIEW_HARNESS:-missing}"; }
 resolve_review_model() { printf '%s' "${REVIEW_MODEL:-missing}"; }
@@ -74,6 +79,34 @@ def test_workflow_flags_are_explicit_single_pr_presets(tmp_path, flag, dry):
         f"{dry}|selective|codex|gpt-5.6-luna|low|agy:gemini-4-neon|"
         "codex:gpt-5.6-luna,codex:gpt-5.6-terra|codex:gpt-5.6-luna"
     )
+
+
+@pytest.mark.parametrize("flag", ["--workflow-test", "--workflow-live"])
+def test_preset_uses_only_listed_low_effort_models(tmp_path, flag):
+    catalog = "gpt-8-luna\tlow\ngpt-9-terra\thigh\ngpt-8-terra\tmedium,low\ngpt-5.6-luna\tlow"
+    result = _preset(tmp_path, flag, CATALOG=catalog)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[6] == "codex:gpt-5.6-luna,codex:gpt-8-terra"
+
+
+def test_unavailable_catalog_stops_before_auth(tmp_path):
+    result = _preset(tmp_path, "--workflow-live", CATALOG="unavailable")
+    assert result.returncode != 0 and result.stdout == ""
+    assert "Cannot check Codex models" in result.stderr
+
+
+def test_preset_keeps_one_finder_without_a_compatible_peer(tmp_path):
+    result = _preset(tmp_path, "--workflow-test", CATALOG="gpt-8-luna\tlow\ngpt-8-terra\thigh")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[6] == "codex:gpt-8-luna"
+    assert "one Code Finder" in result.stderr
+
+
+@pytest.mark.parametrize("catalog", ["", "gpt-8-terra\tlow\ngpt-8-luna\thigh"])
+def test_preset_stops_before_auth_without_a_compatible_primary(tmp_path, catalog):
+    result = _preset(tmp_path, "--workflow-live", CATALOG=catalog)
+    assert result.returncode != 0 and result.stdout == ""
+    assert "requires a Codex Luna" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -194,6 +227,10 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
         "moved",
         "late",
         "default-live",
+        "unavailable-peer",
+        "default-unavailable-peer",
+        "rejected-after-tool",
+        "all-unavailable",
         "default-moved",
         "default-late",
         "default-malformed",
@@ -211,6 +248,8 @@ def test_near_miss_flags_stop_before_auth_or_agents(tmp_path, flag):
     ],
 )
 def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
+    rejected_peer = case.endswith("unavailable-peer")
+    case = case.replace("unavailable-peer", "live")
     live_default = case.startswith("default-")
     explicit = case.startswith("explicit-")
     case = case.removeprefix("default-").removeprefix("explicit-")
@@ -420,6 +459,7 @@ def test_full_workflow_renders_only_complete_reviews(tmp_path, case):
     with (daemon / "lib.sh").open("a") as lib:
         lib.write(r"""
 require_commands() { :; }
+workflow_codex_catalog() { printf 'gpt-5.6-luna\tlow\ngpt-5.6-terra\tlow\n'; }
 require_review_harness() { :; }
 require_app_key() { :; }
 app_auth_init() {
@@ -538,6 +578,14 @@ PYTHON
         ("$CASE" == dry && ("$step" == code* || "$step" == verifier-code)) ]]; then
     cp "$2" "$HOME/prompt-$step"
   fi
+  if [[ ("$step" == code-2 && ("$CASE" == unavailable-peer || "$CASE" == rejected-after-tool)) ||
+        ("$step" == code* && "$CASE" == all-unavailable) ]]; then
+    if [[ "$CASE" == rejected-after-tool ]]; then echo '{"type":"item.started"}' >"$3.events"; fi
+    jq -cn --arg msg \
+      "The '$REVIEW_MODEL' model is not supported when using Codex with a ChatGPT account." \
+      '{type:"turn.failed",error:{message:$msg}}' >>"$3.events"
+    return 1
+  fi
   echo 5 >"$3.tokens"
   echo '{}' >"$3.usage.json"
   if [[ -f "$HOME/$step" ]]; then cat "$HOME/$step" >"$3"; else cat "$HOME/empty" >"$3"; fi
@@ -562,7 +610,7 @@ PYTHON
         env={
             "HOME": str(tmp_path),
             "PATH": path,
-            "CASE": case,
+            "CASE": "unavailable-peer" if rejected_peer else case,
             "REQUIREMENT": requirement if duplicate else "Handle zero.",
             "MAX_FINDINGS": "2" if case == "cap" else "10",
             "LIVE_HEAD": live if historical else "",
@@ -620,6 +668,13 @@ PYTHON
         return
     if not publish and not live_default:
         assert not writes.exists()
+    if case in {"rejected-after-tool", "all-unavailable"}:
+        assert result.returncode != 0 and "Bounded review incomplete" in result.stderr
+        assert not (clone / ".pr-review-payload.json").exists()
+        return
+    if rejected_peer:
+        assert "continuing without code-2" in result.stderr
+        assert len((tmp_path / "calls").read_text().splitlines()) == 6
     if malformed:
         assert result.returncode != 0 and "schema-invalid" in result.stderr, result.stderr
         assert not (clone / ".pr-review-payload.json").exists()
@@ -794,6 +849,7 @@ def test_jsts_shadow_vs_selective_verification_comparison(tmp_path):
         with (daemon / "lib.sh").open("a") as lib:
             lib.write(r"""
 require_commands() { :; }
+workflow_codex_catalog() { printf 'gpt-5.6-luna\tlow\ngpt-5.6-terra\tlow\n'; }
 require_review_harness() { :; }
 require_app_key() { :; }
 app_auth_init() {

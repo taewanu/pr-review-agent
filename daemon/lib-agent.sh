@@ -718,10 +718,21 @@ run_finder() {
     read-only "$secs" "$2" "$3" "$1" "$4"
 }
 
+codex_rejected_model() {
+  local events="$1.events" model="$2"
+  [[ -s "$events" ]] || return 1
+  jq -es --arg message "The '$model' model is not supported when using Codex with a ChatGPT account." '
+    last.type == "turn.failed" and last.error.message == $message and
+    all(.[:-1][]; .type == "thread.started" or .type == "turn.started" or
+      (.type == "error" and .message == $message))
+  ' "$events" >/dev/null 2>&1
+}
+
 # Wait for all roles before scratch cleanup, even after one fails.
 run_role_agents() {
   local secs="$1" i rc status=0 pids=() roles=() raws=() results=()
   local quota_index="" healthy=() quota_raws=() args=("${@:2}") tried_council_targets=""
+  REJECTED_CODE_RAWS=()
   FAILED_FINDER_RAWS=()
   FAILED_FINDER_ROLES=()
   FAILED_FINDER_CODES=()
@@ -768,6 +779,14 @@ run_role_agents() {
   for ((i = 0; i < ${#pids[@]}; i++)); do
     rc="${results[$i]}"
     if ((rc != 0)); then
+      if [[ -n "${BOUNDED_STATE:-}" && -n "${healthy[0]:-}" &&
+        ("${roles[$i]}" == code || "${roles[$i]}" == code-*) &&
+        "${args[i * 6 + 4]}" == codex && "$rc" == 1 ]] &&
+        codex_rejected_model "${raws[$i]}" "${args[i * 6 + 5]}"; then
+        log_info "Codex rejected ${args[i * 6 + 5]} before review, continuing without ${roles[$i]}"
+        REJECTED_CODE_RAWS+=("${raws[$i]}")
+        continue
+      fi
       FAILED_FINDER_RAWS+=("${raws[$i]}")
       FAILED_FINDER_ROLES+=("${roles[$i]}")
       FAILED_FINDER_CODES+=("$rc")
